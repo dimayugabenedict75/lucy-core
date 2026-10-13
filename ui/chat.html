@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Lucy Core</title>
+    <meta name="theme-color" content="#000000">
+    <script>
+        // Apply the saved theme before first paint (no flash). Full logic is in chat.js.
+        try { var t = localStorage.getItem('lucy.theme'); if (t === 'light' || t === 'dark') {
+            document.documentElement.setAttribute('data-theme', t);
+            document.querySelector('meta[name="theme-color"]').setAttribute('content', t === 'light' ? '#ffffff' : '#000000');
+        } } catch (e) {}
+    </script>
+    <link rel="stylesheet" href="/chat.css?v=__CSS_VERSION__">
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <!-- Syntax highlighting for the file viewer and code blocks. Pinned version + integrity hashes.
+         If these cannot load (offline, blocked), code is simply shown as plain text. -->
+    <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js"
+        integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/languages/powershell.min.js"
+        integrity="sha384-LWJZQx0dgGhEK7snfNYrQs5K+QKD1sOmE02sOQCz4br9UmqSJDvPLoUVFaUyFnjq" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/languages/dos.min.js"
+        integrity="sha384-6+/BHm9a7L7KFZE/myAKBddEjwfPovVtBzDrEu/6VqocfSqvRMyM+Lf3k9n89yGH" crossorigin="anonymous"></script>
+</head>
+
+<body>
+    <!-- Sidebar -->
+    <div class="sidebar" id="sidebar">
+        <button id="sidebarToggle" class="sidebar-toggle" title="Collapse sidebar">
+            <span class="sidebar-toggle-icon">›</span>
+        </button>
+        <div class="voice-toggle-row" id="voiceToggleRow" title="Voice (Stelnet Audio Server)">
+            <span class="voice-toggle-label">
+                <span class="btn-icon">&#x1F399;</span>
+                <span class="btn-text">Voice</span>
+            </span>
+            <label class="voice-switch">
+                <input type="checkbox" id="voiceToggle" onchange="toggleVoice(this.checked)">
+                <span class="voice-switch-slider"></span>
+            </label>
+        </div>
+        <button class="new-session-btn" id="newSessionBtn" onclick="newSession()" title="New Session">
+            <span class="btn-icon">+</span>
+            <span class="btn-text">+ New Session</span>
+        </button>
+        <div class="sidebar-header">
+            <span class="sidebar-title">Sessions</span>
+        </div>
+        <div class="chat-history" id="chatHistory">
+            <!-- Session history populated dynamically -->
+        </div>
+        <div class="sidebar-footer">
+            <button class="settings-btn" id="settingsBtn" onclick="openSettings()" title="Settings">
+                <span class="btn-icon">⚙</span>
+                <span class="btn-text">Settings</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Mobile sidebar backdrop -->
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+    <!-- Main Chat -->
+    <div class="main-chat">
+        <div class="header">
+            <div class="header-left">
+                <button id="mobileMenuBtn" class="mobile-menu-btn" title="Sessions">
+                    <span>☰</span>
+                </button>
+                <span class="header-title">Lucy</span>
+            </div>
+            <div class="header-actions">
+                <span class="status-dot" id="statusDot"></span>
+                <span style="color: var(--accent);" id="statusText">Connected</span>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <button id="logsBtn" class="control-btn logs" title="View server logs" onclick="openLogsModal()">
+                        <span style="font-size: 12px; letter-spacing: 1px;">LOGS</span>
+                    </button>
+                    <button id="restartBtn" class="control-btn" title="Restart Lucy Core" onclick="restartServer()">
+                        <span style="font-size: 16px;">↻</span>
+                    </button>
+                    <button id="stopBtn" class="control-btn stop" title="Stop Lucy Core" onclick="stopServer()">
+                        <span style="font-size: 16px;">⏹</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div class="chat-container" id="chatContainer">
+            <div class="message-row assistant-message">
+                <div class="message-time" style="opacity: 0.6;" id="greetingTime"></div>
+                <div class="message-bubble assistant-bubble">
+                    Hi! I'm Lucy Core. I'm connected to my brain on 8080. What can I do for you?
+                </div>
+            </div>
+        </div>
+
+        <form class="input-area" id="chatForm" autocomplete="off" onsubmit="return false;">
+            <input type="file" id="fileInput" multiple style="display: none;" onchange="handleFileSelect(event)">
+            <button type="button" class="upload-btn" id="uploadBtn"
+                onclick="document.getElementById('fileInput').click()">&#x1F4CE;</button>
+            <div class="file-preview-container" id="filePreviewContainer"></div>
+            <textarea id="messageInput" name="chat_message" rows="1" placeholder="Type a message..." autocomplete="off"
+                enterkeyhint="send" data-lpignore="true" data-1p-ignore data-bwignore="true"></textarea>
+            <button type="button" class="emoji-btn" id="pickerBtn" title="Emoji &amp; stickers"
+                aria-haspopup="dialog" aria-expanded="false" aria-controls="pickerPop">&#x1F642;</button>
+            <button type="button" class="mic-btn" id="micButton" title="Voice input (coming soon)" aria-label="Voice input (coming soon)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v4"/><path d="M8 22h8"/></svg>
+            </button>
+            <button type="button" id="sendButton" onclick="onSendClick()" title="Send" aria-label="Send">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg>
+            </button>
+
+            <!-- Emoji & sticker picker: opens just above the input row -->
+            <div class="picker-pop" id="pickerPop" role="dialog" aria-label="Emoji and stickers" hidden>
+                <div class="picker-tabs" role="tablist">
+                    <button type="button" class="picker-tab active" data-tab="emoji" role="tab" aria-selected="true">Emoji</button>
+                    <button type="button" class="picker-tab" data-tab="stickers" role="tab" aria-selected="false">Stickers</button>
+                </div>
+                <div class="picker-body" id="pickerEmoji" role="tabpanel"></div>
+                <div class="picker-body" id="pickerStickers" role="tabpanel" hidden></div>
+            </div>
+        </form>
+    </div>
+
+    <!-- Settings Modal -->
+    <div class="settings-overlay" id="settingsOverlay" onclick="closeSettings()">
+        <div class="settings-modal" onclick="event.stopPropagation()">
+            <div class="settings-header">
+                <h3>Settings <span class="settings-saved-indicator" id="settingsSavedIndicator">Saved</span></h3>
+                <button class="close-x-btn" onclick="closeSettings()" title="Close">×</button>
+            </div>
+
+            <div class="settings-tabs">
+                <button class="settings-tab-btn active" data-tab="general"
+                    onclick="switchSettingsTab('general')">General</button>
+                <button class="settings-tab-btn" data-tab="model" onclick="switchSettingsTab('model')">Model</button>
+                <button class="settings-tab-btn" data-tab="skills" onclick="switchSettingsTab('skills')">Skills</button>
+                <button class="settings-tab-btn" data-tab="connectors"
+                    onclick="switchSettingsTab('connectors')">Connectors</button>
+            </div>
+
+            <div class="settings-panels">
+                <!-- GENERAL -->
+                <div class="settings-panel active" id="panel-general">
+                    <div class="setting-group">
+                        <label for="themeSelect">Theme</label>
+                        <select id="themeSelect">
+                            <option value="light">Light</option>
+                            <option value="dark" selected>Dark</option>
+                        </select>
+                    </div>
+                    <div class="setting-group">
+                        <label for="fontSelect">Font</label>
+                        <select id="fontSelect">
+                            <option value="vt323" selected>VT323 (Terminal)</option>
+                            <option value="jetbrains-mono">JetBrains Mono</option>
+                            <option value="space-mono">Space Mono</option>
+                            <option value="orbitron">Orbitron (Futuristic)</option>
+                            <option value="ibm-plex-sans">IBM Plex Sans</option>
+                            <option value="courier-prime">Courier Prime (Typewriter)</option>
+                        </select>
+                    </div>
+                    <div class="setting-group">
+                        <label for="fontSizeSelect">Font Size</label>
+                        <select id="fontSizeSelect">
+                            <option value="small">Small</option>
+                            <option value="medium" selected>Medium</option>
+                            <option value="large">Large</option>
+                            <option value="xlarge">Extra Large</option>
+                        </select>
+                    </div>
+                    <div class="setting-group">
+                        <label for="languageSelect">Language</label>
+                        <select id="languageSelect">
+                            <option value="en" selected>English</option>
+                        </select>
+                    </div>
+                    <div class="setting-group">
+                        <label for="timezoneSelect">Timezone</label>
+                        <select id="timezoneSelect"></select>
+                    </div>
+                </div>
+
+                <!-- MODEL -->
+                <div class="settings-panel" id="panel-model">
+                    <div class="setting-group">
+                        <label for="providerSelect">Provider</label>
+                        <select id="providerSelect">
+                            <option value="local" selected>Local</option>
+                        </select>
+                    </div>
+                    <div class="setting-group">
+                        <label for="modelSelect">LLM</label>
+                        <select id="modelSelect">
+                            <option value="lucy-12b" selected>Lucy 12B (port 8080)</option>
+                            <option value="lucy-4b">Lucy 4B (port 8081)</option>
+                        </select>
+                        <div class="llm-status" id="llmStatus">Checking...</div>
+                    </div>
+                    <div class="setting-group">
+                        <label for="temperatureInput">Temperature</label>
+                        <input type="number" id="temperatureInput" name="model_temperature" min="0" max="2" step="0.05"
+                            value="0.70" autocomplete="off">
+                        <div class="llm-status" id="temperaturePreset">Preset: 12B 0.7 / 4B 0.5. Choosing a model resets it to its preset.</div>
+                    </div>
+                    <div class="setting-group">
+                        <label for="reasoningSelect">Reasoning</label>
+                        <select id="reasoningSelect">
+                            <option value="off" selected>OFF</option>
+                            <option value="on">ON</option>
+                        </select>
+                        <div class="llm-status">Changing this reloads the active model.</div>
+                    </div>
+                    <div class="setting-group">
+                        <label for="kvCacheSelect">KV Cache</label>
+                        <select id="kvCacheSelect">
+                            <option value="q8" selected>Q8</option>
+                            <option value="q4">Q4</option>
+                        </select>
+                        <div class="llm-status">Changing this reloads the active model.</div>
+                    </div>
+                    <div class="setting-group">
+                        <label for="ttsSelect">Voice</label>
+                        <select id="ttsSelect">
+                            <option value="cielvox">Cielvox 2.5</option>
+                            <option value="disabled" selected>Disabled</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- SKILLS -->
+                <div class="settings-panel" id="panel-skills">
+                    <div class="settings-toolbar">
+                        <input type="text" id="skillSearchInput" name="skill_search" placeholder="Search skills..."
+                            autocomplete="off" oninput="filterSkills()">
+                        <button class="settings-action-btn" onclick="addSkill()">+ Add Skill</button>
+                    </div>
+                    <div class="settings-table-wrap">
+                        <table class="settings-table" id="skillsTable">
+                            <thead>
+                                <tr>
+                                    <th>Name</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="skillsTableBody">
+                                <tr>
+                                    <td colspan="2" class="settings-table-empty">No skills loaded yet — will sync from
+                                        skills.sqlite</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- CONNECTORS -->
+                <div class="settings-panel" id="panel-connectors">
+                    <div class="settings-toolbar">
+                        <input type="text" id="connectorSearchInput" name="connector_search"
+                            placeholder="Search connectors..." autocomplete="off" oninput="filterConnectors()">
+                        <button class="settings-action-btn" onclick="addConnector()">+ Add Connector</button>
+                    </div>
+                    <div class="settings-table-wrap">
+                        <table class="settings-table" id="connectorsTable">
+                            <thead>
+                                <tr>
+                                    <th>Connector</th>
+                                    <th>Token</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody id="connectorsTableBody">
+                                <tr>
+                                    <td colspan="2" class="settings-table-empty">No connectors configured yet</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Token Entry Modal -->
+    <div class="token-modal-overlay" id="logsModal" onclick="closeLogsModal()">
+        <div class="token-modal logs-modal" onclick="event.stopPropagation()">
+            <div class="token-modal-header">
+                <span class="token-modal-title">Server Logs</span>
+                <button type="button" class="token-modal-close" onclick="closeLogsModal()">×</button>
+            </div>
+            <div class="token-modal-body">
+                <pre class="logs-content" id="logsContent">Loading...</pre>
+            </div>
+            <div class="token-modal-footer">
+                <label class="logs-auto"><input type="checkbox" id="logsAutoRefresh" checked> Auto-refresh</label>
+                <button type="button" class="token-modal-btn" onclick="fetchLogs()">Refresh</button>
+                <button type="button" class="token-modal-btn" onclick="closeLogsModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="token-modal-overlay" id="tokenModal" onclick="closeTokenModal()">
+        <div class="token-modal" onclick="event.stopPropagation()">
+            <div class="token-modal-header">
+                <span class="token-modal-title" id="tokenModalName">Add Token</span>
+                <button type="button" class="token-modal-close" onclick="closeTokenModal()">×</button>
+            </div>
+            <form class="token-modal-body" id="tokenModalForm" autocomplete="off" onsubmit="return false;">
+                <input type="hidden" id="tokenModalId">
+                <input type="hidden" id="tokenModalConnectorName">
+                <input type="password" id="tokenModalInput" name="connector_token_value"
+                    placeholder="Enter token here..." class="token-modal-input" autocomplete="new-password"
+                    data-lpignore="true" data-1p-ignore data-bwignore="true">
+            </form>
+            <div class="token-modal-footer">
+                <button type="button" class="token-modal-btn token-modal-cancel"
+                    onclick="closeTokenModal()">Cancel</button>
+                <button type="button" class="token-modal-btn token-modal-save" onclick="saveToken()">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Values injected by the server when it serves this page (see GET / in api.py).
+        window.__API_KEY__ = '__API_KEY_PLACEHOLDER__';
+        window.__SAFE_ROOT__ = '__SAFE_ROOT_PLACEHOLDER__';
+    </script>
+    <script src="/chat.js?v=__JS_VERSION__"></script>
+</body>
+
+</html>
