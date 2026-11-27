@@ -1,77 +1,18 @@
-"""Tests for lucy.server.agent_loop against a scripted fake llama-server (no GPU, no model)."""
-import asyncio, json, sys, threading, http.server, pathlib, time
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
-import types
-sys.modules.setdefault("lucy", types.ModuleType("lucy")); sys.modules["lucy"].__path__ = [str(pathlib.Path(__file__).resolve().parents[1] / "src/lucy")]
-sys.modules.setdefault("lucy.server", types.ModuleType("lucy.server")); sys.modules["lucy.server"].__path__ = [str(pathlib.Path(__file__).resolve().parents[1] / "src/lucy/server")]
-from lucy.server.agent_loop import AgentLoop, LoopConfig, parse_args, coerce_args, narrates_without_acting, looks_failed
+"""The agent loop (lucy.server.agent_loop) against a scripted fake llama-server (no GPU, no model): tool-call handling, retries, the
+claim / narration guards, multi-step promises + the update_plan checklist, and persistence (no step budget, workarounds, no endless repeating).
+The fake server and the small helpers live in _loop_helpers.py."""
+import asyncio, json, pathlib, sys
 
-def tool(name, props, required):
-    return {"type": "function", "function": {"name": name, "description": name,
-            "parameters": {"type": "object", "properties": props, "required": required}}}
-S, I = {"type": "string"}, {"type": "integer"}
-TOOLS = [tool("web_search", {"query": S, "limit": I}, ["query"]),
-         tool("read_local_file", {"file_path": S}, ["file_path"]),
-         tool("edit_local_file", {"file_path": S, "old_string": S, "new_string": S}, ["file_path", "old_string", "new_string"])]
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from _loop_helpers import Brain, start_server, run, tool, CALL, ANS, tool_msgs, S, TOOLS  # noqa: E402
+from lucy.server.agent_loop import LoopConfig, parse_args, coerce_args, narrates_without_acting, looks_failed  # noqa: E402
+from lucy.server.multistep import find_promise, extract_queries, Plan, expected_actions  # noqa: E402
 
-class Fake(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        srv = self.server; srv.requests.append(body)
-        if body.get("stream") is False:                 # the harness's grammar-constrained "make the tool call" request
-            if srv.script and "forced" in srv.script[0]:
-                out = json.dumps({"choices": [{"message": {"content": json.dumps(srv.script.pop(0)["forced"])}}]}).encode()
-                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
-            self.send_response(400); self.end_headers(); self.wfile.write(b"constrained output not scripted"); return   # -> harness falls back
-        step = srv.script.pop(0) if srv.script else {"content": ["(script exhausted)"], "finish": "stop"}
-        if "status" in step:
-            self.send_response(step["status"]); self.end_headers(); self.wfile.write(step.get("body", "").encode()); return
-        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
-        w = lambda d, f=None: self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": d, "finish_reason": f}]}).encode() + b"\n\n")
-        if step.get("drop"): return
-        for piece in step.get("content", []): w({"content": piece})
-        for i, tc in enumerate(step.get("tool_calls", [])):
-            w({"tool_calls": [{"index": i, "id": tc.get("id", f"c{i}"), "function": {"name": tc["name"], "arguments": tc["arguments"] if isinstance(tc["arguments"], str) else json.dumps(tc["arguments"])}}]})
-        w({}, step.get("finish", "tool_calls" if step.get("tool_calls") else "stop"))
-        self.wfile.write(b"data: [DONE]\n\n")
-    def log_message(self, *a): pass
 
-class Brain:
-    label = "Lucy 12B"; model = "m"
-    def __init__(self, port): self.base_url = f"http://127.0.0.1:{port}/v1"; self.up = True; self.ensured = 0; self._err = None
-    def extras(self): return {}
-    def loading(self): return False
-    def error(self): return self._err
-    async def ready(self): return self.up
-    async def ensure(self): self.ensured += 1
-
-def start_server():
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake); srv.requests, srv.script = [], []
-    threading.Thread(target=srv.serve_forever, daemon=True).start(); return srv
-
-def run(script, execute=None, messages=None, cfg=None, tools=TOOLS, brain=None):
-    srv = start_server(); srv.script = list(script)
-    brain = brain or Brain(srv.server_address[1])
-    calls = []
-    async def default_exec(name, args): calls.append((name, args)); return f"result of {name}"
-    async def wrapped(name, args):
-        calls.append((name, args)); return await (execute or default_exec_noappend)(name, args)
-    async def default_exec_noappend(name, args): return f"result of {name}"
-    loop = AgentLoop(brain=brain, tools=tools, execute=wrapped, activity_for=lambda n, a: f"{n}:x",
-                     count_tokens=lambda t: max(1, len(t) // 4), temperature=0.5, cfg=cfg or LoopConfig())
-    msgs = messages if messages is not None else [{"role": "user", "content": "hi"}]
-    async def go():
-        return [e async for e in loop.run(msgs)]
-    events = asyncio.run(go()); srv.shutdown()
-    text = "".join(e.data for e in events if e.kind == "content")
-    return types.SimpleNamespace(events=events, text=text, requests=srv.requests, calls=calls, msgs=msgs,
-                                 errors=[e.data for e in events if e.kind == "error"],
-                                 metrics=[e.data for e in events if e.kind == "metrics"][-1] if any(e.kind == "metrics" for e in events) else None,
-                                 activities=[e.data for e in events if e.kind == "activity"])
-
-CALL = lambda n="web_search", a=None, **kw: {"tool_calls": [{"name": n, "arguments": a if a is not None else {"query": "q"}, **kw}]}
-ANS = lambda t="Final answer.": {"content": [t], "finish": "stop"}
-tool_msgs = lambda r, i=-1: [m for m in r.requests[i]["messages"] if m["role"] == "tool"]
+# ====================================================================================================
+# the loop itself: tool calls, retries, replies, claim guard
+# ====================================================================================================
 
 # ---- the happy path & content ---------------------------------------------------------------
 def test_basic_tool_round_and_separator():
@@ -156,10 +97,6 @@ def test_big_result_capped():
     r = run([CALL(), ANS()], execute=big); c = tool_msgs(r)[0]["content"]
     assert len(c) < 13000 and "characters omitted" in c
 
-def test_max_rounds_forces_tool_free_final_round():
-    r = run([CALL(a={"query": "1"}), CALL(a={"query": "2"}), ANS("Here is what I confirmed.")], cfg=LoopConfig(max_rounds=2))
-    assert r.requests[2]["tools"] == [] and "safety limit of 2" in r.requests[2]["messages"][-1]["content"]
-    assert r.text == "Here is what I confirmed."
 
 # ---- replies -----------------------------------------------------------------------------------------
 def test_empty_reply_after_tools_is_nudged():
@@ -281,3 +218,287 @@ def test_media_result_shows_image_but_model_only_sees_a_confirmation():
 def test_remember_promise_after_the_tool_already_ran_is_fine():
     r = run([CALL("remember", {"content": "likes tea"}), ANS("Got it, I'll remember that.")], tools=TOOLS + [REMEMBER])
     assert r.metrics["rounds"] == 2
+
+# ====================================================================================================
+# multi-step: promise detection, the escalation ladder, update_plan
+# ====================================================================================================
+
+# the exact reply from the bug report
+SCREENSHOT = ("That makes sense. Sticking with a known brand is always a safe bet. \U0001F91D\n"
+              "Since you're looking for a general recommendation within the INGCO line, I'm going to search for "
+              "\"INGCO soldering station review\" and \"INGCO soldering station specifications\" to see if any "
+              "aggregated data or product listings provide a good overview of their typical offerings.\n"
+              "I'll run the search now. \U0001F50D")
+STOP = lambda t: {"content": [t], "finish": "stop"}
+PLAN = lambda *steps: CALL("update_plan", {"steps": [{"text": t, "status": s} for t, s in steps]})
+
+# ---- detection -----------------------------------------------------------------------------------
+def test_trailing_emoji_no_longer_hides_the_promise():
+    p = find_promise(SCREENSHOT)
+    assert p and p.kind == "search"
+    assert p.queries == ["INGCO soldering station review", "INGCO soldering station specifications"]
+
+def test_decoration_only_fragments_are_ignored():
+    assert find_promise("Okay. Let me check that file. \U0001F50D\U0001F50D") is not None
+    assert find_promise("Found it. The answer is 42. \U0001F44D") is None
+
+def test_finished_answers_and_offers_are_not_promises():
+    for t in ["I'll search the web if you want. Want me to?", "Here is the result. I'll keep it short.",
+              "Done - the file is saved.", "Should I search for it?"]:
+        assert find_promise(t) is None, t
+
+def test_query_extraction():
+    assert extract_queries('search for "a b c" and "d e f"') == ["a b c", "d e f"]
+    assert extract_queries("Now I'll search for INGCO soldering iron price in PH to compare") == ["INGCO soldering iron price in PH"]
+    assert extract_queries("let me look that up") == []
+
+# ---- ladder --------------------------------------------------------------------------------------
+def test_screenshot_scenario_ends_with_a_real_search_and_answer():
+    r = run([STOP(SCREENSHOT), STOP(SCREENSHOT), ANS("INGCO's station is 60W.")])
+    assert [c[0] for c in r.calls] == ["web_search", "web_search"]
+    assert [c[1]["query"] for c in r.calls] == ["INGCO soldering station review", "INGCO soldering station specifications"]
+    assert r.text.endswith("INGCO's station is 60W.")
+    assert r.metrics["tool_calls"] == 2
+
+def test_first_broken_promise_is_just_a_nudge_and_a_real_call_clears_it():
+    r = run([STOP(SCREENSHOT), CALL("web_search", {"query": "ingco soldering station"}), ANS("Found it.")])
+    assert r.calls == [("web_search", {"query": "ingco soldering station"})]
+    assert "did not call" in r.requests[1]["messages"][-1]["content"]
+
+def test_second_unkept_promise_makes_the_harness_produce_the_call_itself():
+    """The model said "I'll read the file" twice and stopped: it is not asked a third time. A grammar-constrained
+    request (JSON schema = exactly one valid tool call) gets the call out of it, whatever the chat template does."""
+    r = run([STOP("I'll read the file now."), STOP("I'll read the file now."),
+             {"forced": {"tool": "read_local_file", "arguments": {"file_path": "a.md"}}}, ANS("It says hi.")])
+    assert r.calls == [("read_local_file", {"file_path": "a.md"})] and r.text.endswith("It says hi.") and r.errors == []
+    forced = r.requests[2]
+    assert forced["stream"] is False and "tools" not in forced
+    schema = forced["response_format"]["json_schema"]["schema"]["anyOf"]
+    assert {a["properties"]["tool"]["enum"][0] for a in schema} >= {"read_local_file", "web_search", "finish_task"}
+    assert r.text.count("I'll read the file now.") == 1                                   # narration is shown once, not per round
+
+def test_narration_from_rejected_rounds_is_not_shown():
+    r = run([STOP("I'll read the file now."), STOP("Now I am going to read that file for you."),
+             {"forced": {"tool": "read_local_file", "arguments": {"file_path": "a.md"}}}, ANS("It says hi.")])
+    assert "going to read that file" not in r.text and r.text.endswith("It says hi.")
+
+def test_promise_about_a_local_file_is_not_turned_into_a_web_search():
+    r = run([STOP("I'll search for `repeat_guard.py` across the entire user directory."),
+             STOP("I'm searching for repeat_guard.py in the project folder."),
+             {"forced": {"tool": "read_local_file", "arguments": {"file_path": "repeat_guard.py"}}}, ANS("Found it.")])
+    assert [c[0] for c in r.calls] == ["read_local_file"]                                 # no junk web_search
+
+def test_unkept_promise_falls_back_to_required_tool_choice_when_constrained_output_is_unavailable():
+    r = run([STOP("I'll read the file now.")] * 2 + [CALL("read_local_file", {"file_path": "a.md"}), ANS("It says hi.")])
+    assert [c[0] for c in r.calls] == ["read_local_file"] and r.errors == []
+    assert r.requests[2]["stream"] is False and r.requests[3]["stream"] is False    # constrained call, both formats (fake answers 400)
+    assert r.requests[4]["tool_choice"] == "required"
+    assert "finish_task" in [t["function"]["name"] for t in r.requests[4]["tools"]]
+
+def test_finish_task_is_the_way_out_when_a_tool_call_is_required():
+    r = run([STOP("I'll read the file now.")] * 2 + [{"forced": {"tool": "finish_task", "arguments": {"summary": "Nothing left to do - all done."}}}])
+    assert not r.calls and r.text.endswith("Nothing left to do - all done.")
+
+def test_finish_task_is_refused_while_plan_steps_are_open():
+    r = run([PLAN(("a", "pending")), ANS("x1"), ANS("x2"), ANS("x3"),
+             {"forced": {"tool": "finish_task", "arguments": {"summary": "done!"}}},
+             {"forced": {"tool": "web_search", "arguments": {"query": "q"}}}, PLAN(("a", "done")), ANS("Really finished.")])
+    assert r.text.endswith("Really finished.") and "done!" not in r.text and [c[0] for c in r.calls] == ["web_search"]
+
+def test_required_tool_choice_unsupported_by_the_server_falls_back_to_nudges():
+    r = run([STOP("I'll read the file now.")] * 2 + [{"status": 400, "body": "tool_choice required is not supported"},
+                                                      CALL("read_local_file", {"file_path": "a.md"}), ANS("ok then.")])
+    assert r.errors == [] and [c[0] for c in r.calls] == ["read_local_file"] and r.text.endswith("ok then.")
+    assert r.requests[2]["stream"] is False and r.requests[4]["tool_choice"] == "required" and r.requests[5]["tool_choice"] == "auto"
+
+def test_pending_plan_is_pushed_until_done_and_then_a_tool_call_is_required():
+    r = run([PLAN(("a", "pending")), ANS("one"), ANS("two"), ANS("three"),
+             {"forced": {"tool": "web_search", "arguments": {"query": "q"}}}, PLAN(("a", "done")), ANS("Finished.")])
+    assert r.text.endswith("Finished.") and r.errors == [] and [c[0] for c in r.calls] == ["web_search"]
+    assert r.requests[4]["stream"] is False
+
+def test_a_model_that_ignores_every_push_ends_with_an_honest_report_not_an_endless_loop():
+    r = run([PLAN(("a", "pending"))] + [ANS(f"Reply number {i} that never acts.") for i in range(14)])
+    last = r.requests[-1]
+    assert last["tools"] == [] and "going around in circles" in last["messages"][-1]["content"]
+    assert r.metrics["rounds"] <= 14 and r.errors == []
+
+def test_bad_plan_is_rejected_with_a_message():
+    r = run([CALL("update_plan", {"steps": []}), ANS("fine")])
+    assert "Invalid plan" in tool_msgs(r)[0]["content"] and not r.calls
+
+def test_plan_status_normalisation():
+    p = Plan(); assert p.set([{"text": "a", "status": "completed"}, "b", {"text": "c", "status": "doing"}, {"text": "d", "status": "in_progress"}]) is None
+    assert [s["status"] for s in p.steps] == ["done", "pending", "in_progress", "pending"]
+    assert p.next_step() == "b"
+
+# ---- UI liveness: the chat UI hides its indicator while text streams, so the loop must say "think" again ----
+def _think_after_text(events):
+    """True if a 'think' activity follows a content chunk before the next tool label appears."""
+    seen_text = False
+    for e in events:
+        if e.kind == "content": seen_text = True
+        elif e.kind == "activity" and seen_text:
+            return e.data == "think"
+    return False
+
+def test_think_is_announced_for_every_model_round_including_nudge_rounds():
+    r = run([STOP("Let me search for ingco."), CALL(), ANS("Done.")])
+    assert r.activities.count("think") >= r.metrics["rounds"]
+    assert _think_after_text(r.events)                       # ...and it follows the streamed text immediately
+
+def test_think_is_sent_when_a_tool_call_starts_after_streamed_text():
+    r = run([{"content": ["Checking."], "tool_calls": [{"name": "web_search", "arguments": {"query": "q"}}]}, ANS("ok")])
+    assert _think_after_text(r.events)
+
+# ====================================================================================================
+# persistence: no step budget, workarounds, no endless repeating
+# ====================================================================================================
+
+FILE_TOOLS = TOOLS + [tool("write_local_file", {"file_path": S, "content": S}, ["file_path", "content"]),
+                      tool("send_file", {"file_path": S}, ["file_path"]),
+                      tool("run_shell_command", {"command": S}, ["command"])]
+EDIT = lambda n="a": CALL("edit_local_file", {"file_path": f"{n}.py", "old_string": "x", "new_string": "y"})
+
+
+# ---- no step budget -----------------------------------------------------------------------------
+def test_a_long_task_is_never_cut_short_by_a_round_budget():
+    steps = [CALL("web_search", {"query": f"step {i}"}) for i in range(25)]      # the old limit was 8 rounds
+    r = run(steps + [ANS("All 25 steps done.")])
+    assert len(r.calls) == 25 and r.text == "All 25 steps done."
+    assert all(q["tools"] for q in r.requests)                                    # tools were offered to the very end
+
+
+def test_the_optional_safety_ceiling_reports_honestly_instead_of_going_silent():
+    r = run([CALL("web_search", {"query": f"s{i}"}) for i in range(3)] + [ANS("Got this far; say continue.")],
+            cfg=LoopConfig(max_rounds=3))
+    last = r.requests[-1]
+    assert last["tools"] == [] and "safety limit of 3" in last["messages"][-1]["content"]
+    assert r.text.endswith("Got this far; say continue.")
+
+
+# ---- blockers: workarounds, never stopping --------------------------------------------------------
+def test_failing_tool_gets_a_workaround_playbook_and_the_turn_continues():
+    async def ex(n, a):
+        return "Error: 'old_string' not found in file: a.py" if n == "edit_local_file" else "ok, written"
+    r = run([EDIT("a"), EDIT("b"), EDIT("c"), CALL("write_local_file", {"file_path": "a.py", "content": "new"}),
+             ANS("Rewrote the file instead.")], execute=ex, tools=FILE_TOOLS)
+    assert [c[0] for c in r.calls] == ["edit_local_file"] * 3 + ["write_local_file"]
+    hint = tool_msgs(r, 3)[-1]["content"]
+    assert "Blocked: edit_local_file has failed 3 times" in hint and "write_local_file" in hint and "run_shell_command" in hint
+    assert r.requests[3]["tools"] and r.text.endswith("Rewrote the file instead.")     # many failures never force an end
+
+
+def test_eight_failures_no_longer_end_the_turn():
+    async def bad(n, a): return "Error: boom"
+    r = run([CALL("web_search", {"query": f"q{i}"}) for i in range(10)] + [CALL("read_local_file", {"file_path": "x"}), ANS("Found another way.")],
+            execute=bad)
+    assert r.text.endswith("Found another way.") and r.metrics["tool_calls"] == 11
+    assert "Only after you have tried at least two genuinely different approaches" in tool_msgs(r, 9)[-1]["content"]
+
+
+def test_an_identical_failing_call_is_not_re_run_forever():
+    async def bad(n, a): return "Error: nope"
+    r = run([EDIT("a"), EDIT("a"), EDIT("a"), EDIT("a"), ANS("Switching approach.")], execute=bad, tools=FILE_TOOLS)
+    assert len(r.calls) == 2                                                          # 3rd/4th identical call short-circuited
+    assert "already failed 2 times" in tool_msgs(r)[-1]["content"]
+
+
+def test_unknown_tool_suggests_the_closest_real_one():
+    r = run([CALL("send_files", {"file_path": "a"}), ANS("ok")], tools=FILE_TOOLS)
+    assert "Did you mean: send_file" in tool_msgs(r)[0]["content"]
+
+
+def test_unchanged_world_vs_changed_world_for_failed_calls():
+    state = {"made": False}
+    async def ex(n, a):
+        if n == "write_local_file": state["made"] = True; return "written"
+        return "ok" if state["made"] else "Error: File not found: a.py"
+    r = run([CALL("read_local_file", {"file_path": "a.py"}), CALL("read_local_file", {"file_path": "a.py"}),
+             CALL("write_local_file", {"file_path": "a.py", "content": "hi"}),
+             CALL("read_local_file", {"file_path": "a.py"}), ANS("done")], execute=ex, tools=FILE_TOOLS)
+    assert [c[0] for c in r.calls] == ["read_local_file", "read_local_file", "write_local_file", "read_local_file"]
+
+
+def test_looks_failed_catches_refusals_and_no_ops():
+    for t in ["Refused: this change would leave x.json as invalid JSON", "No change: new_string is identical",
+              "Not a file: foo", "[error reading file: boom]", "Error: x", "Permission denied: y"]:
+        assert looks_failed(t), t
+    for t in ["Replaced 1 occurrence(s) in a.py.", "MEDIA:out/a.pdf", "Here are the results"]:
+        assert not looks_failed(t), t
+
+
+# ---- "send the file" / "edit the file" really get done ----------------------------------------------
+def test_user_asked_to_send_a_file_but_the_model_only_talks_gets_pushed_to_call_send_file():
+    r = run([STOP("All set, the report looks great."), CALL("send_file", {"file_path": "report.pdf"}), ANS("Sent it!")],
+            messages=[{"role": "user", "content": "Please send me the report file"}], tools=FILE_TOOLS)
+    assert [c[0] for c in r.calls] == ["send_file"] and r.text.endswith("Sent it!")
+    assert "asked you to send the file" in r.requests[1]["messages"][-1]["content"]
+
+
+def test_edit_request_is_not_considered_done_without_an_edit_tool():
+    r = run([STOP("The function is fine as it is."), EDIT("a"), ANS("Edited it.")],
+            messages=[{"role": "user", "content": "edit api.py and fix the loop bug"}], tools=FILE_TOOLS)
+    assert [c[0] for c in r.calls] == ["edit_local_file"]
+
+
+def test_coverage_nudge_is_capped_and_ignores_questions_and_negations():
+    r = run([STOP("Nothing to send."), STOP("Still nothing."), STOP("Really nothing here.")],
+            messages=[{"role": "user", "content": "send me the file"}], tools=FILE_TOOLS)
+    assert not r.calls and r.text.endswith("Really nothing here.")                    # 2 nudges, then the model may finish
+    for q in ["How do I send a file?", "don't send the file yet", "what does the edit button do?", "hi"]:
+        assert expected_actions(q) == [], q
+    assert expected_actions("send me the report as a file")[0][1] == frozenset({"send_file"})
+
+
+# ---- repeating itself ------------------------------------------------------------------------------
+LOOP = ["I'm patching agent_loop.py to redirect the output stream. "] * 20
+
+
+def test_a_reply_stuck_in_a_loop_is_shown_once_cut_and_retried_with_anti_repeat_sampling():
+    r = run([{"content": ["Starting now. "] + LOOP, "finish": "stop"}, ANS("Patched it and verified.")])
+    assert r.text.count("I'm patching agent_loop.py to redirect the output stream.") == 1
+    assert r.text.endswith("Patched it and verified.")
+    assert "repeat_penalty" not in r.requests[0] and r.requests[1]["repeat_penalty"] >= 1.1
+    assert r.requests[1]["dry_multiplier"] > 0
+    note = r.requests[1]["messages"][-1]["content"]
+    assert "Carry on with the next concrete step" in note and "repeating" not in note      # nothing the model can quote back
+
+
+def test_a_model_that_never_stops_looping_ends_with_an_honest_message():
+    r = run([{"content": LOOP, "finish": "stop"}] * 8)
+    assert "stuck repeating myself" in r.text and r.errors == []
+    assert r.text.count("I'm patching agent_loop.py to redirect the output stream.") == 1
+
+
+# ---- the exact failure from the chat screenshot ------------------------------------------------------
+FIND = tool("find_file", {"query": S}, ["query"])
+
+
+def test_screenshot_in_progress_narration_and_malformed_action_line_end_in_a_real_call():
+    """The model wrote "I'm searching...", "I'm executing find_file..." and "Action: [Sticker: Focused]" and the old
+    loop took that for a final answer. Now: the harness gets a real find_file call out of it and the chat is clean."""
+    r = run([STOP("I'll search for `repeat_guard.py` within the known safe paths."),
+             STOP("I'm searching for `repeat_guard.py` across the entire user directory.\n\n"
+                  "I'm executing `find_file` for that script name.\n\nAction: [Sticker: Focused]"),
+             {"forced": {"tool": "find_file", "arguments": {"query": "repeat_guard.py"}}},
+             ANS("Found it: src/lucy/server/repeat_guard.py.")],
+            tools=FILE_TOOLS + [FIND], messages=[{"role": "user", "content": "i meant repeat_guard.py"}])
+    assert [c[0] for c in r.calls] == ["find_file"] and r.errors == []
+    assert r.text.endswith("Found it: src/lucy/server/repeat_guard.py.")
+    assert "executing" not in r.text and "Action:" not in r.text and "Sticker" not in r.text    # no narration clutter
+    assert "web_search" not in [c[0] for c in r.calls]                                         # not mistaken for a web search
+
+
+def test_present_progressive_narration_alone_is_enough_to_trigger_a_push():
+    for sentence in ["I'm listing the files in the current directory.", "Checking the directory now.",
+                     "Okay, executing find_file for repeat_guard.py."]:
+        r = run([STOP(sentence), CALL("find_file", {"query": "x"}), ANS("Done, found it.")], tools=FILE_TOOLS + [FIND])
+        assert [c[0] for c in r.calls] == ["find_file"], sentence
+
+
+def test_ordinary_replies_are_not_mistaken_for_narration():
+    for sentence in ["I'm happy to help with that.", "I'm looking forward to it.", "Reading files can be slow.",
+                     "I searched the folder and found it.", "Done! The report is in your chat."]:
+        r = run([STOP(sentence)], tools=FILE_TOOLS + [FIND])
+        assert not r.calls and r.text == sentence and len(r.requests) == 1, sentence

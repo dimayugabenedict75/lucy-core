@@ -1,9 +1,10 @@
 """
 Memory Hook Skill for Lucy Core.
 
-Watches user messages for memory-worthy patterns, then appends
-an inline confirmation UI ("Save to memory? [Yes] [No]") to the next
-assistant response. Only persists on explicit user click.
+Watches user messages for memory-worthy patterns. The server then sends a
+{"memory_prompt": {fact, session}} SSE event after the reply; the chat UI shows
+"Save to memory? [Yes] [No]" (renderMemoryPrompt in ui/chat.js) and only saves
+on an explicit click (POST /api/memory/save, API key required).
 
 Triggers (configurable):
   - "my name is"
@@ -18,7 +19,6 @@ Triggers (configurable):
 import re
 import json
 from pathlib import Path
-from urllib.parse import quote_plus
 
 # --- Configurable trigger phrases ---
 DEFAULT_TRIGGERS = [
@@ -67,28 +67,3 @@ def detect_memory_candidate(text: str) -> str | None:
                     return sent.strip()
             return text.strip()
     return None
-
-
-def render_confirmation(fact: str, session_id: str) -> str:
-    """
-    Generate the inline UI buttons for saving to memory.
-    The Yes button links to /api/memory/save?fact=...&session=...
-    """
-    encoded_fact = quote_plus(fact)
-    encoded_session = quote_plus(session_id)
-    yes_url = f"/api/memory/save?fact={encoded_fact}&session={encoded_session}"
-
-    return (
-        f'<div class="memory-prompt" style="margin-top: 8px; padding: 4px 0;">'
-        f'<span style="font-size: 12px; color: #666;">Save to memory? </span>'
-        f'<a href="{yes_url}" '
-        f'  style="color: #00E5FF; text-decoration: none; '
-        f'         border: 1px solid #00E5FF; padding: 2px 8px; '
-        f'         border-radius: 4px; font-size: 12px;">'
-        f'Yes</a>'
-        f'<button onclick="this.closest(\'.memory-prompt\').remove()" '
-        f'  style="margin-left: 4px; background: none; border: 1px solid #444; '
-        f'         padding: 2px 8px; border-radius: 4px; '
-        f'         cursor: pointer; font-size: 12px;">No</button>'
-        f'</div>'
-    )

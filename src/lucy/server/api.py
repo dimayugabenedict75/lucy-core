@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
-from fastapi.responses import StreamingResponse, HTMLResponse, FileResponse, JSONResponse, Response
+from fastapi.responses import StreamingResponse, HTMLResponse, FileResponse, JSONResponse, Response, RedirectResponse
+from urllib.parse import quote
 from pydantic import BaseModel
 from typing import List, Dict, Optional, Any, Iterator, Iterable
 import httpx
@@ -25,7 +26,7 @@ sys.path.insert(0, _SRC_DIR)
 
 from lucy.memory.manager import MemoryManager
 from lucy import persona as _persona_mod
-from lucy.skills.memory.hook import detect_memory_candidate, render_confirmation
+from lucy.skills.memory.hook import detect_memory_candidate
 from lucy.skills.skills_manager import SkillsManager
 from lucy.server.voice_control import router as voice_router
 from lucy import paths as _paths
@@ -47,6 +48,8 @@ from lucy import safety as _safety                          # P1: permissions, a
 from lucy import mcp as _mcp                                # P4: MCP servers (tools found with tool_search, never all in the prompt)
 from lucy import desk as _desk                              # P9: projects, edit/branch, @files, plan mode, rewind, citations, research
 from lucy.desk import web as _desk_web                      # P9: its HTTP routes
+from lucy.server import netguard as _netguard              # key strength, Host/Origin guard, login sessions, PIN
+from lucy.server import pages as _pages                    # CSP, security headers, login page
 import base64
 
 # Persona is loaded from file
@@ -89,20 +92,29 @@ _setup_file_logging()
 
 # --- API Key Dependency ---
 from fastapi import Depends, Security
+from fastapi.security import APIKeyHeader, APIKeyQuery
+
+# Declared as security schemes so every protected route lists them in app.openapi();
+# tests/test_route_auth.py uses that to fail on any route that has no auth (and is not in its PUBLIC list).
+_api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+_api_key_query = APIKeyQuery(name="api_key", auto_error=False)        # same name as API_KEY_QUERY_PARAM
 
 
-async def verify_api_key(request: Request):
+async def verify_api_key(request: Request,
+                         header_key: str | None = Security(_api_key_header),
+                         query_key: str | None = Security(_api_key_query)):
     """Verify API key via X-API-Key header or ?api_key= query param."""
     # Allow /api/health to be public (it has its own handler, but this is a backup)
     if request.url.path == "/api/health":
         return True
     # Check header first
-    header_key = request.headers.get("X-API-Key")
-    if header_key and secrets.compare_digest(header_key, DEV_API_KEY):
+    if header_key and secrets.compare_digest(header_key.encode(), DEV_API_KEY.encode()):
         return True
-    # Check query param
-    query_key = request.query_params.get(API_KEY_QUERY_PARAM)
-    if query_key and secrets.compare_digest(query_key, DEV_API_KEY):
+    # Check query param (scripts; browsers use the login cookie instead)
+    if query_key and secrets.compare_digest(query_key.encode(), DEV_API_KEY.encode()):
+        return True
+    # Browser session (lucy_session cookie, set by /login or local auto sign-in)
+    if _netguard.check_session_token(DEV_API_KEY, request.cookies.get(_netguard.SESSION_COOKIE)):
         return True
     raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
@@ -181,8 +193,48 @@ def _count_message_tokens(messages: list) -> int:
     return total
 
 DEV_API_KEY = os.environ.get("DEV_API_KEY", "dev-harness")
-# Allow API key via query param for browser GET requests (e.g. fetch from static HTML)
+# Allow API key via query param for scripts (browsers sign in with the lucy_session cookie instead)
 API_KEY_QUERY_PARAM = "api_key"
+
+# --- Network guard (src/lucy/server/netguard.py, docs/NETWORK_AND_LOGIN.md) ---
+# Host allowlist, same-origin check for writes, and "this PC only" while the key is weak. The key is read at
+# request time, so tests can change DEV_API_KEY. The log scrubber keeps the key out of log files.
+app.add_middleware(_netguard.HostOriginGuard, get_key=lambda: DEV_API_KEY)
+_netguard.install_log_scrubber(lambda: DEV_API_KEY,
+                               handlers=[h for h in logging.getLogger().handlers if getattr(h, "_lucy_log_file", False)])
+if _netguard.key_is_weak(DEV_API_KEY):
+    logger.warning("DEV_API_KEY is missing or weak: Lucy Core only answers requests from this PC. "
+                   "See docs/NETWORK_AND_LOGIN.md to set a strong key.")
+LOCAL_AUTOLOGIN = os.environ.get("LUCY_LOCAL_AUTOLOGIN", "1") != "0"   # browsers on this PC are signed in automatically
+_login_limiter = _netguard.FailureLimiter(max_failures=5, window=600)
+_pin_limiter = _netguard.FailureLimiter(max_failures=5, window=300)
+
+
+def _client_id(request: Request) -> str:
+    """Address used for rate limits. Behind Tailscale Serve every request comes from 127.0.0.1, so use the
+    first X-Forwarded-For address when the direct client is loopback."""
+    host = request.client.host if request.client else "?"
+    fwd = request.headers.get("x-forwarded-for")
+    if fwd and host in ("127.0.0.1", "::1"):
+        return fwd.split(",")[0].strip() or host
+    return host
+
+
+async def _require_pin(request: Request) -> None:
+    """If an approval PIN is set (python -m lucy.server.netguard set-pin), the request must carry it in the
+    X-Approval-Pin header. 403 'pin_required' / 'pin_wrong' tell the UI to ask (fetchWithPin in chat.js)."""
+    if not _netguard.pin_is_set():
+        return
+    who = _client_id(request)
+    if _pin_limiter.blocked(who):
+        raise HTTPException(status_code=429, detail="Too many wrong PINs. Wait a few minutes.")
+    pin = request.headers.get(_netguard.PIN_HEADER)
+    if not pin:
+        raise HTTPException(status_code=403, detail="pin_required")
+    if not await asyncio.to_thread(_netguard.check_pin, pin):
+        _pin_limiter.fail(who)
+        raise HTTPException(status_code=403, detail="pin_wrong")
+    _pin_limiter.reset(who)
 
 # --- CUA Backend (Win32 API) ---
 # Import lucy_cua for direct desktop control — real OS cursor/mouse/keyboard
@@ -264,6 +316,13 @@ _conn.execute("""
         updated_at    TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime'))
     )
 """)
+_conn.commit()
+
+# The hub tools (github, git_remote, hf, hub_admin) read their tokens from these two rows on every call
+# (lucy/tools/_creds.py), so a token pasted in Settings > Connectors works immediately. Seeded empty so the rows
+# are there to Edit; INSERT OR IGNORE never touches a token that is already saved.
+for _hub_connector in ("github", "huggingface"):
+    _conn.execute("INSERT OR IGNORE INTO connectors (name, token) VALUES (?, '')", (_hub_connector,))
 _conn.commit()
 
 # --- Attachments + Library (see lucy/server/library.py) ---
@@ -1795,10 +1854,10 @@ async def chat_endpoint(
                     await asyncio.to_thread(_library.enforce_cap)      # P9: keep the cache under its cap
                 except Exception:                                      # noqa: BLE001
                     pass
-                # Append memory confirmation UI to the streamed response if a fact was detected
+                # Offer "Save to memory?" if a fact was detected. A data event, not HTML: the UI builds
+                # the Yes/No buttons itself (renderMemoryPrompt in chat.js) and saves with POST /api/memory/save.
                 if memory_fact and session_id not in _agent_saved_turn:
-                    confirmation = render_confirmation(memory_fact, session_id)
-                    yield f"data: {json.dumps({'content': confirmation})}\n\n"
+                    yield f"data: {json.dumps({'memory_prompt': {'fact': memory_fact, 'session': session_id}})}\n\n"
 
         except asyncio.CancelledError:
             # Client disconnected (e.g. the user pressed Stop) — must re-raise;
@@ -1940,6 +1999,14 @@ async def cua_endpoint(
         return {"action": action, "error": str(e)}
 
 
+# --- Desktop app (Electron) supervision -------------------------------------------------------------------
+# desktop/main.js starts this server with LUCY_SUPERVISED=1. In that mode a restart is "exit with code 75":
+# the desktop app sees the exit, starts the server again and reopens its window. Exit code 0 = a real stop,
+# so the desktop app closes too. Without LUCY_SUPERVISED (bat files, --reload) nothing changes.
+SUPERVISED = os.environ.get("LUCY_SUPERVISED") == "1"
+RESTART_EXIT_CODE = 75
+
+
 @app.post("/api/server/restart")
 async def server_restart(
     _: bool = Depends(verify_api_key),
@@ -1954,6 +2021,11 @@ async def server_restart(
     OS-level operations (reboot/shutdown/lock) are not supported by this endpoint.
     """
     import os
+    if SUPERVISED:
+        import threading
+        threading.Thread(target=_shutdown_lucy_core_sequence, args=(RESTART_EXIT_CODE,), daemon=True).start()
+        return {"status": "restart_triggered", "method": "exit code 75 (desktop supervisor)",
+                "message": "Lucy Core is restarting; the desktop app brings it back."}
     api_path = str(Path(__file__).resolve())
     try:
         # Touch the file to trigger uvicorn --reload watcher
@@ -1973,8 +2045,8 @@ async def server_restart(
         }
 
 
-def _shutdown_lucy_core_sequence():
-    """Runs in a background thread after /api/server/stop has responded.
+def _shutdown_lucy_core_sequence(exit_code: int = 0):
+    """Runs in a background thread after /api/server/stop (exit_code 0) or a supervised restart (75) has responded.
 
     Stops, in order:
       1. The Lucy Audio Server, only if it is running.
@@ -2002,7 +2074,7 @@ def _shutdown_lucy_core_sequence():
     except Exception:
         pass
 
-    logger.info("Lucy Core shutting down.")
+    logger.info("Lucy Core shutting down." if exit_code == 0 else "Lucy Core restarting (supervised).")
 
     # Under `uvicorn --reload`, this process is a worker spawned by a reloader
     # supervisor; if we only exit ourselves, the supervisor would just spawn a
@@ -2017,7 +2089,7 @@ def _shutdown_lucy_core_sequence():
             capture_output=True,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
-    os._exit(0)
+    os._exit(exit_code)
 
 
 @app.post("/api/server/stop")
@@ -2152,8 +2224,7 @@ async def cli_chat_endpoint(
             if full_response.strip():
                 _append_message(session_id, "assistant", full_response)
                 if memory_fact and session_id not in _agent_saved_turn:
-                    confirmation = render_confirmation(memory_fact, session_id)
-                    yield f"data: {json.dumps({'content': confirmation})}\n\n"
+                    yield f"data: {json.dumps({'memory_prompt': {'fact': memory_fact, 'session': session_id}})}\n\n"
 
         except asyncio.CancelledError:
             logger.info("CLI client disconnected")
@@ -2182,22 +2253,100 @@ async def cli_chat_endpoint(
     return result
 
 
+# === Pages and sign-in (docs/NETWORK_AND_LOGIN.md) ==================================================
+# The API key is never written into a page. A browser gets the lucy_session cookie instead:
+#   - on this PC (loopback address and Host, no proxy headers) automatically, unless LUCY_LOCAL_AUTOLOGIN=0;
+#   - elsewhere through /login (or once through ?api_key=..., which is then removed from the address bar).
+def _is_https(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+
+
+def _set_session_cookie(response: Response, request: Request) -> None:
+    days = _netguard.session_days()
+    response.set_cookie(_netguard.SESSION_COOKIE, _netguard.make_session_token(DEV_API_KEY, days),
+                        max_age=days * 86400, path="/", httponly=True, samesite="lax", secure=_is_https(request))
+
+
+def _page_gate(request: Request):
+    """(redirect, new_cookie): redirect is None when the page may be shown; new_cookie asks to sign this
+    browser in on the way (local auto sign-in)."""
+    if _netguard.check_session_token(DEV_API_KEY, request.cookies.get(_netguard.SESSION_COOKIE)):
+        return None, False
+    qkey = request.query_params.get(API_KEY_QUERY_PARAM)
+    if qkey and secrets.compare_digest(qkey.encode(), DEV_API_KEY.encode()):
+        target = _pages.strip_query_param(request.url.path, request.url.query, API_KEY_QUERY_PARAM)
+        resp = RedirectResponse(target, status_code=303, headers=_pages.security_headers())
+        _set_session_cookie(resp, request)
+        return resp, False
+    if LOCAL_AUTOLOGIN and _netguard.scope_is_local(request.scope):
+        return None, True
+    target = _pages.safe_next(request.url.path + (f"?{request.url.query}" if request.url.query else ""))
+    return RedirectResponse("/login?next=" + quote(target, safe=""), status_code=303,
+                            headers=_pages.security_headers()), False
+
+
+def _page_response(request: Request, html: str, new_cookie: bool) -> HTMLResponse:
+    nonce = _pages.new_nonce()
+    resp = HTMLResponse(content=_pages.fill_nonce(html, nonce), headers=_pages.security_headers(nonce))
+    if new_cookie:
+        _set_session_cookie(resp, request)
+    return resp
+
+
+@app.get("/login")
+async def login_page(request: Request, next: str = "/"):
+    if _netguard.check_session_token(DEV_API_KEY, request.cookies.get(_netguard.SESSION_COOKIE)):
+        return RedirectResponse(_pages.safe_next(next), status_code=303)
+    nonce = _pages.new_nonce()
+    return HTMLResponse(_pages.login_page(next, days=_netguard.session_days()), headers=_pages.security_headers(nonce))
+
+
+@app.post("/login")
+async def login_submit(request: Request):
+    """Form post from the login page: key + next. Five wrong keys in 10 minutes lock that address out for a while."""
+    from urllib.parse import parse_qs
+    form = parse_qs((await request.body()).decode("utf-8", "replace"), keep_blank_values=True)
+    key = (form.get("key") or [""])[0]
+    nxt = _pages.safe_next((form.get("next") or ["/"])[0])
+    who = _client_id(request)
+    days = _netguard.session_days()
+    if _login_limiter.blocked(who):
+        return HTMLResponse(_pages.login_page(nxt, "Too many wrong keys. Wait 10 minutes and try again.", days),
+                            status_code=429, headers=_pages.security_headers(_pages.new_nonce()))
+    if not key or not secrets.compare_digest(key.encode(), DEV_API_KEY.encode()):
+        _login_limiter.fail(who)
+        logger.warning(f"login: wrong key from {who}")
+        return HTMLResponse(_pages.login_page(nxt, "That key is not right.", days),
+                            status_code=401, headers=_pages.security_headers(_pages.new_nonce()))
+    _login_limiter.reset(who)
+    resp = RedirectResponse(nxt, status_code=303, headers=_pages.security_headers())
+    _set_session_cookie(resp, request)
+    return resp
+
+
+@app.get("/logout")
+async def logout(request: Request):
+    resp = RedirectResponse("/login", status_code=303, headers=_pages.security_headers())
+    resp.delete_cookie(_netguard.SESSION_COOKIE, path="/")
+    return resp
+
+
 @app.get("/")
 async def root(request: Request):
-    """Serve the chat UI with API key injected into the DOM."""
+    """Serve the chat UI (no API key in the page: the browser is signed in with a cookie)."""
+    redirect, new_cookie = _page_gate(request)
+    if redirect is not None:
+        return redirect
     ui_path = _paths.UI_DIR / "chat.html"
     html = Path(ui_path).read_text(encoding="utf-8")
-    # Inject the API key into the DOM so browser fetch() can read it
-    # The placeholder __API_KEY_PLACEHOLDER__ is replaced with the actual key
-    html = html.replace("__API_KEY_PLACEHOLDER__", DEV_API_KEY)
     html = html.replace("__SAFE_ROOT_PLACEHOLDER__", SAFE_ROOT.as_posix())
     # Cache-busting: the asset URLs get the file's modification time as ?v=, so
     # an updated chat.js / chat.css is picked up on the next page load without
     # editing the version number by hand.
     html = html.replace("__CSS_VERSION__", _asset_version("chat.css"))
     html = html.replace("__JS_VERSION__", _asset_version("chat.js"))
-    html = _proactive.inject_client(html, DEV_API_KEY)      # shows what Lucy says first (toast / notification)
-    return HTMLResponse(content=html)
+    html = _proactive.inject_client(html)                   # shows what Lucy says first (toast / notification)
+    return _page_response(request, html, new_cookie)
 
 
 def _asset_version(filename: str) -> str:
@@ -2223,6 +2372,25 @@ async def serve_js():
         raise HTTPException(status_code=404, detail="chat.js not found")
     js = Path(js_path).read_text(encoding="utf-8")
     return HTMLResponse(content=js, media_type="application/javascript")
+
+
+# Browser libraries vendored in ui/vendor/ (see ui/vendor/README.md). Public like chat.js; allowlist only.
+_VENDOR_FILES = {
+    "marked.umd.js": "application/javascript",
+    "purify.min.js": "application/javascript",
+    "highlight.js": "application/javascript",
+    "lucy-pcm-tap.js": "application/javascript",      # mic AudioWorklet (was a blob: URL; the CSP allows files only)
+}
+
+
+@app.get("/vendor/{name}")
+async def serve_vendor(name: str):
+    """Serve a vendored UI library by exact file name (nothing outside the allowlist)."""
+    media_type = _VENDOR_FILES.get(name)
+    path = _paths.UI_DIR / "vendor" / name
+    if media_type is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/assets/logo/{name}")
@@ -2315,8 +2483,11 @@ async def create_connector(request: Request, _ = Depends(verify_api_key)):
     if not name:
         raise HTTPException(status_code=400, detail="Connector name is required")
     with _db_lock:
+        # Adding a name that already exists (e.g. the seeded github / huggingface rows) saves the token on that row.
         _conn.execute(
-            "INSERT OR IGNORE INTO connectors (name, token) VALUES (?, ?)",
+            "INSERT INTO connectors (name, token) VALUES (?, ?) "
+            "ON CONFLICT(name) DO UPDATE SET token = excluded.token, "
+            "updated_at = strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime') WHERE excluded.token != ''",
             (name, token),
         )
         _conn.commit()
@@ -2625,21 +2796,23 @@ async def embed_restart(_ = Depends(verify_api_key)):
     return {"status": "restarting"}
 
 
-def _panel(filename: str) -> HTMLResponse:
-    html = (_paths.UI_DIR / filename).read_text(encoding="utf-8").replace("__API_KEY_PLACEHOLDER__", DEV_API_KEY)
-    return HTMLResponse(content=html)
+def _panel(request: Request, filename: str):
+    redirect, new_cookie = _page_gate(request)
+    if redirect is not None:
+        return redirect
+    return _page_response(request, (_paths.UI_DIR / filename).read_text(encoding="utf-8"), new_cookie)
 
 
 @app.get("/health-panel")
-async def health_panel():
-    """Standalone health page (same local-only key injection as the chat page)."""
-    return _panel("health.html")
+async def health_panel(request: Request):
+    """Standalone health page (signed in like the chat page)."""
+    return _panel(request, "health.html")
 
 
 @app.get("/memory-panel")
-async def memory_panel():
+async def memory_panel(request: Request):
     """Standalone memory screen: view / edit / archive memories and see why they are recalled."""
-    return _panel("memory.html")
+    return _panel(request, "memory.html")
 
 
 # === Memory screen + semantic search endpoints ===
@@ -2755,20 +2928,45 @@ async def delete_memory(memory_id: int, _ = Depends(verify_api_key)):
     raise HTTPException(status_code=404, detail="Memory not found")
 
 
-@app.get("/api/memory/save")
-async def save_memory_get(fact: str, session: str = None):
-    """Save a memory fact to the knowledge base (called via inline confirmation link)."""
+MEMORY_SAVE_MAX_CHARS = 2000
+
+
+class MemorySaveRequest(BaseModel):
+    fact: str
+    session: str | None = None
+
+
+@app.post("/api/memory/save")
+async def save_memory(req: MemorySaveRequest, _ = Depends(verify_api_key)):
+    """Save a fact the user confirmed with "Save to memory? Yes" (renderMemoryPrompt in chat.js).
+
+    POST with the API key only: the old GET link had no auth, so any web page (or a link in a reply)
+    could write into Lucy's memory. Secrets are refused, like the agent's remember tool.
+    """
+    fact = (req.fact or "").strip()
+    if not fact:
+        raise HTTPException(status_code=422, detail="fact is empty")
+    if len(fact) > MEMORY_SAVE_MAX_CHARS:
+        raise HTTPException(status_code=413, detail=f"fact is longer than {MEMORY_SAVE_MAX_CHARS} characters")
+    if _SECRET_RE.search(fact):
+        raise HTTPException(status_code=422,
+                            detail="That looks like a password/token/API key. Secrets are never stored in memory.")
     try:
-        _memory_manager.save_memory(fact)
-        return {"status": "saved", "fact": fact}
-    except Exception as e:
-        return {"status": "error", "detail": str(e)}
+        await asyncio.to_thread(_memory_manager.save_memory, fact)
+    except Exception as e:                                       # noqa: BLE001
+        logger.error(f"memory save failed: {e}")
+        raise HTTPException(status_code=500, detail="Could not save the memory")
+    return {"status": "saved", "fact": fact}
 
 
 @app.post("/api/restart")
 async def restart_server(_ = Depends(verify_api_key)):
     """Restart the Lucy Core server (uses a background subprocess)."""
     import subprocess
+    if SUPERVISED:                                   # the desktop app owns the process: let it restart us
+        import threading
+        threading.Thread(target=_shutdown_lucy_core_sequence, args=(RESTART_EXIT_CODE,), daemon=True).start()
+        return {"status": "restarting", "detail": "Server will restart shortly"}
     async def _delayed_restart():
         import asyncio
         await asyncio.sleep(1)
@@ -2983,14 +3181,19 @@ async def _safety_start():
 
 @app.get("/api/safety/status")
 async def safety_status(session_id: Optional[str] = None, _ = Depends(verify_api_key)):
-    """Mode, pause flag, halted reason, pending approvals (for this chat), config problems."""
-    return _safety.get().status(session_id)
+    """Mode, pause flag, halted reason, pending approvals (for this chat), config problems, pin_required."""
+    st = _safety.get().status(session_id)
+    if isinstance(st, dict):
+        st = {**st, "pin_required": _netguard.pin_is_set()}
+    return st
 
 
 @app.post("/api/safety/approvals/{approval_id}")
 async def safety_approve(approval_id: str, request: Request, _ = Depends(verify_api_key)):
-    """{decision: approve | deny | always}. Resumes the waiting agent turn."""
+    """{decision: approve | deny | always}. Resumes the waiting agent turn. Approve/always need the PIN if one is set."""
     body = await request.json()
+    if str(body.get("decision", "")) in ("approve", "always"):
+        await _require_pin(request)
     try:
         ok = _safety.get().broker.resolve(approval_id, str(body.get("decision", "")), body.get("session_id"))
     except ValueError as e:
@@ -3002,6 +3205,7 @@ async def safety_approve(approval_id: str, request: Request, _ = Depends(verify_
 
 @app.post("/api/safety/mode")
 async def safety_mode(request: Request, _ = Depends(verify_api_key)):
+    await _require_pin(request)
     body = await request.json()
     try:
         _safety.get().set_mode(str(body.get("mode", "")), by="user (settings)")
@@ -3024,6 +3228,7 @@ async def safety_seal_pending(_ = Depends(verify_api_key)):
 async def safety_seal(request: Request, _ = Depends(verify_api_key)):
     """{confirm: "SEAL"}. User accepts changes THEY made to the safety files (same as `seal.bat`). A shell command that
     mentions /api/safety always raises an approval card (policy.SAFETY_MARKERS), so the agent cannot call this quietly."""
+    await _require_pin(request)
     body = await request.json()
     if str(body.get("confirm", "")).strip() != "SEAL":
         raise HTTPException(status_code=400, detail='type SEAL to confirm')
@@ -3043,6 +3248,8 @@ async def safety_pause(request: Request, _ = Depends(verify_api_key)):
     """{paused: bool, kill_jobs: bool=true}. Paused = no tool runs anywhere (chat, background tasks, proactive)."""
     body = await request.json()
     paused = bool(body.get("paused", True))
+    if not paused:                                      # pausing is always allowed; resuming needs the PIN
+        await _require_pin(request)
     _safety.get().set_paused(paused, by="user (settings)")
     killed = 0
     if paused and body.get("kill_jobs", True):
@@ -3078,7 +3285,8 @@ async def safety_backups(limit: int = 30, _ = Depends(verify_api_key)):
 
 
 @app.post("/api/safety/backups/{backup_id}/restore")
-async def safety_restore(backup_id: str, _ = Depends(verify_api_key)):
+async def safety_restore(backup_id: str, request: Request, _ = Depends(verify_api_key)):
+    await _require_pin(request)
     msg = await asyncio.to_thread(_safety.get().backups.restore, backup_id, session=None, by="user (settings)")
     _safety.get().audit.write(event="restore", by="user (settings)", backup_id=backup_id, result=msg[:200])
     return {"ok": not msg.startswith(("Error", "Refused")), "message": msg}

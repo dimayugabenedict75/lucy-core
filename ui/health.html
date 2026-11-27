@@ -39,9 +39,9 @@ a{color:var(--acc)}#toast{position:fixed;bottom:16px;right:16px;background:var(-
 <h2>Recent warnings and errors</h2><div class="card log" id="problems"></div>
 <div id="toast"></div>
 
-<script>
-const KEY='__API_KEY_PLACEHOLDER__';
-const H={'X-API-Key':KEY,'Content-Type':'application/json'};
+<script nonce="__CSP_NONCE__">
+// No API key in the page: requests use the lucy_session cookie (see docs/NETWORK_AND_LOGIN.md).
+const H={'Content-Type':'application/json'};
 const $=id=>document.getElementById(id);
 function el(tag,txt,cls){const e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;return e}
 function toast(t){const x=$('toast');x.textContent=t;x.style.display='block';setTimeout(()=>x.style.display='none',3500)}

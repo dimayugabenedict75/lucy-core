@@ -1,7 +1,7 @@
 """HTTP surface of the proactive system.
 
   GET  /api/proactive/status            state, next reminder, counters
-  GET  /api/proactive/stream            SSE: messages Lucy sends first (EventSource: pass ?api_key=)
+  GET  /api/proactive/stream            SSE: messages Lucy sends first (browser: login cookie; scripts: ?api_key=)
   GET  /api/proactive/pending?since=ID  polling fallback for the same events
   POST /api/proactive/presence          {"visible": bool}  window focus (used for notifications)
   POST /api/proactive/feedback          {"id", "action": open|dismiss|snooze|mute}
@@ -170,15 +170,15 @@ async def client_js():
                         headers={"Cache-Control": "no-cache"})
 
 
-def inject_client(html: str, api_key: str) -> str:
-    """Add the client script to the chat page (called by the GET / route in api.py). Idempotent."""
+def inject_client(html: str, api_key: str | None = None) -> str:
+    """Add the client script to the chat page (called by the GET / route in api.py). Idempotent.
+    `api_key` is ignored (kept for old callers): the page never contains the key, the client uses the login cookie."""
     if "proactive.js" in html:
         return html
     try:
         v = int(CLIENT_JS.stat().st_mtime)
     except OSError:
         v = 0
-    key = json.dumps(api_key).replace("</", "<\\/")
-    tag = f'<script>window.LUCY_PROACTIVE_KEY={key};</script><script src="/proactive.js?v={v}" defer></script>'
+    tag = f'<script src="/proactive.js?v={v}" defer></script>'
     i = html.lower().rfind("</body>")
     return html[:i] + tag + html[i:] if i != -1 else html + tag

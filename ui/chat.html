@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Lucy Core</title>
     <meta name="theme-color" content="#020a18">
-    <script>
+    <script nonce="__CSP_NONCE__">
         // Apply the saved theme before first paint (no flash). Full logic is in chat.js.
         try { var t = localStorage.getItem('lucy.theme'); if (t === 'light' || t === 'dark') {
             document.documentElement.setAttribute('data-theme', t);
@@ -28,15 +28,12 @@
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/exo-2@5.3.0/500.css">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/exo-2@5.3.0/600.css">
     <link rel="stylesheet" href="/chat.css?v=__CSS_VERSION__">
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-    <!-- Syntax highlighting for the file viewer and code blocks. Pinned version + integrity hashes.
-         If these cannot load (offline, blocked), code is simply shown as plain text. -->
-    <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js"
-        integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/languages/powershell.min.js"
-        integrity="sha384-LWJZQx0dgGhEK7snfNYrQs5K+QKD1sOmE02sOQCz4br9UmqSJDvPLoUVFaUyFnjq" crossorigin="anonymous"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.9.0/languages/dos.min.js"
-        integrity="sha384-6+/BHm9a7L7KFZE/myAKBddEjwfPovVtBzDrEu/6VqocfSqvRMyM+Lf3k9n89yGH" crossorigin="anonymous"></script>
+    <!-- Markdown renderer and HTML sanitizer, vendored in ui/vendor/ (served by GET /vendor/...). -->
+    <script src="/vendor/marked.umd.js"></script>
+    <script src="/vendor/purify.min.js"></script>
+    <!-- Syntax highlighting for the file viewer and code blocks (vendored highlight.js, common languages +
+         powershell + dos). If it cannot load, code is simply shown as plain text. -->
+    <script src="/vendor/highlight.js"></script>
 </head>
 
 <body>
@@ -634,9 +631,9 @@
         </div>
     </div>
 
-    <script>
-        // Values injected by the server when it serves this page (see GET / in api.py).
-        window.__API_KEY__ = '__API_KEY_PLACEHOLDER__';
+    <script nonce="__CSP_NONCE__">
+        // Value injected by the server when it serves this page (see GET / in api.py).
+        // The API key is NOT in the page: the browser is signed in with the lucy_session cookie.
         window.__SAFE_ROOT__ = '__SAFE_ROOT_PLACEHOLDER__';
     </script>
     <script src="/chat.js?v=__JS_VERSION__"></script>

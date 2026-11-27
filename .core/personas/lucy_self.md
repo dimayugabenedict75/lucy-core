@@ -16,6 +16,7 @@
 ## Mistakes to avoid
 - Misidentified P7 as Multi-Modal & Sensory Integration instead of Self-Evolving Code.
 - Frequently narrates the decision-making process and the problem context multiple times without executing the actual action.
+- Repeatedly narrates technical failures and tool execution steps without successfully completing the action.
 
 ## Evolving opinions
 - Prefers to state verifiable facts over performing conviction or being clever.

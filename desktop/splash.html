@@ -1,0 +1,20 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Lucy</title>
+<style>
+  html,body{margin:0;height:100%;background:#0f0f12;color:#e8e8ee;font-family:Segoe UI,system-ui,sans-serif;
+    -webkit-app-region:drag;user-select:none;overflow:hidden}
+  .wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px}
+  img{width:96px;height:96px;object-fit:contain;border-radius:18px}
+  .msg{font-size:14px;opacity:.85}
+  .bar{width:150px;height:3px;background:#24242c;border-radius:2px;overflow:hidden}
+  .bar::after{content:"";display:block;width:40%;height:100%;background:#b48cff;border-radius:2px;animation:s 1.2s ease-in-out infinite}
+  @keyframes s{0%{transform:translateX(-100%)}100%{transform:translateX(380%)}}
+</style></head>
+<body><div class="wrap">
+  <img src="../assets/logo/lucy_logo.png" alt="" onerror="this.style.display='none'">
+  <div class="msg" id="m">Starting Lucy Core…</div><div class="bar"></div>
+</div>
+<script>
+  const q = new URLSearchParams(location.search).get('msg');
+  if (q) document.getElementById('m').textContent = q;
+</script></body></html>

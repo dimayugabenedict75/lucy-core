@@ -81,7 +81,7 @@ FAMILIES: List[tuple] = [
     ("memory", re.compile(r"\b(forget|memor(?:y|ies)|what do you know about me)\b", _F), ("forget", "search_conversations")),
     ("history", re.compile(r"\b(earlier|last time|we talked|we discussed|yesterday|previous(?:ly)?|before|remember when|"
                            r"conversations?|chat history|you said|i told you)\b", _F), ("search_conversations",)),
-    ("drive", re.compile(r"\b(google|drive|gdrive|g-drive|docs?)\b", _F), ("list_drive_files", "create_google_doc", "get_doc_content")),
+    ("drive", re.compile(r"\b(google|drive|gdrive|g-drive|docs?)\b", _F), ("list_drive_files", "search_drive_files", "download_drive_file", "create_google_doc", "get_doc_content", "send_file")),
     ("shell", re.compile(r"\b(run|execute|command|terminal|powershell|cmd|bash|shell|install|pip|npm|git|build|compile|"
                          r"pytest|test|script|process|kill|restart|service)\b", _F), ("run_shell_command",)),
     ("code_explore", re.compile(r"\b(code|codebase|source|repo|repository|project|function|class|method|symbol|grep|refactor|where is .{1,40} (?:defined|used)|"
@@ -92,6 +92,19 @@ FAMILIES: List[tuple] = [
     ("code_files", re.compile(r"\b[\w\-]+\.(?:py|js|jsx|ts|tsx|cs|java|go|rs|cpp|c|h|kt|rb|php|sh|ps1)\b", _F), ("apply_patch", "code_search")),
     ("code_tests", re.compile(r"\b(tests?|pytest|unittest|jest|vitest|dotnet test|npm test|failing|ci|build breaks?|passes|passing)\b", _F), ("run_tests",)),
     ("code_git", re.compile(r"\b(git|commit|branch|stash|checkout|staged|unstaged|uncommitted|what changed|changes since|diff)\b", _F), ("git",)),
+    # --- GitHub / Hugging Face hub tools (github, git_remote, hf; hub_admin only when the words are about deleting / going public) ---
+    ("github", re.compile(r"\b(github|git\s?hub|gists?|pull[- ]?requests?|prs?|(?:open|file|create|close|reopen) (?:an? |the |this |that )?issues?|"
+                          r"comment on (?:the |this |that )?(?:issue|pr)|(?:create|make|start|new) (?:a |an |the )?(?:new )?(?:github )?repo(?:sitory)?|"
+                          r"(?:fork|rename) (?:the |this |my )?repo(?:sitory)?|my repos|(?:new|create|cut|publish) (?:a |the )?(?:github )?release|release notes|workflow runs?|github actions)\b", _F),
+     ("github", "git_remote")),
+    ("git_remote", re.compile(r"\b(clone|push(?:ed|ing)?|pull (?:the )?(?:latest|changes|updates|from)|(?:to|from|on) origin\b|upstream branch|git (?:push|pull|clone|fetch))\b", _F),
+     ("git_remote", "git")),
+    ("hf", re.compile(r"\b(hugging\s?face|huggingface|hf|hf hub|model card|safetensors|gguf|spaces? on the hub)\b|huggingface\.co|hf\.co", _F),
+     ("hf", "git_remote")),
+    ("hub_admin", re.compile(r"\b(?:delete|remove|drop|wipe|destroy|erase)\b.{0,40}\b(?:repo(?:sitory)?|branch|tag|release|space|model|dataset)\b|"
+                              r"\bforce[- ]?push|\bmake (?:it |the repo |this repo |the repository )?(?:public|private)\b|"
+                              r"\b(?:set|change|switch) (?:the )?visibility\b|\b(?:to|as) (?:public|private)\b", _F),
+     ("hub_admin",)),
     ("code_python", re.compile(r"\b(python repl|in python|run python|calculate|compute|evaluate|crunch|quick script|pandas|numpy|statistics|average of)\b", _F), ("python",)),
     ("code_lint", re.compile(r"\b(lint|linter|format(?:ting)? (?:the )?(?:code|file)|ruff|black|eslint|prettier|code style|pep ?8)\b", _F), ("format_and_lint",)),
     # --- Office: the noun alone brings office_read; noun + a create verb brings the create tool; noun + an edit verb the edit tool ---

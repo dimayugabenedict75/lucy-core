@@ -21,7 +21,7 @@ import httpx
 from typing import Optional
 
 API_BASE = os.environ.get("LUCY_CORE_URL", "http://localhost:8090").rstrip("/")
-API_KEY = os.environ.get("LUCY_API_KEY", "dev-harness")
+API_KEY = os.environ.get("LUCY_API_KEY") or os.environ.get("DEV_API_KEY") or "dev-harness"
 DEFAULT_SESSION = "cli-dev"
 
 EMOJI = {
@@ -75,17 +75,17 @@ def stream_chat(
 
 def _send_message(message: str, session_id: str) -> None:
     """Send a single message to /api/cli and stream the response."""
-    params = {"session_id": session_id, "api_key": API_KEY}
+    params = {"session_id": session_id}
+    headers = {"X-API-Key": API_KEY}          # header, not ?api_key=, so the key never lands in access logs
     payload = {
         "message": message,
         "stream": True,
-        "api_key": API_KEY,
         "session_id": session_id,
     }
 
     try:
         with httpx.Client(timeout=60.0) as client:
-            with client.stream("POST", f"{API_BASE}/api/cli", params=params, json=payload) as response:
+            with client.stream("POST", f"{API_BASE}/api/cli", params=params, json=payload, headers=headers) as response:
                 if response.status_code != 200:
                     _print_error(f"HTTP {response.status_code}: {response.text}")
                     return

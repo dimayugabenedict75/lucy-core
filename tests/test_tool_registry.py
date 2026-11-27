@@ -1,11 +1,41 @@
-"""Tool registry unit tests (no server, no GPU). Run: pytest tests/test_tool_registry.py"""
-import asyncio, pathlib, sys, tempfile, textwrap, threading, types, uuid
+"""Tool registry (no GPU): discovery, completeness, the api.py wiring (execute_tool_call, the prompt tool list), tool routing (a small tool
+list per turn, tool_search, auto-adding a real tool the model calls by name) and prompt order / tool-list stability (KV-cache reuse)."""
+import asyncio, os, pathlib, shutil, sys, tempfile, textwrap, threading, types, uuid
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
-import pytest  # noqa: E402
-from lucy.tools import registry as R  # noqa: E402
+import pytest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from _loop_helpers import Brain, start_server, tool, CALL, ANS, S  # noqa: E402
+
+# --- stubs for what cannot exist off-Windows / offline (tiktoken's vocab download, the Win32 cursor module) so api.py can be imported
+REPO = pathlib.Path(__file__).resolve().parents[1]
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="lucy_reg_"))
+os.environ.setdefault("LUCY_ROOT", str(TMP))
+os.environ.setdefault("LUCY_SAFE_ROOT", str(TMP))
+(TMP / ".core" / "personas").mkdir(parents=True, exist_ok=True)
+(TMP / "ui").mkdir(exist_ok=True)
+(TMP / "ui" / "chat.html").write_text("<html><body>key=__API_KEY_PLACEHOLDER__</body></html>")
+shutil.copy(REPO / ".core" / "personas" / "lucy.md", TMP / ".core" / "personas" / "lucy.md")
+sys.path.insert(0, str(REPO / "src"))
+
+tk = types.ModuleType("tiktoken")
+tk.get_encoding = lambda name: types.SimpleNamespace(encode=lambda t: t.split())
+sys.modules.setdefault("tiktoken", tk)
+if "lucy.cua.lucy_cua" not in sys.modules:
+    cua = types.ModuleType("lucy.cua.lucy_cua")
+    for n in ("get_cursor_pos", "set_cursor_pos", "mouse_click", "mouse_drag", "key_combo", "type_text", "minimize_all"):
+        setattr(cua, n, lambda *a, **k: {})
+    sys.modules["lucy.cua.lucy_cua"] = cua
+
+from lucy.server import api  # noqa: E402
+from lucy.server.agent_loop import AgentLoop, LoopConfig  # noqa: E402
+from lucy.tools import registry as R, routing as RT  # noqa: E402
 from lucy.safety.taint import unwrap  # noqa: E402
 
+
+# ====================================================================================================
+# registry (unit)
+# ====================================================================================================
 
 def _schema(name="demo_tool", desc="Does a demo thing."):
     return {"type": "function", "function": {"name": name, "description": desc,
@@ -229,8 +259,11 @@ def test_no_tool_module_defines_the_same_top_level_name_twice():
             names = []
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 names = [node.name]
-            elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                names = [(a.asname or a.name).split(".")[0] for a in node.names]
+            elif isinstance(node, ast.Import):
+                # full dotted name: `import urllib.error` + `import urllib.request` are two different imports, not a clash
+                names = [a.asname or a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [a.asname or a.name for a in node.names]
             for n in names:
                 seen[n] = seen.get(n, 0) + 1
         assert not {k: v for k, v in seen.items() if v > 1}, f"{f.name}: duplicate top-level names {seen}"
@@ -268,3 +301,365 @@ def test_cua_tools_dispatch_to_the_cua_module():
     finally:
         if saved is None: sys.modules.pop("lucy.cua.lucy_cua", None)
         else: sys.modules["lucy.cua.lucy_cua"] = saved
+
+# ====================================================================================================
+# api.py <-> registry wiring
+# ====================================================================================================
+
+def _dummy():
+    schema = {"type": "function", "function": {"name": "zz_dummy", "description": "Test tool.",
+              "parameters": {"type": "object", "properties": {}, "required": []}}}
+    return R.ToolSpec("zz_dummy", schema, lambda a, c: f"dummy:{a.get('v')}", "read", "search", "test")
+
+
+def test_execute_tool_call_dispatches_to_registry_and_labels_come_from_it():
+    R.default.register(_dummy())
+    try:
+        assert asyncio.run(api.execute_tool_call("zz_dummy", {"v": "ok"})) == "dummy:ok"
+        assert api._tool_to_activity("zz_dummy", {}) == "search"
+    finally:
+        R.default.unregister("zz_dummy")
+
+
+def test_every_registry_tool_is_in_the_prompt_tool_list():
+    names = [t["function"]["name"] for t in api.TOOLS]
+    for s in R.default.all_specs():
+        assert s.name in names and s.name in api.TOOL_REGISTRY
+    assert len(names) == len(set(names)), "duplicate tool names in api.TOOLS"
+
+
+def test_google_tools_work_through_execute_tool_call():
+    from lucy.tools import google_drive
+    T = google_drive.Toolset
+    saved = T.get_doc_content
+    T.get_doc_content = lambda self, title: f"content:{title}"
+    try:
+        assert unwrap(asyncio.run(api.execute_tool_call("get_doc_content", {"title": "Plan"}))) == "content:Plan"   # P1: untrusted frame
+        assert api._tool_to_activity("get_doc_content", {}) == "docs"
+        assert api._tool_to_activity("list_drive_files", {}) == "drive"
+    finally:
+        T.get_doc_content = saved
+    names = [t["function"]["name"] for t in api.TOOLS]
+    for n in ("list_drive_files", "create_google_doc", "get_doc_content"):
+        assert names.count(n) == 1
+
+
+def test_file_tools_work_through_execute_tool_call():
+    probe = api._paths.SAFE_ROOT / "_registry_probe.txt"
+    try:
+        out = asyncio.run(api.execute_tool_call("write_local_file", {"file_path": probe.as_posix(), "content": "abc\n"}))
+        assert "Error" not in out and "Refused" not in out, out
+        assert "abc" in asyncio.run(api.execute_tool_call("read_local_file", {"file_path": probe.as_posix()}))
+        assert api._tool_to_activity("list_local_files", {}) == "list"
+        assert api._tool_to_activity("send_file", {}) == "send"
+    finally:
+        probe.unlink(missing_ok=True)
+    names = [t["function"]["name"] for t in api.TOOLS]
+    for n in ("read_local_file", "edit_local_file", "write_local_file", "list_local_files", "find_file", "send_file"):
+        assert names.count(n) == 1
+
+
+def test_web_and_media_tools_work_through_execute_tool_call():
+    from lucy.tools import web, media
+    saved = (web._web_search, media.clean_for_speech)
+    seen = {}
+    async def fake_search(q, limit): return f"S:{q}:{limit}"
+    web._web_search = fake_search
+    media.clean_for_speech = lambda text, names: (seen.setdefault("names", names), "")[1]
+    try:
+        assert unwrap(asyncio.run(api.execute_tool_call("web_search", {"query": "cats"}))) == "S:cats:5"
+        out = asyncio.run(api.execute_tool_call("send_tts", {"text": "hello"}))
+        assert out.startswith("send_tts: nothing speakable")
+        assert "send_tts" in seen["names"] and "web_search" in seen["names"]       # api passes the real tool-name list
+    finally:
+        web._web_search, media.clean_for_speech = saved
+    assert api._tool_to_activity("analyze_image", {}) == "analyze" and api._tool_to_activity("send_tts", {}) == "speak"
+    names = [t["function"]["name"] for t in api.TOOLS]
+    for n in ("web_search", "web_extract", "analyze_image", "send_tts", "send_sticker"):
+        assert names.count(n) == 1
+
+
+def test_shell_and_cua_tools_work_through_execute_tool_call():
+    import json
+    from lucy.tools import shell
+    saved = shell.build_argv
+    shell.build_argv = lambda sh, command: [sys.executable, "-u", "-c", command]          # fake "shell": the command is Python code
+    try:
+        out = asyncio.run(api.execute_tool_call("run_shell_command", {"command": "print('hi')"}))
+        assert "hi" in out and "[exit code 0]" in out, out
+    finally:
+        shell.build_argv = saved
+    assert isinstance(json.loads(asyncio.run(api.execute_tool_call("cua_cursor", {}))), dict)   # stub from the test header
+    assert api._tool_to_activity("run_shell_command", {}) == "run"
+    assert api._tool_to_activity("cua_mouse", {}) == "control"
+    assert asyncio.run(api.execute_tool_call("no_such_tool", {})) == "Unknown tool: no_such_tool"
+    names = [t["function"]["name"] for t in api.TOOLS]
+    for n in ("run_shell_command", "cua_cursor", "cua_mouse", "cua_keyboard"):
+        assert names.count(n) == 1
+
+
+def test_every_tool_in_the_prompt_goes_through_the_registry_with_a_tier_and_label():
+    """P0 definition of done: no tool lives outside the registry."""
+    for t in api.TOOLS:
+        name = t["function"]["name"]
+        spec = R.default.get(name)
+        assert spec is not None, f"{name} is in api.TOOLS but not registered"
+        assert spec.tier in R.VALID_TIERS and spec.label.strip() and callable(spec.handler), name
+        assert spec.schema is t or spec.schema == t, name
+    assert {s.name for s in R.default.all_specs()} == {t["function"]["name"] for t in api.TOOLS}
+
+
+def test_memory_and_reminder_adapters_dispatch():
+    want = {"remember": "write", "recall_memory": "read", "forget": "write", "search_conversations": "read",
+            "set_reminder": "write", "schedule_task": "write", "manage_reminders": "write", "proactive_control": "write"}
+    for name, tier in want.items():
+        assert R.default.get(name).tier == tier, name
+    secret = asyncio.run(api.execute_tool_call("remember", {"content": "my password is hunter2222"}))
+    assert '"refused"' in secret                                            # real memory code ran, nothing was stored
+    assert '"not_found"' in asyncio.run(api.execute_tool_call("forget", {"memory_id": 987654321}))
+    assert asyncio.run(api.execute_tool_call("search_conversations", {})).startswith("Give a query")
+    assert isinstance(asyncio.run(api.execute_tool_call("recall_memory", {"query": "zzz-no-such-thing"})), str)
+    assert api._tool_to_activity("recall_memory", {}) == "recall" and api._tool_to_activity("forget", {}) == "forget"
+    assert api._tool_to_activity("search_conversations", {}) == "history"
+    try:                                                                     # the engine may not be started in this test process
+        out = asyncio.run(api.execute_tool_call("manage_reminders", {"action": "list"}))
+        assert isinstance(out, str) and not out.startswith("Unknown tool")
+    except Exception as e:                                                   # noqa: BLE001 - reaching the proactive code is the point
+        assert "Unknown tool" not in str(e)
+
+
+def test_tools_for_turn_shows_a_small_set_and_keeps_the_rest_searchable():
+    msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi there"}]
+    shown, catalog = api._tools_for_turn(msgs)
+    n = [t["function"]["name"] for t in shown]
+    assert "tool_search" in n and "read_local_file" in n and "run_shell_command" not in n and len(n) + 1 <= 10
+    assert catalog.get("run_shell_command") and catalog.get("web_search")
+    weather = [t["function"]["name"] for t in api._tools_for_turn(msgs[:1] + [{"role": "user", "content": "weather in Manila today?"}])[0]]
+    assert "web_search" in weather
+    old = os.environ.get("LUCY_TOOL_ROUTING")
+    os.environ["LUCY_TOOL_ROUTING"] = "0"
+    try:
+        all_tools, no_catalog = api._tools_for_turn(msgs)
+        assert all_tools is api.TOOLS and no_catalog is None                   # escape hatch: old behaviour
+    finally:
+        if old is None: os.environ.pop("LUCY_TOOL_ROUTING", None)
+        else: os.environ["LUCY_TOOL_ROUTING"] = old
+
+# ====================================================================================================
+# routing + the loop
+# ====================================================================================================
+
+ALL = [tool("read_local_file", {"file_path": S}, ["file_path"]), tool("write_local_file", {"file_path": S, "content": S}, ["file_path", "content"]),
+       tool("edit_local_file", {"file_path": S}, ["file_path"]), tool("remember", {"content": S}, ["content"]),
+       tool("recall_memory", {"query": S}, []), tool("send_sticker", {"emotion": S}, ["emotion"]),
+       tool("web_search", {"query": S}, ["query"]), tool("web_extract", {"urls": S}, ["urls"]),
+       tool("run_shell_command", {"command": S}, ["command"]), tool("set_reminder", {"message": S, "when": S}, ["message", "when"]),
+       tool("list_drive_files", {}, [])]
+ALL[8]["function"]["description"] = "Run a command in the terminal. Returns its output."
+ALL[10]["function"]["description"] = "List the most recent files in your Google Drive."
+
+
+def names(tools):
+    return [t["function"]["name"] for t in tools]
+
+
+# ---------------------------------------------------------------- pure routing
+def test_a_plain_chat_turn_gets_only_the_small_always_set():
+    n = RT.select_tools("hi, how are you?")
+    assert n == list(RT.ALWAYS) and len(n) + 2 <= 10          # + update_plan + tool_search
+
+
+def test_families_follow_the_users_words():
+    assert {"web_search", "web_extract"} <= set(RT.select_tools("what's the weather in Manila today?"))
+    assert "set_reminder" in RT.select_tools("remind me tomorrow at 5pm to call mom")
+    assert "run_shell_command" in RT.select_tools("run pip install requests")
+    assert "analyze_image" in RT.select_tools("what is in this screenshot.png")
+    assert {"cua_mouse", "cua_keyboard"} <= set(RT.select_tools("click the start button"))
+    assert "list_drive_files" in RT.select_tools("find the budget doc on my google drive")
+    assert "search_conversations" in RT.select_tools("what did we talk about yesterday")
+    assert "send_file" in RT.select_tools("send me the report.pdf")
+    assert "web_search" not in RT.select_tools("edit config.yaml and save it")
+
+
+def test_short_follow_ups_keep_the_context_of_the_last_messages():
+    hist = [{"role": "user", "content": "search for the latest iPhone"}, {"role": "assistant", "content": "ok"}]
+    assert "web_search" in RT.select_tools("do it", hist)
+    assert "web_search" not in RT.select_tools("do it", [{"role": "user", "content": "hello"}])
+    assert "web_search" in RT.select_tools("go on", [{"role": "user", "content": [{"type": "text", "text": "google the news"}]}])
+
+
+def test_available_filter_drops_unknown_names():
+    assert RT.select_tools("search the web", available={"read_local_file", "web_search"}) == ["read_local_file", "web_search"]
+
+
+def test_catalog_search_get_and_describe():
+    cat = RT.ToolCatalog(ALL + [RT.TOOL_SEARCH])
+    assert cat.get("run_shell_command") and cat.get(RT.TOOL_SEARCH_NAME) is None          # the meta tool is not in the catalog
+    assert "list_drive_files" in names(cat.search("google drive"))
+    assert names(cat.search("run a command"))[0] == "run_shell_command"
+    assert cat.search("qqqq zzzz") == [] and cat.search("") == []
+    assert RT.describe_tools(cat.search("terminal command")).startswith("- run_shell_command: Run a command in the terminal.")
+
+
+# ---------------------------------------------------------------- the loop
+def run_routed(script, shown, catalog, execute=None):
+    srv = start_server(); srv.script = list(script)
+    calls = []
+    async def ex(name, args):
+        calls.append((name, args)); return f"result of {name}"
+    loop = AgentLoop(brain=Brain(srv.server_address[1]), tools=shown, execute=execute or ex, activity_for=lambda n, a: f"{n}:x",
+                     count_tokens=lambda t: max(1, len(t) // 4), temperature=0.5, cfg=LoopConfig(), tool_catalog=catalog)
+    async def go():
+        return [e async for e in loop.run([{"role": "user", "content": "hi"}])]
+    events = asyncio.run(go()); srv.shutdown()
+    return types.SimpleNamespace(events=events, calls=calls, requests=srv.requests, loop=loop,
+                                 text="".join(e.data for e in events if e.kind == "content"),
+                                 errors=[e.data for e in events if e.kind == "error"],
+                                 activities=[e.data for e in events if e.kind == "activity"])
+
+
+def req_tools(r, i):
+    return names(r.requests[i]["tools"])
+
+
+def test_tool_search_adds_the_tool_for_the_rest_of_the_turn():
+    shown = ALL[:2] + [RT.TOOL_SEARCH]
+    r = run_routed([CALL("tool_search", {"query": "run a command"}), CALL("run_shell_command", {"command": "echo hi"}), ANS("Done.")],
+                   shown, RT.ToolCatalog(ALL + [RT.TOOL_SEARCH]))
+    assert "run_shell_command" not in req_tools(r, 0) and "run_shell_command" in req_tools(r, 1)
+    assert r.calls == [("run_shell_command", {"command": "echo hi"})]                    # tool_search never reaches execute()
+    tool_result = [m for m in r.requests[1]["messages"] if m["role"] == "tool"][0]["content"]
+    assert "run_shell_command" in tool_result and "Run a command in the terminal" in tool_result
+    assert r.text.endswith("Done.") and r.errors == [] and "think" in r.activities
+    assert names(shown) == ["read_local_file", "write_local_file", RT.TOOL_SEARCH_NAME]      # the caller's list is not mutated
+
+
+def test_a_real_tool_called_without_being_shown_is_added_and_run():
+    r = run_routed([CALL("web_search", {"query": "cats"}), ANS("Found.")], ALL[:2], RT.ToolCatalog(ALL))
+    assert r.calls == [("web_search", {"query": "cats"})] and r.text.endswith("Found.")
+    assert "web_search" in req_tools(r, 1)
+
+
+def test_without_a_catalog_an_unknown_tool_still_fails_as_before():
+    r = run_routed([CALL("web_search", {"query": "cats"}), ANS("ok")], ALL[:2], None)
+    assert r.calls == []
+    assert "Unknown tool" in [m for m in r.requests[1]["messages"] if m["role"] == "tool"][0]["content"]
+
+
+def test_tool_search_with_no_match_says_so_and_lists_what_the_model_has():
+    r = run_routed([CALL("tool_search", {"query": "qqqq zzzz"}), ANS("ok")], ALL[:2] + [RT.TOOL_SEARCH], RT.ToolCatalog(ALL))
+    out = [m for m in r.requests[1]["messages"] if m["role"] == "tool"][0]["content"]
+    assert "No tool matches" in out and "read_local_file" in out
+
+
+def test_endless_tool_search_cannot_hang_a_turn():
+    script = [CALL("tool_search", {"query": f"run a command {i}"}) for i in range(8)] + [ANS("gave up searching")]
+    r = run_routed(script, ALL[:2] + [RT.TOOL_SEARCH], RT.ToolCatalog(ALL))
+    assert r.text.endswith("gave up searching") and r.errors == []
+
+
+def test_the_loop_reports_tools_added_mid_turn():
+    seen = []
+    async def ex(name, args): return "ok"
+    loop = AgentLoop(brain=Brain(1), tools=ALL[:2], execute=ex, activity_for=lambda n, a: n, count_tokens=lambda t: len(t) // 4,
+                     temperature=0.5, cfg=LoopConfig(), tool_catalog=RT.ToolCatalog(ALL), on_tools_added=seen.append)
+    assert loop._add_tools([ALL[6], ALL[0]]) == ["web_search"] and seen == [["web_search"]]      # read_local_file was already there
+    assert loop._add_tools([ALL[6]]) == [] and seen == [["web_search"]]                          # nothing new -> no callback
+
+# ====================================================================================================
+# prompt order + tool-list stability
+# ====================================================================================================
+
+class setting:
+    """Temporarily set LUCY_PROMPT_ORDER and fake the per-message memory/skills lookups."""
+    def __init__(self, order=None, skills=False):
+        self.order, self.skills = order, skills
+    def __enter__(self):
+        self.old = (os.environ.get("LUCY_PROMPT_ORDER"), api._memory_manager.get_contextual_memory, api._skills_manager.get_relevant_skills)
+        if self.order is None: os.environ.pop("LUCY_PROMPT_ORDER", None)
+        else: os.environ["LUCY_PROMPT_ORDER"] = self.order
+        api._memory_manager.get_contextual_memory = lambda q: f"FACT-ABOUT<{q}>"
+        api._skills_manager.get_relevant_skills = lambda q: ([{"name": "demo", "instructions": f"SKILL<{q}>"}] if self.skills else [])
+        return self
+    def __exit__(self, *a):
+        old_order, api._memory_manager.get_contextual_memory, api._skills_manager.get_relevant_skills = self.old
+        if old_order is None: os.environ.pop("LUCY_PROMPT_ORDER", None)
+        else: os.environ["LUCY_PROMPT_ORDER"] = old_order
+
+
+def common_prefix(a, b):
+    n = 0
+    while n < min(len(a), len(b)) and a[n] == b[n]:
+        n += 1
+    return n
+
+
+def build(text):
+    return api._build_messages("po-session", text)
+
+
+def test_cache_prompt_is_requested_from_llama_server():
+    assert api.llm.request_extras().get("cache_prompt") is True
+
+
+def test_default_order_keeps_everything_that_never_changes_in_front_of_the_facts():
+    with setting(None, skills=True):
+        a, b = build("hello there"), build("something else entirely")
+    n = common_prefix(a, b)
+    assert api._prompt_order() == "static_first"
+    assert n >= 3 and a[0]["content"] == api._persona_text()            # persona + memory rules + tool rules (+ digest) are identical
+    assert "FACT-ABOUT" in a[n]["content"] and "FACT-ABOUT" in b[n]["content"]      # the first difference IS the recalled facts
+    assert all("FACT-ABOUT" not in m["content"] and "SKILL<" not in m["content"] for m in a[:n])
+    assert [m["role"] for m in a[:n + 2]] == ["system"] * (n + 2)       # facts + skills are still system messages (no template risk)
+
+
+def test_legacy_order_is_the_old_one_and_loses_the_cache_after_the_persona():
+    with setting("legacy", skills=True):
+        a, b = build("hello there"), build("something else entirely")
+    assert common_prefix(a, b) == 1 and "FACT-ABOUT" in a[1]["content"]
+
+
+def test_late_order_moves_facts_and_skills_onto_the_last_user_message():
+    with setting("late", skills=True):
+        a, b = build("hello there"), build("something else entirely")
+    assert a[:-1] == b[:-1]                                              # everything before the user message is identical
+    assert all("FACT-ABOUT" not in m["content"] for m in a[:-1] if isinstance(m["content"], str))
+    last = a[-1]["content"]
+    assert a[-1]["role"] == "user" and last.startswith("hello there") and "FACT-ABOUT<hello there>" in last and "SKILL<hello there>" in last
+
+
+def test_an_unknown_order_falls_back_to_the_default():
+    with setting("nonsense"):
+        assert api._prompt_order() == "static_first"
+
+
+# ---------------------------------------------------------------- the tool list is part of the prompt too
+def _names(tools):
+    return [t["function"]["name"] for t in tools]
+
+
+def _turn(text, sid):
+    return _names(api._tools_for_turn([{"role": "system", "content": "s"}, {"role": "user", "content": text}], None, sid)[0])
+
+
+def test_tool_list_keeps_a_fixed_order_and_is_the_same_in_every_chat():
+    a, b = _turn("what's the weather today?", "po-order-1"), _turn("what's the weather today?", "po-order-2")
+    assert a == b and a[-1] == "tool_search"
+    order = {n: i for i, n in enumerate(_names(api.TOOLS))}
+    body = a[:-1]
+    assert body == sorted(body, key=order.get)                           # same order as api.TOOLS, whatever the keyword order
+
+
+def test_tools_picked_in_the_last_three_turns_stay_in_the_list():
+    sid = "po-sticky-1"
+    t1 = _turn("hi", sid); t2 = _turn("what's the weather today?", sid)
+    assert "web_search" not in t1 and "web_search" in t2
+    assert "web_search" in _turn("thanks", sid) and "web_search" in _turn("ok", sid)      # turns 3 and 4: still there
+    assert "web_search" not in _turn("cool", sid)                                         # turn 5: the list shrinks back
+
+
+def test_tools_the_model_pulled_in_mid_turn_are_kept_for_the_next_turns():
+    sid = "po-added-1"
+    assert "run_shell_command" not in _turn("hi", sid)
+    api._note_added_tools(sid, ["run_shell_command"])                    # what AgentLoop reports after tool_search / auto-add
+    assert "run_shell_command" in _turn("hi again", sid)

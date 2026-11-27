@@ -1,6 +1,7 @@
-"""P4: MCP client + manager. Real subprocesses against tests/fake_mcp_server.py (stdlib only), a real local HTTP server for
-the streamable-HTTP transport, and a temporary safety layer. No GPU, no network, no npm."""
-import json, os, pathlib, socket, sys, threading, time
+"""MCP (lucy.mcp): client + manager against real subprocesses (tests/fake_mcp_server.py, stdlib only) and a real local HTTP server for the
+streamable-HTTP transport, with a temporary safety layer; the api.py wiring (MCP tools reach the model only through tool_search / by name,
+the user routes) and the agent loop (hidden until tool_search or call-by-name, results framed as untrusted). No GPU, no network, no npm."""
+import asyncio, json, os, pathlib, socket, sys, threading, time, types
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -8,11 +9,20 @@ import pytest
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from _safety_helpers import Env, safety  # noqa: E402
+from _loop_helpers import Brain, start_server, tool, CALL, ANS, S as STR  # noqa: E402
+from lucy import mcp as MCP  # noqa: E402
 from lucy.mcp import config as C, schema as S, McpError  # noqa: E402
 from lucy.mcp.client import HttpTransport, McpClient, StdioTransport  # noqa: E402
 from lucy.mcp.manager import McpManager  # noqa: E402
+from lucy.server import api  # noqa: E402
+from lucy.server.agent_loop import AgentLoop, LoopConfig  # noqa: E402
 from lucy.tools import registry as R, routing as RT  # noqa: E402
 from lucy.safety import taint  # noqa: E402
+
+
+# ====================================================================================================
+# client + manager (real subprocesses)
+# ====================================================================================================
 
 FAKE = str(HERE / "fake_mcp_server.py")
 
@@ -373,19 +383,6 @@ def test_read_only_hint_only_counts_when_the_config_asks_for_it(env):
         m.shutdown()
 
 
-def test_tools_are_not_in_api_tools_only_in_the_catalog(env):
-    m, reg = make(env)
-    try:
-        m.refresh("fake")
-        cat_names = [t["function"]["name"] for t in m.catalog_schemas()]
-        assert "fake__echo" in cat_names and len(cat_names) == 15
-        assert m.hint() == "fake things"
-        assert "Also connected: fake things." in RT.tool_search_schema(m.hint())["function"]["description"]
-        assert RT.tool_search_schema("") is RT.TOOL_SEARCH
-    finally:
-        m.shutdown()
-
-
 def test_cached_list_registers_without_launching_and_the_first_call_launches(env):
     m, reg = make(env)
     m.refresh("fake"); m.shutdown()
@@ -676,3 +673,136 @@ def test_editing_mcp_json_without_sealing_halts_the_agent(tmp_path):
     assert not c.recheck() and any("mcp.json" in p for p in c.problems)
     c.seal()                                                                                           # the user runs seal.bat
     assert c.recheck()
+
+# ====================================================================================================
+# api.py wiring
+# ====================================================================================================
+
+@pytest.fixture
+def api_world(monkeypatch):
+    env = Env("ask_for_risky", monkeypatch)
+    m, reg = make(env, use_default=True)
+    m.refresh("fake")
+    MCP.set_default(m)
+    yield env, m, reg
+    MCP.set_default(None)                      # shuts the fake server down
+    env.close()
+
+
+def msgs(text):
+    return [{"role": "user", "content": text}]
+
+
+def test_turn_tools_never_include_mcp_tools_but_the_catalog_and_search_description_do(api_world):
+    shown, catalog = api._tools_for_turn(msgs("hello there"), None, "mcp-api-1")
+    shown_names = [t["function"]["name"] for t in shown]
+    assert not [n for n in shown_names if n.startswith("fake__")] and shown_names[-1] == "tool_search"
+    assert "Also connected: fake things" in shown[-1]["function"]["description"]
+    assert catalog.get("fake__echo") is not None and [t["function"]["name"] for t in catalog.search("fake things")][0].startswith("fake__")
+    assert RT.tool_search_schema("") is RT.TOOL_SEARCH
+
+
+def test_a_tool_the_model_pulled_in_stays_for_the_next_turns_after_the_builtin_tools(api_world):
+    sid = "mcp-api-2"
+    api._tools_for_turn(msgs("hi"), None, sid)
+    api._note_added_tools(sid, ["fake__echo"])
+    shown, _ = api._tools_for_turn(msgs("and now?"), None, sid)
+    n = [t["function"]["name"] for t in shown]
+    assert "fake__echo" in n and n.index("fake__echo") == len(n) - 2 and n[-1] == "tool_search"
+
+
+def test_routing_off_means_no_catalog_so_no_mcp(api_world, monkeypatch):
+    monkeypatch.setenv("LUCY_TOOL_ROUTING", "0")
+    shown, catalog = api._tools_for_turn(msgs("hi"), None, "mcp-api-3")
+    assert catalog is None and not [t for t in shown if t["function"]["name"].startswith("fake__")]
+
+
+def test_a_broken_manager_never_breaks_a_chat_turn(api_world, monkeypatch):
+    monkeypatch.setattr(api_world[1], "catalog_schemas", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    shown, catalog = api._tools_for_turn(msgs("hi"), None, "mcp-api-4")
+    assert shown[-1]["function"]["name"] == "tool_search" and catalog is not None
+
+
+def test_user_routes_status_toggle_refresh_stop(api_world):
+    st = asyncio.run(api.mcp_status())
+    assert st["servers"][0]["key"] == "fake" and st["servers"][0]["tools"] == 15
+    class Req:
+        async def json(self): return {"enabled": False}
+    st = asyncio.run(api.mcp_enabled("fake", Req()))
+    assert st["servers"][0]["enabled"] is False and st["servers"][0]["tools"] == 0
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(api.mcp_enabled("nope", Req()))
+    assert e.value.status_code == 404
+    class On:
+        async def json(self): return {"enabled": True}
+    asyncio.run(api.mcp_enabled("fake", On()))
+    st = asyncio.run(api.mcp_refresh("fake"))
+    assert st["servers"][0]["tools"] == 15 and st["servers"][0]["running"] is True
+    st = asyncio.run(api.mcp_stop("fake"))
+    assert st["servers"][0]["running"] is False
+
+# ====================================================================================================
+# inside the agent loop
+# ====================================================================================================
+
+BASE = [tool("read_local_file", {"file_path": STR}, ["file_path"])]
+
+
+@pytest.fixture
+def loop_world(monkeypatch):
+    env = Env("ask_for_risky", monkeypatch)
+    m, reg = make(env, use_default=True)
+    m.refresh("fake")
+    yield env, m, reg
+    m.shutdown()
+    env.close()
+
+
+def drive(loop_world, script, answer=None, session="s1"):
+    env, m, reg = loop_world
+    srv = start_server(); srv.script = list(script)
+    events, ran = [], []
+
+    async def execute(name, args):
+        ran.append(name)
+        spec = reg.get(name)
+        return await spec.run(args, R.ToolContext(session_id=session)) if spec else f"result of {name}"
+    shown = BASE + [RT.tool_search_schema(m.hint())]
+    cat = RT.ToolCatalog(BASE + m.catalog_schemas(), keywords=m.keywords(), core=m.core_names(), more=m.more_hint)
+    loop = AgentLoop(brain=Brain(srv.server_address[1]), tools=shown, execute=execute, activity_for=lambda n, a: n,
+                     count_tokens=lambda t: max(1, len(t) // 4), temperature=0.5, cfg=LoopConfig(), gate=env.layer.gate_for(session),
+                     session_id=session, tool_catalog=cat)
+
+    async def go():
+        agen = loop.run([{"role": "user", "content": "use the fake server"}])
+        async for ev in agen:
+            events.append(ev)
+            if ev.kind == "approval_request" and answer:
+                assert env.layer.broker.resolve(ev.data["id"], answer(ev.data), session)
+    asyncio.run(go()); srv.shutdown()
+    tool_msgs = lambda i=-1: [x["content"] for x in srv.requests[i]["messages"] if x["role"] == "tool"]
+    return types.SimpleNamespace(ran=ran, events=events, requests=srv.requests, tool_msgs=tool_msgs,
+                                 cards=[e.data for e in events if e.kind == "approval_request"],
+                                 text="".join(e.data for e in events if e.kind == "content"))
+
+
+def names(req):
+    return [t["function"]["name"] for t in req["tools"]]
+
+
+def test_mcp_tools_stay_out_of_the_prompt_until_tool_search_adds_them(loop_world):
+    r = drive(loop_world, [CALL("tool_search", {"query": "fake things"}), CALL("fake__browser_navigate", {"url": "https://example.com"}), ANS("Opened.")])
+    assert not [n for n in names(r.requests[0]) if n.startswith("fake__")]                 # nothing from the server in the first prompt
+    assert "Also connected: fake things" in json.dumps(r.requests[0]["tools"])             # but the model is told it exists
+    assert "fake__browser_navigate" in names(r.requests[1]) and "fake__browser_snapshot" in names(r.requests[1])
+    seen = r.tool_msgs(1)[0]
+    assert "More from fake (call as fake__<name>)" in seen and "browser_hover" in seen
+    assert r.ran == ["fake__browser_navigate"] and r.text.endswith("Opened.") and r.cards == []   # network tier: no card in ask_for_risky
+    result = r.tool_msgs(2)[-1]                                                   # [0] is the tool_search answer
+    assert result.startswith("[UNTRUSTED CONTENT from fake__browser_navigate") and "navigate" in result
+
+
+def test_calling_an_mcp_tool_by_its_full_name_works_without_searching(loop_world):
+    r = drive(loop_world, [CALL("fake__echo", {"text": "hello"}), ANS("Echoed.")])
+    assert r.ran == ["fake__echo"] and taint.unwrap(r.tool_msgs(1)[0]) == "hello"

@@ -1,0 +1,8 @@
+{
+  "name": "lucy-core-js-tests",
+  "private": true,
+  "description": "DOM for tests/js/render_markdown.test.js (run by tests/test_ui_sanitize.py)",
+  "devDependencies": {
+    "jsdom": "26.1.0"
+  }
+}

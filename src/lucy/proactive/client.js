@@ -10,14 +10,14 @@
   if (window.__lucyProactive) return;
   window.__lucyProactive = true;
 
-  var KEY = window.LUCY_PROACTIVE_KEY || '';
+  // No API key here: the page is signed in with the lucy_session cookie, which fetch and EventSource send.
   var BASE = '/api/proactive';
   var lastId = parseInt(sessionStorage.getItem('lucy_pro_last') || '0', 10) || 0;
   var es = null, retry = 0, toasts = [], hiddenCount = 0, baseTitle = document.title;
 
   function api(path, opts) {
     opts = opts || {};
-    opts.headers = Object.assign({ 'Content-Type': 'application/json', 'X-API-Key': KEY }, opts.headers || {});
+    opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
     return fetch(BASE + path, opts).catch(function () {});
   }
   function post(path, body) { return api(path, { method: 'POST', body: JSON.stringify(body) }); }
@@ -42,7 +42,7 @@
 
   function mediaUrl(path) {
     if (!path) return '';
-    return '/api/file/' + String(path).split('/').map(encodeURIComponent).join('/') + '?api_key=' + encodeURIComponent(KEY);
+    return '/api/file/' + String(path).split('/').map(encodeURIComponent).join('/');
   }
 
   function dismiss(el, ev, action) {
@@ -101,7 +101,7 @@
 
   function connect() {
     if (es) es.close();
-    es = new EventSource(BASE + '/stream?since=' + lastId + '&api_key=' + encodeURIComponent(KEY));
+    es = new EventSource(BASE + '/stream?since=' + lastId);
     es.onopen = function () { retry = 0; };
     es.onmessage = function (m) {
       var ev; try { ev = JSON.parse(m.data); } catch (e) { return; }

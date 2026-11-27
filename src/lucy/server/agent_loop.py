@@ -47,10 +47,12 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 import httpx
 
+from lucy import paths as _paths
 from lucy.server.multistep import (FINISH_TOOL, FINISH_TOOL_NAME, PLAN_TOOL, PLAN_TOOL_NAME, Plan, Promise,
                                    expected_actions, find_promise)
 from lucy.server.repeat_guard import RepeatGuard
@@ -63,7 +65,7 @@ VERIFY_NAMES = frozenset({"edit_local_file", "write_local_file", "apply_patch"})
 # Tools that only read: an identical repeat within the same state of the world is wasted work.
 READ_ONLY_TOOLS = frozenset({
     "web_search", "web_extract", "read_local_file", "list_local_files", "find_file", "recall_memory",
-    "search_conversations", "get_doc_content", "list_drive_files", "analyze_image", "code_search", "project_map", "office_read",
+    "search_conversations", "get_doc_content", "list_drive_files", "search_drive_files", "analyze_image", "code_search", "project_map", "office_read",
 })
 
 # Independent reads that can safely run side by side in one round (no shared client/state, no GPU slot, no approval of
@@ -272,6 +274,28 @@ def looks_failed(result: str) -> bool:
     if head.startswith("{") and '"error"' in head and '"status": "ok"' not in head:
         return True
     return False
+
+
+def media_path_of(result: str) -> str:
+    """The file path in a tool result "MEDIA:<path>[ caption]".
+
+    The path is NOT always one word: a Drive file called "Project Plan.docx" gives "MEDIA:.../Project Plan.docx". Splitting at
+    the first space cut it to ".../Project", no file was found and nothing reached the chat. So take the longest leading part
+    that is a real file (relative paths are relative to the file-tool root, as send_file writes them); if none is, the first word.
+    """
+    body = str(result)[len("MEDIA:"):].split("\n", 1)[0].strip()
+    if " " not in body:
+        return body
+    words = body.split(" ")
+    for n in range(len(words), 0, -1):
+        cand = " ".join(words[:n])
+        try:
+            p = Path(cand)
+            if (p if p.is_absolute() else _paths.SAFE_ROOT / p).is_file():
+                return cand
+        except (OSError, ValueError):
+            continue
+    return words[0]
 
 
 def narrates_without_acting(text: str) -> bool:
@@ -931,7 +955,7 @@ class AgentLoop:
         messages.append({"role": "tool", "tool_call_id": c["id"], "content": model_view})
         st.last_result = model_view
         if result.startswith("MEDIA:"):
-            yield Event("media", result.split(" ", 1)[0].replace("MEDIA:", ""))
+            yield Event("media", media_path_of(result))
 
     async def _with_side_events(self, coro):
         """Run `coro` and stream out the events it emits while it runs (the gate's approval cards), then its result.
@@ -1004,6 +1028,8 @@ class AgentLoop:
                              "write_local_file and deliver it with send_file instead.",
         "list_drive_files": "the Google connection may be unavailable: work with local files instead.",
         "get_doc_content": "the Google connection may be unavailable: ask for the content or use a local copy.",
+        "search_drive_files": "the Google connection may be unavailable: try list_drive_files, or ask the user for the file name.",
+        "download_drive_file": "read the error: if it asks for a Google sign-in or a missing library, tell the user the exact fix instead of retrying.",
     }
 
     def _workaround(self, name: str, streak: int) -> str:

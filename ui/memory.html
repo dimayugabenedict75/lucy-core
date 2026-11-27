@@ -19,8 +19,9 @@ input,select,textarea{background:var(--bg);color:var(--fg);border:1px solid var(
 <div class="sub"><a href="/">chat</a> &middot; <a href="/health-panel">health</a></div>
 <div class="tabs"><button data-t="active" class="on">Memories</button><button data-t="archived">Archived</button><button data-t="why">Why recalled?</button><button data-t="search">Search chats and files</button></div>
 <div id="view"></div><div id="toast"></div>
-<script>
-const KEY='__API_KEY_PLACEHOLDER__',H={'X-API-Key':KEY,'Content-Type':'application/json'},CATS=['preference','instruction','fact','person','project','other'];
+<script nonce="__CSP_NONCE__">
+// No API key in the page: requests use the lucy_session cookie (see docs/NETWORK_AND_LOGIN.md).
+const H={'Content-Type':'application/json'},CATS=['preference','instruction','fact','person','project','other'];
 const $=id=>document.getElementById(id);
 function el(t,x,c){const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e}
 function toast(t){const x=$('toast');x.textContent=t;x.style.display='block';setTimeout(()=>x.style.display='none',3000)}

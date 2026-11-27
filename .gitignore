@@ -18,3 +18,7 @@ lucy_audio/build/
 lucy_audio/*.log
 lucy_audio/*.wav
 .core/constitution.lock
+Lucy_Core.zip
+*.zip
+node_modules/
+desktop/node_modules/

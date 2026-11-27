@@ -1,0 +1,14 @@
+{
+  "name": "lucy-desktop",
+  "version": "1.0.0",
+  "description": "Lucy Core desktop window (Electron). Starts the Lucy Core server and shows the chat UI in its own window.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "icon": "electron make_icon.js"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}

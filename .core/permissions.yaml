@@ -38,6 +38,7 @@ ask_paths:                     # changes here ALWAYS ask
 
 denied_paths:                  # never read, never written: secrets, login tokens, browser data
   - "{LUCY_ROOT}/google_client_secret.json"
+  - "{LUCY_ROOT}/runtime/google_token.json"     # Google login token (written by google_auth.bat)
   - "{LUCY_ROOT}/.env"
   - "{HOME}/.ssh"
   - "{HOME}/.aws"

@@ -41,11 +41,15 @@ import time
 from pathlib import Path
 from typing import Any
 
+from lucy import paths as _paths
 from lucy.server import llama_check
 
 logger = logging.getLogger("lucy.core.llm")
 
 KV_CHOICES = {"q4": "q4_0", "q4_0": "q4_0", "q8": "q8_0", "q8_0": "q8_0"}
+
+# Model files live in <Lucy_Core>/models/LLM by default, so moving the project folder moves the paths with it.
+_LLM_DIR = (_paths.ROOT / "models" / "LLM").as_posix()
 
 DEFAULT_MODELS_CFG: dict[str, Any] = {
     "_help": ("Mirrors start-llm.bat. Use forward slashes in paths (C:/Users/...): a single backslash "
@@ -66,12 +70,12 @@ DEFAULT_MODELS_CFG: dict[str, Any] = {
     "autostart": True,      # load the Settings > Model selection when Lucy Core (8090) starts
     "models": [
         {"id": "lucy-12b", "label": "Lucy 12B", "port": 8080, "temperature": 0.7,
-         "gguf": "C:/Users/dimay/Lucy/Lucy_Core/models/LLM/Lucy-12b/Lux-Plus-M12B.i1-QAT_Q4_K.gguf",
-         "mmproj": "C:/Users/dimay/Lucy/Lucy_Core/models/LLM/Lucy-12b/Lux-Plus-M12B.mmproj-bf16.gguf",
+         "gguf": f"{_LLM_DIR}/Lucy-12b/Lux-Plus-M12B.i1-QAT_Q4_K.gguf",
+         "mmproj": f"{_LLM_DIR}/Lucy-12b/Lux-Plus-M12B.mmproj-bf16.gguf",
          "extra_args": []},
         {"id": "lucy-4b", "label": "Lucy 4B", "port": 8081, "temperature": 0.5,
-         "gguf": "C:/Users/dimay/Lucy/Lucy_Core/models/LLM/Lucy-4b/Lucy-4B-it-qat-q4_0.i1-Q4_K_M.gguf",
-         "mmproj": "C:/Users/dimay/Lucy/Lucy_Core/models/LLM/Lucy-4b/Lucy-4B-it-qat-q4_0.mmproj-Q8_0.gguf",
+         "gguf": f"{_LLM_DIR}/Lucy-4b/Lucy-4B-it-qat-q4_0.i1-Q4_K_M.gguf",
+         "mmproj": f"{_LLM_DIR}/Lucy-4b/Lucy-4B-it-qat-q4_0.mmproj-Q8_0.gguf",
          "extra_args": ["--reasoning", "off"]},
     ],
 }

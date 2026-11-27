@@ -1,9 +1,10 @@
+# GitHub / Hugging Face tokens are NOT kept here: paste them in Settings > Connectors (rows "github" and "huggingface").
+# They are read fresh on every tool call, so a replacement token works immediately.
 model:
   base_url: http://localhost:8080/v1
   default_model: D:/AI/lucy/LLM/Lux-Plus-M12B.i1-QAT_Q4_K.gguf
   context_length: 100096
   request_timeout: 600
-  github_token: "ghp_TOKEN_PLACEHOLDER"
   top_p: 0.9
 
 agent:

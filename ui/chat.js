@@ -1,36 +1,140 @@
 // Lucy Core chat UI logic.
-// Loaded by chat.html (/chat.js). The API key and sandbox root are NOT in this file:
-// the server injects them into the HTML page as window.__API_KEY__ / window.__SAFE_ROOT__.
+// Loaded by chat.html (/chat.js). No API key anywhere in the page or in this file: the browser is signed in
+// with the lucy_session cookie (HttpOnly), which same-origin fetch, EventSource, <img> and <audio> send by
+// themselves. See docs/NETWORK_AND_LOGIN.md. The sandbox root comes from window.__SAFE_ROOT__.
 // Plain script (not a module) on purpose: the markup uses inline onclick="fn()" handlers,
 // which need these functions to be global.
 
-// API key injected server-side (read-only, no secrets in client code)
-const API_KEY = window.__API_KEY__ || '';
 const SAFE_ROOT_POSIX = window.__SAFE_ROOT__ || ''; // set by the inline config block in chat.html
 
-// Helper: default fetch headers with API key
+// Helper: default fetch headers (kept so callers do not change; auth is the session cookie)
 function authHeaders(extra = {}) {
-    const headers = {...extra};
-    headers['X-API-Key'] = API_KEY;
-    return headers;
+    return {...extra};
 }
 
-// Render markdown-lite for assistant messages (bullets, bold, italics, line breaks)
-function renderMarkdown(text, keepLineBreaks) {
-    // Parse MEDIA: markers into image tags BEFORE marked.js processes the text
-    // so they survive innerHTML replacements during streaming.
-    text = parseMediaMarkers(text);
-    if (typeof marked === 'undefined') {
-        // Fallback: basic rendering if marked.js hasn't loaded
-        return text
-            .replace(/^\s*\* (.+)$/gm, '<li>$1</li>')
-            .replace(/(<li>.*<\/li>)/gs, '<ul>$1<\/ul>')
-            .replace(/\*\*(.+?)\*\*/g, '<strong>$1<\/strong>')
-            .replace(/\*(.+?)\*/g, '<em>$1<\/em>')
-            .replace(/\n/g, '<br>');
+// Signed out (cookie expired or the key was changed): any 401 from our own API sends the page to /login.
+(function watchForSignOut() {
+    const origFetch = window.fetch.bind(window);
+    let leaving = false;
+    window.fetch = async function (input, init) {
+        const resp = await origFetch(input, init);
+        if (resp.status === 401 && !leaving) {
+            const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+            if (url.origin === location.origin && url.pathname.startsWith('/api/')) {
+                leaving = true;
+                location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+            }
+        }
+        return resp;
+    };
+})();
+
+// Approval PIN (optional, set with "python -m lucy.server.netguard set-pin"). Routes that need it answer
+// 403 "pin_required" / "pin_wrong"; then we ask, retry, and remember the PIN for 2 minutes in memory only.
+let _approvalPin = {pin: null, until: 0};
+async function fetchWithPin(url, opts = {}) {
+    const send = (pin) => fetch(url, {...opts,
+        headers: {...(opts.headers || {}), ...(pin ? {'X-Approval-Pin': pin} : {})}});
+    let pin = Date.now() < _approvalPin.until ? _approvalPin.pin : null;
+    let resp = await send(pin);
+    for (let tries = 0; resp.status === 403 && tries < 3; tries++) {
+        const detail = await resp.clone().json().then(d => d.detail).catch(() => '');
+        if (detail !== 'pin_required' && detail !== 'pin_wrong') break;
+        _approvalPin = {pin: null, until: 0};
+        pin = window.prompt(detail === 'pin_wrong' || tries > 0 ? 'Wrong PIN. Approval PIN:' : 'Approval PIN:');
+        if (!pin) break;
+        resp = await send(pin);
     }
-    // keepLineBreaks: the user's own messages show every Shift+Enter line break as typed
-    return keepLineBreaks ? marked.parse(text, { breaks: true }) : marked.parse(text);
+    if (resp.ok && pin) _approvalPin = {pin, until: Date.now() + 120000};
+    return resp;
+}
+
+// --- HTML safety -------------------------------------------------------------------------------
+// Text from the model, tools, files, web pages and the user can contain HTML. Everything that is
+// rendered as HTML goes through sanitizeHtml() (DOMPurify, vendored in ui/vendor/): no scripts, no
+// event handlers, no javascript: links, no forms, no inline styles, and no images from other sites
+// (a remote <img> could leak data in its URL). If DOMPurify did not load, nothing is rendered as
+// HTML at all: the text is shown escaped. Tests: tests/js/render_markdown.test.js.
+const _SANITIZE_CFG = {
+    ALLOWED_TAGS: ['a', 'b', 'blockquote', 'br', 'code', 'del', 'details', 'div', 'em', 'h1', 'h2', 'h3',
+        'h4', 'h5', 'h6', 'hr', 'i', 'img', 'kbd', 'li', 'mark', 'ol', 'p', 'pre', 's', 'span', 'strong',
+        'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul'],
+    ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'class', 'colspan', 'rowspan', 'align', 'start', 'open'],
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+};
+// Classes the rendered markdown may keep (so model text cannot borrow the app's own UI classes,
+// for example to fake an approval card).
+const _SAFE_CLASS_RE = /^(language-[\w+#.-]+|hljs[\w-]*|md-media)$/;
+let _sanitizerHooked = false;
+
+function _isLocalUrl(url) {
+    const u = String(url || '').trim();
+    if (u.startsWith('#')) return true;
+    if (u.startsWith('/') && !u.startsWith('//') && !u.startsWith('/\\')) return true;
+    return /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(u);
+}
+
+function _hookSanitizer() {
+    if (_sanitizerHooked) return;
+    _sanitizerHooked = true;
+    DOMPurify.addHook('afterSanitizeAttributes', node => {
+        if (node.hasAttribute('class')) {
+            const keep = node.getAttribute('class').split(/\s+/).filter(c => _SAFE_CLASS_RE.test(c));
+            if (keep.length) node.setAttribute('class', keep.join(' '));
+            else node.removeAttribute('class');
+        }
+        if (node.tagName === 'IMG' && !_isLocalUrl(node.getAttribute('src'))) {
+            node.removeAttribute('src');
+            node.setAttribute('alt', '[image from another site blocked]');
+        }
+        if (node.tagName === 'A' && node.hasAttribute('href') && !_isLocalUrl(node.getAttribute('href'))) {
+            node.setAttribute('target', '_blank');
+            node.setAttribute('rel', 'noopener noreferrer nofollow');
+        }
+    });
+}
+
+function _hasSanitizer() {
+    return typeof DOMPurify !== 'undefined' && typeof DOMPurify.sanitize === 'function'
+        && DOMPurify.isSupported !== false;
+}
+
+// Returns safe HTML, or null when the sanitizer is not available (callers must then use text).
+function sanitizeHtml(html) {
+    if (!_hasSanitizer()) return null;
+    _hookSanitizer();
+    return DOMPurify.sanitize(String(html ?? ''), _SANITIZE_CFG);
+}
+
+// Old builds put a "Save to memory?" block of raw HTML into the reply text; it is now an SSE event
+// (renderMemoryPrompt), so remove any leftover block from older messages.
+const _LEGACY_MEMORY_PROMPT_RE = /<div class="memory-prompt"[\s\S]*?<\/button><\/div>/g;
+
+// Render markdown for chat messages (assistant replies and the user's own messages). Always sanitized.
+function renderMarkdown(text, keepLineBreaks) {
+    text = String(text ?? '').replace(_LEGACY_MEMORY_PROMPT_RE, '');
+    if (!_hasSanitizer()) {
+        // Fail safe: without DOMPurify nothing is treated as HTML.
+        return escapeHtml(text).replace(/\n/g, '<br>');
+    }
+    let html;
+    if (typeof marked === 'undefined') {
+        // Fallback when marked.js did not load: escape first, then a few markdown rules.
+        html = parseMediaMarkers(escapeHtml(text))
+            .replace(/^\s*\* (.+)$/gm, '<li>$1</li>')
+            .replace(/(<li>.*<\/li>)/gs, '<ul>$1</ul>')
+            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+            .replace(/\*(.+?)\*/g, '<em>$1</em>')
+            .replace(/\n/g, '<br>');
+    } else {
+        // Parse MEDIA: markers into image tags BEFORE marked.js processes the text
+        // so they survive innerHTML replacements during streaming.
+        text = parseMediaMarkers(text);
+        // keepLineBreaks: the user's own messages show every Shift+Enter line break as typed
+        html = keepLineBreaks ? marked.parse(text, { breaks: true }) : marked.parse(text);
+    }
+    return sanitizeHtml(html);
 }
 
 // -- PCM audio playback for streaming TTS --
@@ -105,9 +209,8 @@ function parseMediaMarkers(text) {
     return text.replace(/MEDIA:([^ \n]+)(?: (.+?))?(?=\n|$)/g, function(match, mediaPath, caption) {
         if (/\.pcm$/i.test(mediaPath)) return '';
         const fileName = mediaPath.split(/[\\/]/).pop();
-        const fileUrl = `/api/file/${encodeURIComponent(mediaPath)}?api_key=${encodeURIComponent(API_KEY)}`;
-        const mimeType = getMimeType(fileName);
-        let html = `<img src="${fileUrl}" alt="${fileName}" type="${mimeType}" style="max-width:200px;max-height:200px;border-radius:12px;border:1px solid var(--border);margin-top:8px;display:block;"`;
+        const fileUrl = `/api/file/${encodeURIComponent(mediaPath)}`;
+        let html = `<img class="md-media" src="${fileUrl}" alt="${escapeHtml(fileName)}"`;
         if (caption) {
             html += ` title="${escapeHtml(caption)}"`;
         }
@@ -116,10 +219,10 @@ function parseMediaMarkers(text) {
     });
 }
 
+// Escapes text for HTML element content AND quoted attribute values.
 function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    return String(text ?? '').replace(/[&<>"']/g, c => (
+        {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 }
 
 const chatContainer = document.getElementById('chatContainer');
@@ -316,7 +419,7 @@ async function renderHistory() {
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
             </button>
             <div class="session-menu" role="menu">
-                <button type="button" class="session-menu-item danger" role="menuitem" onclick="deleteSession('${session.id}', event)">
+                <button type="button" class="session-menu-item danger" role="menuitem" data-sid="${escapeHtml(session.id)}" onclick="deleteSession(this.dataset.sid, event)">
                     <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete session
                 </button>
             </div>
@@ -332,7 +435,7 @@ function attachmentToFile(a) {
     if (a.kind === 'sticker') {                       // Lucy's stickers are not cached: they live in assets/stickers
         const rel = pathToRelative(a.path || '');
         return {sticker: true, path: a.path, name: a.name || 'sticker', type: 'image/png',
-                url: `/api/file/${encodeURIComponent(rel)}?api_key=${encodeURIComponent(API_KEY)}`};
+                url: `/api/file/${encodeURIComponent(rel)}`};
     }
     const name = a.name || 'file';
     if (a.missing) return {name: `${name} (removed)`, size: a.size, missing: true, type: 'application/octet-stream', url: null};
@@ -350,7 +453,7 @@ function renderStoredMessage(msg) {
         const relativePath = pathToRelative(mediaPath);
         const fileName = mediaPath.split(/[\\/]/).pop();
         files.push({path: mediaPath, name: fileName, type: getMimeType(fileName),
-                    url: `/api/file/${encodeURIComponent(relativePath)}?api_key=${encodeURIComponent(API_KEY)}`});
+                    url: `/api/file/${encodeURIComponent(relativePath)}`});
     });
     const _bub = addMessage(content.replace(/\nMEDIA:[^\s]+/g, '').trim(), isUser, files, msg.timestamp);
     if (window.deskTagRow) deskTagRow(_bub, msg);
@@ -421,7 +524,7 @@ function parseStickerMessage(text) {
 }
 
 function stickerUrl(name) {
-    return `/api/stickers/User/${encodeURIComponent(name)}?api_key=${encodeURIComponent(API_KEY)}`;
+    return `/api/stickers/User/${encodeURIComponent(name)}`;
 }
 
 function addMessage(text, isUser = false, files = [], timestamp = null) {
@@ -894,7 +997,7 @@ if (deskOpts.mode) formData.append('mode', deskOpts.mode);
 if (deskOpts.reuse && deskOpts.reuse.length) formData.append('reuse_shas', JSON.stringify(deskOpts.reuse));
 filesToSend.forEach(f => formData.append('files', f));
 
-        const response = await fetch(`/api/chat?api_key=${API_KEY}`, {
+        const response = await fetch(`/api/chat`, {
             method: 'POST',
             body: formData,
             signal: currentAbort.signal
@@ -956,12 +1059,16 @@ filesToSend.forEach(f => formData.append('files', f));
                             scrollToBottom();
                         } else if (data.approval_resolved) {
                             markApprovalResolved(data.approval_resolved.id, data.approval_resolved.decision);
+                        } else if (data.memory_prompt) {
+                            // "Save to memory?" Yes/No, outside the bubble so re-renders keep it.
+                            getFileGroup(streamingBubble).appendChild(renderMemoryPrompt(data.memory_prompt));
+                            scrollToBottom();
                         } else if (data.error) {
                             streamingBubble.textContent = `Error: ${data.error}`;
                         } else if (data.media) {
                             const mediaPath = data.media;
                             const relativePath = pathToRelative(mediaPath);
-                            let fileUrl = `/api/file/${encodeURIComponent(relativePath)}?api_key=${encodeURIComponent(API_KEY)}`;
+                            let fileUrl = `/api/file/${encodeURIComponent(relativePath)}`;
                             const fileName = mediaPath.split(/[\\/]/).pop();
                             const mimeType = getMimeType(fileName);
 
@@ -979,6 +1086,10 @@ filesToSend.forEach(f => formData.append('files', f));
                                 // Code / text file: show the viewer card (kept outside the bubble,
                                 // so it is not wiped when later text re-renders the bubble)
                                 getFileGroup(streamingBubble).appendChild(renderFileCard(fileData));
+                            } else if (mimeType === 'application/octet-stream') {
+                                // Not an image or audio (Word, PDF, Excel, zip...): a file chip with a download arrow.
+                                // (An <img> pointing at a .docx just shows a broken-image icon.)
+                                getFileGroup(streamingBubble).appendChild(renderFilePreview(fileData));
                             } else {
                                 // Media image: render into the immortal file-group sibling so it
                                 // survives the next streamingBubble.innerHTML = renderMarkdown(...) .
@@ -1194,7 +1305,7 @@ function _applyLlmStatus(st) {
     const sel = document.getElementById('modelSelect');
     if (sel) {
         sel.innerHTML = st.models.map(m =>
-            `<option value="${m.id}">${m.label} (port ${m.port})</option>`).join('');
+            `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)} (port ${escapeHtml(m.port)})</option>`).join('');
         sel.value = st.active;
     }
     const temp = document.getElementById('temperatureInput');
@@ -1241,7 +1352,7 @@ function _applyLlmStatus(st) {
 
 async function loadLlmStatus() {
     try {
-        const res = await fetch(`/api/llm/status?api_key=${API_KEY}`);
+        const res = await fetch(`/api/llm/status`);
         if (res.ok) _applyLlmStatus(await res.json());
     } catch (e) {
         console.error('Failed to load LLM status:', e);
@@ -1253,7 +1364,7 @@ async function saveLlmSetting(key, value) {
     if (key === 'temperature') v = parseFloat(value);
     if (key === 'reasoning') v = (value === 'on');
     try {
-        const res = await fetch(`/api/llm/settings?api_key=${API_KEY}`, {
+        const res = await fetch(`/api/llm/settings`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({[key]: v})
@@ -1313,7 +1424,7 @@ const skillsTableBody = document.getElementById('skillsTableBody');
 
 async function loadSkills() {
     try {
-        const resp = await fetch(`/api/skills?api_key=${API_KEY}`);
+        const resp = await fetch(`/api/skills`);
         const data = await resp.json();
         renderSkills(data.skills);
     } catch (e) {
@@ -1331,9 +1442,9 @@ function renderSkills(skills) {
         const status = s.source || 'unknown';
         const statusClass = status === 'learned' ? 'status-learned' : 'status-imported';
         return `
-            <tr data-name="${(s.name || '').toLowerCase()}">
-                <td>${s.name || ''}</td>
-                <td><span class="skill-status ${statusClass}">${status}</span></td>
+            <tr data-name="${escapeHtml((s.name || '').toLowerCase())}">
+                <td>${escapeHtml(s.name || '')}</td>
+                <td><span class="skill-status ${statusClass}">${escapeHtml(status)}</span></td>
             </tr>
         `;
     }).join('');
@@ -1367,7 +1478,7 @@ const connectorsTableBody = document.getElementById('connectorsTableBody');
 
 async function loadConnectors() {
     try {
-        const resp = await fetch(`/api/connectors?api_key=${API_KEY}`);
+        const resp = await fetch(`/api/connectors`);
         const data = await resp.json();
         renderConnectors(data.connectors);
     } catch (e) {
@@ -1385,12 +1496,12 @@ function renderConnectors(connectors) {
     connectorsTableBody.innerHTML = connectors.map(c => {
         const masked = c.masked_token || 'Not set';
         return `
-            <tr data-name="${(c.name || '').toLowerCase()}">
-                <td>${c.name || ''}</td>
-                <td class="settings-token">${masked}</td>
+            <tr data-name="${escapeHtml((c.name || '').toLowerCase())}">
+                <td>${escapeHtml(c.name || '')}</td>
+                <td class="settings-token">${escapeHtml(masked)}</td>
                 <td class="settings-row-actions">
-                    <button class="settings-row-btn" onclick="editConnector('${c.id}')">Edit</button>
-                    <button class="settings-row-btn" onclick="removeConnector('${c.id}')">Remove</button>
+                    <button class="settings-row-btn" data-cid="${escapeHtml(c.id)}" onclick="editConnector(this.dataset.cid)">Edit</button>
+                    <button class="settings-row-btn" data-cid="${escapeHtml(c.id)}" onclick="removeConnector(this.dataset.cid)">Remove</button>
                 </td>
             </tr>
         `;
@@ -1438,7 +1549,7 @@ async function saveToken() {
     const id = document.getElementById('tokenModalId').value;
     const name = document.getElementById('tokenModalConnectorName').value;
     const token = document.getElementById('tokenModalInput').value.trim();
-    const endpoint = id ? `/api/connectors/${id}?api_key=${API_KEY}` : `/api/connectors?api_key=${API_KEY}`;
+    const endpoint = id ? `/api/connectors/${id}` : `/api/connectors`;
     const method = id ? 'PATCH' : 'POST';
     try {
         await fetch(endpoint, {
@@ -1455,7 +1566,7 @@ async function saveToken() {
 
 async function editConnector(id) {
     // Fetch the connector to get its name
-    const resp = await fetch(`/api/connectors?api_key=${API_KEY}`);
+    const resp = await fetch(`/api/connectors`);
     const data = await resp.json();
     const connector = data.connectors.find(c => c.id == id);
     if (connector) {
@@ -1465,19 +1576,33 @@ async function editConnector(id) {
 
 async function removeConnector(id) {
     if (!confirm('Remove this connector?')) return;
-    await fetch(`/api/connectors/${id}?api_key=${API_KEY}`, {method: 'DELETE'});
+    await fetch(`/api/connectors/${id}`, {method: 'DELETE'});
     loadConnectors();
+}
+
+// Browser/phone: after a restart, wait until the server has gone down and come back, then reload.
+async function reloadWhenServerBack() {
+    const up = async () => { try { return (await fetch('/api/health', {cache: 'no-store'})).ok; } catch (_) { return false; } };
+    const t0 = Date.now();
+    let wentDown = false;
+    while (Date.now() - t0 < 120000) {
+        await new Promise(r => setTimeout(r, 1000));
+        const ok = await up();
+        if (!ok) wentDown = true;
+        else if (wentDown || Date.now() - t0 > 8000) break;
+    }
+    window.location.reload();
 }
 
 async function restartServer() {
     if (!confirm('Restart Lucy Core server?')) return;
+    // Desktop app: it closes this window, restarts the server and reopens the window by itself.
+    if (window.lucyDesktop) { setStatus('restarting', 'var(--warn)'); try { await window.lucyDesktop.restart(); } catch (_) {} return; }
     try {
-        const res = await fetch(`/api/server/restart?api_key=${API_KEY}`, {method: 'POST'});
+        const res = await fetch(`/api/server/restart`, {method: 'POST'});
         const data = await res.json();
         setStatus(data.status || 'restarting', 'var(--warn)');
-        setTimeout(() => {
-            window.location.reload();
-        }, 1500);
+        reloadWhenServerBack();
     } catch (e) {
         console.error('Restart failed:', e);
     }
@@ -1485,10 +1610,12 @@ async function restartServer() {
 
 async function stopServer() {
     if (!confirm('Stop Lucy Core server?')) return;
+    // Desktop app: stops the server and ports, then closes the app.
+    if (window.lucyDesktop) { setStatus('Stopping...', 'var(--danger)'); try { await window.lucyDesktop.stop(); } catch (_) {} return; }
     try {
         // The server kills its own process, so the response may never arrive —
         // a dropped connection here is expected, not an error.
-        try { await fetch(`/api/server/stop?api_key=${API_KEY}`, {method: 'POST'}); } catch (_) {}
+        try { await fetch(`/api/server/stop`, {method: 'POST'}); } catch (_) {}
         setStatus('Server stopped', 'var(--danger)');
         const stopBtn = document.getElementById('stopBtn');
         if (stopBtn) stopBtn.classList.add('stop');
@@ -1522,7 +1649,7 @@ async function fetchLogs() {
     const box = document.getElementById('logsContent');
     if (!box) return;
     try {
-        const res = await fetch(`/api/logs?lines=300&api_key=${API_KEY}`);
+        const res = await fetch(`/api/logs?lines=300`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const lines = data.logs || [];
@@ -1550,7 +1677,7 @@ async function toggleVoice(wantOn) {
     voiceToggleRow.classList.add('voice-pending');
     try {
         const endpoint = wantOn ? '/api/voice/start' : '/api/voice/stop';
-        const res = await fetch(`${endpoint}?api_key=${API_KEY}`, {method: 'POST'});
+        const res = await fetch(`${endpoint}`, {method: 'POST'});
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json().catch(() => ({}));
         if (data.error) throw new Error(data.error);
@@ -1574,7 +1701,7 @@ function applyVoiceState(running) {
 
 async function loadVoiceStatus() {
     try {
-        const res = await fetch(`/api/voice/status?api_key=${API_KEY}`);
+        const res = await fetch(`/api/voice/status`);
         const data = await res.json();
         applyVoiceState(!!data.running);
     } catch (e) {
@@ -2605,20 +2732,7 @@ function releaseMicHardware() {
 }
 
 // Raw microphone samples, collected straight from the audio graph (no compressed recording, so nothing has to be decoded later).
-const MIC_TAP_WORKLET = `
-class LucyPcmTap extends AudioWorkletProcessor {
-    constructor() { super(); this.buf = new Float32Array(2048); this.n = 0; }
-    process(inputs) {
-        const ch = inputs[0] && inputs[0][0];
-        if (ch) for (let i = 0; i < ch.length; i++) {
-            this.buf[this.n++] = ch[i];
-            if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice(0)); this.n = 0; }
-        }
-        return true;
-    }
-}
-registerProcessor('lucy-pcm-tap', LucyPcmTap);
-`;
+// The mic tap AudioWorklet lives in ui/vendor/lucy-pcm-tap.js (served by GET /vendor/...).
 
 async function attachPcmTap(ctx, source) {
     const mute = ctx.createGain();            // the tap must be connected somewhere to run; silent, so no feedback
@@ -2626,8 +2740,7 @@ async function attachPcmTap(ctx, source) {
     mute.connect(ctx.destination);
     if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
         try {
-            const url = URL.createObjectURL(new Blob([MIC_TAP_WORKLET], {type: 'application/javascript'}));
-            try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+            await ctx.audioWorklet.addModule('/vendor/lucy-pcm-tap.js');      // a file, not a blob: (CSP)
             const node = new AudioWorkletNode(ctx, 'lucy-pcm-tap', {numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit'});
             node.port.onmessage = (e) => { if (mic.state === 'recording') mic.pcm.push(e.data); };
             source.connect(node);
@@ -2819,7 +2932,7 @@ const LIB_PAGE = 60;
 const lib = {open: false, tab: 'all', items: [], total: 0, counts: {}, loading: false, seq: 0, error: '', io: null, searchTimer: 0};
 
 function libraryFileUrl(sha) {
-    return `/api/library/file/${sha}?api_key=${encodeURIComponent(API_KEY)}`;
+    return `/api/library/file/${sha}`;
 }
 
 function libraryEl(id) { return document.getElementById(id); }
@@ -2934,7 +3047,7 @@ function libCard(item) {
     card.setAttribute('role', 'button');
     card.title = item.name;
 
-    const fileUrl = `${item.url}?api_key=${encodeURIComponent(API_KEY)}`;
+    const fileUrl = `${item.url}`;
     const thumb = document.createElement('div');
     thumb.className = 'lib-thumb';
     if (item.kind === 'images' && item.thumb_url) {
@@ -2942,7 +3055,7 @@ function libCard(item) {
         img.loading = 'lazy';
         img.decoding = 'async';
         img.alt = item.name;
-        img.src = `${item.thumb_url}?api_key=${encodeURIComponent(API_KEY)}`;
+        img.src = `${item.thumb_url}`;
         img.onerror = () => { img.onerror = null; img.src = fileUrl; };
         thumb.appendChild(img);
     } else {
@@ -3001,7 +3114,7 @@ function libCard(item) {
     const dl = document.createElement('a');
     dl.className = 'lib-act';
     dl.title = 'Download';
-    dl.href = `${item.url}?download=1&api_key=${encodeURIComponent(API_KEY)}`;
+    dl.href = `${item.url}?download=1`;
     dl.download = item.name;
     dl.innerHTML = libSvg('<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>');
     dl.addEventListener('click', (e) => e.stopPropagation());
@@ -3124,10 +3237,14 @@ function renderApprovalCard(req, sid) {
 async function answerApproval(id, decision, sid, card) {
     card.querySelectorAll('button').forEach(b => b.disabled = true);
     try {
-        const resp = await fetch(`/api/safety/approvals/${encodeURIComponent(id)}?api_key=${API_KEY}`, {
+        const resp = await fetchWithPin(`/api/safety/approvals/${encodeURIComponent(id)}`, {
             method: 'POST', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({decision, session_id: sid})
         });
+        if (resp.status === 403 || resp.status === 429) {           // PIN cancelled or wrong: let the user try again
+            card.querySelectorAll('button').forEach(b => b.disabled = false);
+            return;
+        }
         if (!resp.ok) throw new Error(await resp.text());
         markApprovalResolved(id, decision);
     } catch (e) {
@@ -3144,13 +3261,57 @@ function markApprovalResolved(id, decision) {
     });
 }
 
+// "Save to memory?" prompt, sent by the server as the SSE event {memory_prompt: {fact, session}}.
+// Built with textContent only; Yes saves with POST /api/memory/save (API key in the header).
+function renderMemoryPrompt(prompt) {
+    const fact = String((prompt && prompt.fact) || '');
+    const box = document.createElement('div');
+    box.className = 'memory-prompt';
+    const label = document.createElement('span');
+    label.className = 'memory-prompt-label';
+    label.textContent = 'Save to memory?';
+    const factEl = document.createElement('span');
+    factEl.className = 'memory-prompt-fact';
+    factEl.textContent = fact;
+    const yes = document.createElement('button');
+    yes.type = 'button';
+    yes.className = 'memory-prompt-btn yes';
+    yes.textContent = 'Yes';
+    const no = document.createElement('button');
+    no.type = 'button';
+    no.className = 'memory-prompt-btn';
+    no.textContent = 'No';
+    yes.addEventListener('click', async () => {
+        yes.disabled = no.disabled = true;
+        try {
+            const resp = await fetch('/api/memory/save', {
+                method: 'POST',
+                headers: authHeaders({'Content-Type': 'application/json'}),
+                body: JSON.stringify({fact, session: (prompt && prompt.session) || null}),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || data.status !== 'saved') {
+                throw new Error(data.detail || data.error || `HTTP ${resp.status}`);
+            }
+            box.textContent = 'Saved to memory.';
+            box.classList.add('done');
+        } catch (e) {
+            label.textContent = `Could not save (${e.message}). Try again?`;
+            yes.disabled = no.disabled = false;
+        }
+    });
+    no.addEventListener('click', () => box.remove());
+    box.append(label, factEl, yes, no);
+    return box;
+}
+
 async function loadSafety() {
     const sel = document.getElementById('safetyModeSelect');
     if (!sel) return;
     try {
-        const resp = await fetch(`/api/safety/status?api_key=${API_KEY}`);
+        const resp = await fetch(`/api/safety/status`);
         const st = await resp.json();
-        sel.innerHTML = st.modes.map(m => `<option value="${m.id}">${escapeHtml(m.label)}</option>`).join('');
+        sel.innerHTML = st.modes.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join('');
         sel.value = st.mode;
         document.getElementById('safetyPauseToggle').checked = !!st.paused;
         const info = document.getElementById('safetyStatus');
@@ -3181,7 +3342,7 @@ async function loadSealState() {
     const group = document.getElementById('sealGroup');
     if (!group) return;
     try {
-        const r = await fetch(`/api/safety/seal?api_key=${API_KEY}`);
+        const r = await fetch(`/api/safety/seal`);
         const s = await r.json();
         const files = s.pending || [];
         group.style.display = files.length ? '' : 'none';
@@ -3195,7 +3356,7 @@ async function sealSafetyChanges() {
         '\n\nDid YOU make these changes and want to keep them? Type SEAL to accept.');
     if (typed === null) return;
     if (typed.trim() !== 'SEAL') { alert('Not sealed.'); return; }
-    const resp = await fetch(`/api/safety/seal?api_key=${API_KEY}`, {
+    const resp = await fetchWithPin(`/api/safety/seal`, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({confirm: 'SEAL'})
     });
     if (!resp.ok) { alert('Could not seal: ' + await resp.text()); return; }
@@ -3209,7 +3370,7 @@ async function loadBrokerStatus() {
     const el = document.getElementById('brokerStatus');
     if (!el) return;
     try {
-        const r = await fetch(`/api/safety/broker?api_key=${API_KEY}`);
+        const r = await fetch(`/api/safety/broker`);
         const b = await r.json();
         el.textContent = b.running ? 'Admin helper: running (starts on demand for admin actions, exits when idle).'
                                    : 'Admin helper: not running. It starts with a Windows UAC prompt the first time Lucy needs admin.';
@@ -3217,7 +3378,7 @@ async function loadBrokerStatus() {
 }
 
 async function setSafetyMode(mode) {
-    const resp = await fetch(`/api/safety/mode?api_key=${API_KEY}`, {
+    const resp = await fetchWithPin(`/api/safety/mode`, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({mode})
     });
     if (!resp.ok) alert('Could not change the mode: ' + await resp.text());
@@ -3226,7 +3387,7 @@ async function setSafetyMode(mode) {
 }
 
 async function setSafetyPaused(paused) {
-    await fetch(`/api/safety/pause?api_key=${API_KEY}`, {
+    await fetchWithPin(`/api/safety/pause`, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({paused, kill_jobs: true})
     });
     flashSaved();
@@ -3238,7 +3399,7 @@ async function loadMcp() {
     const body = document.getElementById('mcpServersBody');
     if (!body) return;
     try {
-        const resp = await fetch(`/api/mcp/status?api_key=${API_KEY}`);
+        const resp = await fetch(`/api/mcp/status`);
         const st = await resp.json();
         document.getElementById('mcpStatus').textContent = (st.problems || []).map(p => 'Config: ' + p).join('\n');
         const servers = st.servers || [];
@@ -3280,7 +3441,7 @@ async function loadMcp() {
 }
 
 async function mcpPost(key, action, payload) {
-    const resp = await fetch(`/api/mcp/${encodeURIComponent(key)}/${action}?api_key=${API_KEY}`, {
+    const resp = await fetch(`/api/mcp/${encodeURIComponent(key)}/${action}`, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
     });
     if (!resp.ok) {
@@ -3293,7 +3454,7 @@ async function mcpPost(key, action, payload) {
 async function loadSafetyBackups() {
     const body = document.getElementById('safetyBackupsBody');
     if (!body) return;
-    const resp = await fetch(`/api/safety/backups?limit=30&api_key=${API_KEY}`);
+    const resp = await fetch(`/api/safety/backups?limit=30`);
     const data = await resp.json();
     const items = data.backups || [];
     if (!items.length) {
@@ -3314,7 +3475,7 @@ async function loadSafetyBackups() {
         btn.textContent = 'Restore';
         btn.onclick = async () => {
             if (!confirm(`Put ${b.path} back the way it was before this change?`)) return;
-            const r = await fetch(`/api/safety/backups/${encodeURIComponent(b.id)}/restore?api_key=${API_KEY}`, {method: 'POST'});
+            const r = await fetchWithPin(`/api/safety/backups/${encodeURIComponent(b.id)}/restore`, {method: 'POST'});
             const res = await r.json();
             alert(res.message || (res.ok ? 'Restored' : 'Failed'));
             loadSafetyBackups();
@@ -3330,7 +3491,7 @@ async function loadPersona() {
     const status = document.getElementById('personaStatus');
     if (!status) return;
     try {
-        const st = await (await fetch(`/api/persona?api_key=${API_KEY}`)).json();
+        const st = await (await fetch(`/api/persona`)).json();
         const r = st.reflection || {};
         const bits = [`SELF: ${st.chars}/${st.chars_max} characters.`];
         const e = st.edits_today || {};
@@ -3353,7 +3514,7 @@ async function loadPersona() {
 async function loadPersonaChanges() {
     const body = document.getElementById('personaChangesBody');
     if (!body) return;
-    const data = await (await fetch(`/api/persona/changelog?limit=30&api_key=${API_KEY}`)).json();
+    const data = await (await fetch(`/api/persona/changelog?limit=30`)).json();
     const items = (data.entries || []).filter(e => e.op !== 'revert');
     if (!items.length) {
         body.innerHTML = '<tr><td colspan="3" class="settings-table-empty">No changes yet</td></tr>';
@@ -3374,7 +3535,7 @@ async function loadPersonaChanges() {
             btn.className = 'settings-action-btn';
             btn.textContent = 'Revert';
             btn.onclick = async () => {
-                const r = await fetch(`/api/persona/revert?api_key=${API_KEY}`, {
+                const r = await fetch(`/api/persona/revert`, {
                     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: en.id})});
                 if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.detail || 'Could not revert'); }
                 loadPersona();
@@ -3391,7 +3552,7 @@ async function loadPersonaChanges() {
 async function loadPersonaNote() {
     const el = document.getElementById('personaNote');
     if (!el) return;
-    const data = await (await fetch(`/api/persona/notes?days=1&api_key=${API_KEY}`)).json();
+    const data = await (await fetch(`/api/persona/notes?days=1`)).json();
     const n = (data.notes || [])[0];
     el.textContent = n ? n.text : 'No daily note yet.';
 }
@@ -3402,7 +3563,7 @@ async function runReflectionNow() {
     const old = btn.textContent;
     btn.textContent = 'Reflecting...';
     try {
-        const r = await fetch(`/api/persona/reflect?api_key=${API_KEY}`, {method: 'POST'});
+        const r = await fetch(`/api/persona/reflect`, {method: 'POST'});
         const d = await r.json();
         if (!r.ok) alert(d.detail || 'Could not reflect');
         else if (d.status === 'model_unavailable') alert('The model is not running. Start it in Settings > Model first.');
@@ -3416,7 +3577,7 @@ async function runReflectionNow() {
 
 // ---- Evolve (P7): Lane B proposals (Approve / Reject / diff), applied releases (Rollback), Lucy's own tools ----
 async function evolvePost(url, body) {
-    const r = await fetch(`${url}?api_key=${API_KEY}`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    const r = await fetch(`${url}`, {method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(body || {})});
     const d = await r.json().catch(() => ({}));
     if (!r.ok) alert(d.detail || 'That did not work');
@@ -3447,7 +3608,7 @@ function evolveRows(bodyId, items, empty, render) {
 
 async function loadEvolve() {
     let st;
-    try { st = await (await fetch(`/api/selfdev/status?api_key=${API_KEY}`)).json(); }
+    try { st = await (await fetch(`/api/selfdev/status`)).json(); }
     catch (e) { console.error('Failed to load Evolve:', e); return; }
     const props = (st.proposals || []).filter(p => !['discarded', 'rejected'].includes(p.status)).slice(0, 15);
     evolveRows('evolveProposalsBody', props, 'None', (p, what, status, act) => {
@@ -3497,7 +3658,7 @@ async function loadEvolve() {
 
 async function showEvolveDiff(id) {
     const el = document.getElementById('evolveDiff');
-    const r = await fetch(`/api/selfdev/proposals/${id}?api_key=${API_KEY}`);
+    const r = await fetch(`/api/selfdev/proposals/${id}`);
     const p = await r.json();
     const c = p.checks || {};
     el.textContent = `${p.id} ${p.title}\nWhy: ${p.reason}\nTests: ${c.tests_ok === undefined ? '-' : (c.tests_ok ? 'passed' : 'FAILED')}  `
@@ -3518,7 +3679,7 @@ function startTasksPolling() { loadTasks(); stopTasksPolling(); tasksTimer = set
 function stopTasksPolling() { if (tasksTimer) { clearInterval(tasksTimer); tasksTimer = null; } }
 
 async function tasksCall(method, url, body) {
-    const r = await fetch(`${url}?api_key=${API_KEY}`, {method, headers: {'Content-Type': 'application/json'},
+    const r = await fetch(`${url}`, {method, headers: {'Content-Type': 'application/json'},
         body: body === undefined ? undefined : JSON.stringify(body)});
     const d = await r.json().catch(() => ({}));
     if (!r.ok) alert(d.detail || 'That did not work');
@@ -3527,7 +3688,7 @@ async function tasksCall(method, url, body) {
 
 async function loadTasks() {
     let d;
-    try { d = await (await fetch(`/api/jobs?api_key=${API_KEY}`)).json(); }
+    try { d = await (await fetch(`/api/jobs`)).json(); }
     catch (e) { console.error('Failed to load tasks:', e); return; }
     const st = d.status || {};
     const today = st.today || {}, caps = st.caps || {};
@@ -3786,7 +3947,7 @@ function deskExport(fmt, sid) {
     sid = sid || currentSessionId;
     if (!sid) { alert('Open a chat first.'); return; }
     const a = document.createElement('a');
-    a.href = `/api/desk/sessions/${encodeURIComponent(sid)}/export?format=${fmt}&api_key=${encodeURIComponent(API_KEY)}`;
+    a.href = `/api/desk/sessions/${encodeURIComponent(sid)}/export?format=${fmt}`;
     a.download = '';
     document.body.appendChild(a); a.click(); a.remove();
 }
@@ -3989,7 +4150,7 @@ function deskPopInput() {
 function deskApplyLlm(st) {
     desk.llm = st;
     const sel = document.getElementById('deskModel');
-    if (sel) { sel.innerHTML = st.models.map(m => `<option value="${m.id}">${escapeHtml(m.label)}</option>`).join(''); sel.value = st.active; }
+    if (sel) { sel.innerHTML = st.models.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join(''); sel.value = st.active; }
     const t = document.getElementById('deskThink');
     if (t) t.classList.toggle('on', !!st.reasoning);
 }
