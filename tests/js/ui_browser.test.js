@@ -49,6 +49,8 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
                 if (doc.length !== 2 || !doc[1].includes('see docs/BACKUP.md')) fail('/health-panel: setup check not shown: ' + JSON.stringify(doc));
                 const disk = await page.$eval('#disk', e => e.textContent);
                 if (!disk.includes('50.0 MB in total') || !disk.includes('1 databases ok')) fail('/health-panel: disk card: ' + disk);
+                const speed = await page.$eval('#speed', e => e.textContent);
+                if (!speed.includes('31.5 tokens/s') || !speed.includes('90% overall') || !speed.includes('only 20%')) fail('/health-panel: speed card: ' + speed);
             }
             if (path === '/login') {
                 if (await page.$('script')) fail('/login: has a script');
@@ -84,6 +86,15 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
         } catch (e) { fail('PIN dialog did not appear: ' + e.message); }
         problems.forEach(p => fail('chat (after clicks): ' + p));
         await page.close();
+        // Sign in the way a phone does (2026-11-28: the form arrived with "Origin: null" and was refused).
+        const login = await open('/login', {width: 390, height: 844});
+        await login.page.fill('input[name="key"]', 'browser-test-key-0123456789abcdef');
+        const [resp] = await Promise.all([login.page.waitForNavigation(), login.page.click('button[type="submit"]')]);
+        const landed = new URL(login.page.url()).pathname;
+        const body = await login.page.content();
+        if (landed !== '/' || /Cross-origin request refused/.test(body)) fail(`login form: ended on ${landed}: ${body.slice(0, 120)}`);
+        login.problems.forEach(p => fail('login: ' + p));
+        await login.page.close();
         const phone = await open('/', {width: 390, height: 844});
         const overflow = await phone.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         if (overflow > 1) fail(`chat on a phone screen scrolls sideways by ${overflow}px`);

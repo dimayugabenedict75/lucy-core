@@ -128,7 +128,10 @@ if USE_MIRROR:
     os.environ["LUCY_ROOT"] = str(TEST_ROOT)
     os.environ["LUCY_BACKUP_DIR"] = str(TEST_ROOT / "backups-for-tests")    # never the real E:\LucyBackups
     os.environ.pop("LUCY_CACHE_DIR", None)
-    sys.path.insert(0, str(TEST_ROOT / "src"))
+    # Coverage runs (`.\lucy.ps1 coverage`) load the code from the real src/ so the report shows real file names; the
+    # mirror is sealed below either way, so the seal check stays consistent.
+    CODE_ROOT = REAL_ROOT if os.environ.get("LUCY_TESTS_CODE_FROM_SRC") == "1" else TEST_ROOT
+    sys.path.insert(0, str(CODE_ROOT / "src"))
     import lucy.paths as _lucy_paths  # noqa: E402,F401  - locks every test onto the mirror
     from lucy.safety.constitution import Constitution as _Constitution  # noqa: E402
     _Constitution(TEST_ROOT).seal(by="tests (mirror)")

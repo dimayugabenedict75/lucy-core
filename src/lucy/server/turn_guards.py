@@ -3,6 +3,8 @@
 Y2  ToolBudget: at most `max_calls_per_tool` calls of the same tool in one turn (default 40; 0 = no limit), and at
     most `max_calls_per_turn` tool calls in total (default 0 = no limit; background jobs have their own budgets in
     lucy/autonomy/budget.py). A refused call says why, so the model can finish with what it has.
+Y5  Bulk changes: at most `max_destructive` deletes/moves (file_ops delete/move, delete tools, shell rm/del/move)
+    in one turn (default 10); after that Lucy must stop and ask the user before changing more.
 K2  NavGuard: browser tools that open pages (MCP browser servers, cua) may not open the SAME page again within one
     turn, and at most `max_navigations` pages per turn (default 15). Small models sometimes loop "open tab, open tab".
 """
@@ -15,6 +17,21 @@ from urllib.parse import urlsplit, urlunsplit
 _NAV_NAME = re.compile(r"(navigate|open_?url|goto|go_to|new_?tab|open_?page|open_?tab|visit|browse)", re.I)
 _BROWSERISH = re.compile(r"(browser|playwright|puppeteer|chrome|edge|firefox|web_?page|tab)", re.I)
 _URL_KEYS = ("url", "href", "link", "address", "page", "target")
+_SHELL_DESTRUCTIVE = re.compile(r"(?i)(^|[\s;&|(])(del|erase|rm|rmdir|rd|remove-item|ri|move|mv|move-item|mi)(\s|$)")
+_DELETE_TOOLS = {"delete_local_file", "delete_file", "remove_file", "delete_files"}
+
+
+def destructive(name: str, args: dict) -> bool:
+    """Does this call delete or move something?"""
+    if not isinstance(args, dict):
+        return False
+    if name == "file_ops":
+        return str(args.get("action", "")).strip().lower() in ("delete", "move")
+    if name in _DELETE_TOOLS:
+        return True
+    if name == "run_shell_command":
+        return bool(_SHELL_DESTRUCTIVE.search(str(args.get("command", ""))))
+    return False
 
 
 def _norm_url(u: str) -> str:
@@ -48,6 +65,7 @@ class TurnLimits:
     max_calls_per_tool: int = 40
     max_calls_per_turn: int = 0
     max_navigations: int = 15
+    max_destructive: int = 10
 
 
 @dataclass
@@ -57,6 +75,7 @@ class TurnGuard:
     total: int = 0
     pages: dict = field(default_factory=dict)            # normalised url -> times asked
     navigations: int = 0
+    destructive_calls: int = 0
 
     def check(self, name: str, args: dict) -> str | None:
         """A refusal message for this call, or None to let it run (and count it)."""
@@ -67,6 +86,11 @@ class TurnGuard:
         if lim.max_calls_per_tool and self.counts.get(name, 0) >= lim.max_calls_per_tool:
             return (f"Limit reached: {name} was already used {lim.max_calls_per_tool} times in this turn. Use what you "
                     "have, try another approach, or tell the user what is left.")
+        if lim.max_destructive and destructive(name, args):
+            if self.destructive_calls >= lim.max_destructive:
+                return (f"Stop: {lim.max_destructive} deletes/moves already in this turn. Do not change more files now. "
+                        "Tell the user what you changed and what is left, and ask them to confirm before you go on.")
+            self.destructive_calls += 1
         url = navigation_url(name, args)
         if url is not None:
             if url in self.pages:

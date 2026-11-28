@@ -100,3 +100,15 @@ def test_a_bare_folder_gets_no_deep_alerts(tmp_path):
 def test_tests_never_see_the_real_backup_folder():
     from lucy import backup
     assert "backups-for-tests" in str(backup.default_dest())
+
+
+def test_edited_audit_log_alerts(tmp_path, monkeypatch):
+    from lucy.safety.audit import AuditLog
+    monkeypatch.setenv("LUCY_BACKUP_DIR", str(tmp_path / "none"))
+    log = tmp_path / "rt" / "logs" / "audit.jsonl"
+    a = AuditLog(log)
+    a.write(tool="x", decision="denied")
+    a.write(tool="y", decision="denied")
+    log.write_text(log.read_text(encoding="utf-8").replace('"denied"', '"approved"', 1), encoding="utf-8")
+    found = W.deep_checks(paths.ROOT, tmp_path / "rt", {}, time.time())
+    assert "audit" in found and "line 1" in found["audit"]

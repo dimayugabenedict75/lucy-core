@@ -281,7 +281,6 @@ def _build(root: Path, focus: Optional[Path]) -> str:
         elif ext in _LISTED_EXTS:
             _add(tree, rel, None, [])
     cut = walked >= MAX_FILES or time.monotonic() > deadline
-    scope = _code.rel_posix(start, root) if start != root else ""
     total_lines = sum(n or 0 for _r, n in seen)
     head = (f"Project map of {start.as_posix()}: {tree.count()} files"
             + (f", {total_lines:,} lines of code ({_languages(seen)})" if total_lines else ""))

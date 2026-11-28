@@ -1,2 +1,4 @@
 -r requirements.txt
 pytest
+pytest-cov       # .\lucy.ps1 coverage
+ruff             # .\lucy.ps1 lint

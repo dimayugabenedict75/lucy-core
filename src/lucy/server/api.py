@@ -55,8 +55,44 @@ import base64
 # Persona is loaded from file
 PERSONA_PATH = str(_paths.PERSONA_PATH)
 
+# Startup/shutdown hooks run by one lifespan handler (FastAPI deprecated @app.on_event). Register with @_on_startup /
+# @_on_shutdown; they run in registration order, async or not; a failing shutdown hook is logged and the rest still run.
+import contextlib as _contextlib
+import inspect as _inspect
+_startup_hooks: list = []
+_shutdown_hooks: list = []
+
+
+def _on_startup(fn):
+    _startup_hooks.append(fn)
+    return fn
+
+
+def _on_shutdown(fn):
+    _shutdown_hooks.append(fn)
+    return fn
+
+
+@_contextlib.asynccontextmanager
+async def _lifespan(_app):
+    for fn in _startup_hooks:
+        r = fn()
+        if _inspect.isawaitable(r):
+            await r
+    try:
+        yield
+    finally:
+        for fn in _shutdown_hooks:
+            try:
+                r = fn()
+                if _inspect.isawaitable(r):
+                    await r
+            except Exception as e:                                   # noqa: BLE001 - keep shutting down
+                logging.getLogger("lucy.core.api").warning(f"shutdown hook {fn.__name__} failed: {e}")
+
+
 # F3: no /docs, /redoc or /openapi.json on the network (app.openapi() still works for tests and tools).
-app = FastAPI(title="Lucy Core API", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Lucy Core API", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
 
 logger = logging.getLogger("lucy.core.api")
 logging.basicConfig(level=logging.INFO)
@@ -2043,26 +2079,6 @@ SUPERVISED = os.environ.get("LUCY_SUPERVISED") == "1"
 RESTART_EXIT_CODE = 75
 
 
-@app.post("/api/server/restart")
-async def server_restart(
-    _: bool = Depends(verify_api_key),
-):
-    """Restart Lucy Core (plan item R2: the ONE restart mechanism).
-
-    Restart = a clean stop with exit code 75. Whoever started Lucy with LUCY_SUPERVISED=1 starts her again:
-    the desktop app (desktop/main.js) or start_lucy.ps1. Started any other way (old .bat files, plain uvicorn),
-    nothing would bring her back, so the request is refused with 409 and a hint instead of silently doing nothing.
-    It does NOT restart the llama servers (8080/8081) or the audio server (8091).
-    """
-    if not SUPERVISED:
-        raise HTTPException(status_code=409, detail="Restart needs a supervisor: start Lucy with the desktop app or "
-                                                    "start_lucy.ps1 (LUCY_SUPERVISED=1). Stop and start her by hand now.")
-    import threading
-    threading.Thread(target=_shutdown_lucy_core_sequence, args=(RESTART_EXIT_CODE,), daemon=True).start()
-    return {"status": "restart_triggered", "method": "exit code 75 (supervisor restarts it)",
-            "message": "Lucy Core is restarting."}
-
-
 def _shutdown_lucy_core_sequence(exit_code: int = 0):
     """Runs in a background thread after /api/server/stop (exit_code 0) or a supervised restart (75) has responded.
 
@@ -2075,7 +2091,6 @@ def _shutdown_lucy_core_sequence(exit_code: int = 0):
     batch file / terminal that launched Lucy Core.
     """
     import multiprocessing
-    import subprocess
     import threading
 
     time.sleep(0.75)  # let the HTTP response flush to the browser first
@@ -2108,65 +2123,6 @@ def _shutdown_lucy_core_sequence(exit_code: int = 0):
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
     os._exit(exit_code)
-
-
-@app.post("/api/server/stop")
-async def server_stop(
-    _: bool = Depends(verify_api_key),
-):
-    """Stops Lucy Core, and the Lucy Audio Server if it is running.
-
-    Does NOT kill other python.exe processes and does NOT touch llama-server
-    (port 8080). Responds immediately, then shuts down ~1 second later.
-    """
-    import threading
-    try:
-        from lucy.server import voice_control
-        voice_running = voice_control._is_alive() or voice_control._external_lucy_audio_running()
-    except Exception:
-        voice_running = False
-
-    threading.Thread(target=_shutdown_lucy_core_sequence, daemon=True).start()
-    return {"status": "stopping", "lucy_audio_was_running": voice_running}
-
-
-@app.get("/api/logs")
-async def get_logs(
-    lines: int = 100,
-    follow: bool = False,
-    _: bool = Depends(verify_api_key),
-):
-    """Returns the last N log lines from runtime/lucy_core.log.
-
-    If follow=true, streams new log entries as Server-Sent Events (SSE).
-    """
-    log_path = Path(LOG_PATH)
-
-    if not follow:
-        if not log_path.exists():
-            return {"logs": []}
-        from collections import deque
-        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-            # deque(maxlen=N) keeps only the last N lines instead of loading
-            # the whole file — the UI polls this every few seconds.
-            recent = deque(f, maxlen=lines) if lines > 0 else list(f)
-        return {"logs": [line.rstrip("\n") for line in recent]}
-
-    def event_stream():
-        if not log_path.exists():
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            log_path.touch()
-        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-            f.seek(0, 2)
-            while True:
-                line = f.readline()
-                if line:
-                    payload = json.dumps({"log": line.rstrip()})
-                    yield f"data: {payload}\n\n"
-                else:
-                    time.sleep(0.5)
-
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
 @app.post("/api/cli")
@@ -2306,110 +2262,12 @@ def _page_response(request: Request, html: str, new_cookie: bool) -> HTMLRespons
     return resp
 
 
-@app.get("/login")
-async def login_page(request: Request, next: str = "/"):
-    if _browser_session(request):
-        return RedirectResponse(_pages.safe_next(next), status_code=303)
-    nonce = _pages.new_nonce()
-    return HTMLResponse(_pages.login_page(next, days=_netguard.session_days()), headers=_pages.security_headers(nonce))
-
-
-@app.post("/login")
-async def login_submit(request: Request):
-    """Form post from the login page: key + next. Five wrong keys in 10 minutes lock that address out for a while."""
-    from urllib.parse import parse_qs
-    form = parse_qs((await request.body()).decode("utf-8", "replace"), keep_blank_values=True)
-    key = (form.get("key") or [""])[0]
-    nxt = _pages.safe_next((form.get("next") or ["/"])[0])
-    who = _client_id(request)
-    days = _netguard.session_days()
-    if _login_limiter.blocked(who):
-        return HTMLResponse(_pages.login_page(nxt, "Too many wrong keys. Wait 10 minutes and try again.", days),
-                            status_code=429, headers=_pages.security_headers(_pages.new_nonce()))
-    if not key or not secrets.compare_digest(key.encode(), DEV_API_KEY.encode()):
-        _login_limiter.fail(who)
-        logger.warning(f"login: wrong key from {who}")
-        return HTMLResponse(_pages.login_page(nxt, "That key is not right.", days),
-                            status_code=401, headers=_pages.security_headers(_pages.new_nonce()))
-    _login_limiter.reset(who)
-    resp = RedirectResponse(nxt, status_code=303, headers=_pages.security_headers())
-    _set_session_cookie(resp, request)
-    return resp
-
-
-@app.get("/logout")
-async def logout(request: Request):
-    sid = _netguard.session_id(DEV_API_KEY, request.cookies.get(_netguard.SESSION_COOKIE))
-    if sid:
-        _auth_store.revoke_sid(sid)                  # the cookie stops working even if someone copied it
-    resp = RedirectResponse("/login", status_code=303, headers=_pages.security_headers())
-    resp.delete_cookie(_netguard.SESSION_COOKIE, path="/")
-    return resp
-
-
 # --- Signed-in browsers (F4): Settings > General lists them; sign out one or all others ---
-@app.get("/api/auth/sessions")
-async def auth_sessions(request: Request, _ = Depends(verify_api_key)):
-    cur = _browser_session(request)
-    cur_id = _netguard.SessionStore.short(cur) if cur else None
-    return {"sessions": [{**s, "current": s["id"] == cur_id} for s in _auth_store.list()]}
-
-
-@app.delete("/api/auth/sessions/{short_id}")
-async def auth_session_revoke(short_id: str, _ = Depends(verify_api_key)):
-    if not _auth_store.revoke(short_id):
-        raise HTTPException(status_code=404, detail="No such signed-in session")
-    return {"status": "signed_out", "id": short_id}
-
-
-@app.post("/api/auth/sessions/revoke-others")
-async def auth_sessions_revoke_others(request: Request, _ = Depends(verify_api_key)):
-    """Sign out every other browser. From a script (no cookie) this signs out all browsers."""
-    n = _auth_store.revoke_all(except_sid=_browser_session(request))
-    return {"status": "signed_out", "count": n}
-
-
-@app.get("/")
-async def root(request: Request):
-    """Serve the chat UI (no API key in the page: the browser is signed in with a cookie)."""
-    redirect, new_cookie = _page_gate(request)
-    if redirect is not None:
-        return redirect
-    ui_path = _paths.UI_DIR / "chat.html"
-    html = Path(ui_path).read_text(encoding="utf-8")
-    html = html.replace("__SAFE_ROOT_PLACEHOLDER__", SAFE_ROOT.as_posix())
-    # Cache-busting: the asset URLs get the file's modification time as ?v=, so
-    # an updated chat.js / chat.css is picked up on the next page load without
-    # editing the version number by hand.
-    html = html.replace("__CSS_VERSION__", _asset_version("chat.css"))
-    html = html.replace("__JS_VERSION__", _asset_version("chat.js"))
-    html = _proactive.inject_client(html)                   # shows what Lucy says first (toast / notification)
-    return _page_response(request, html, new_cookie)
-
-
 def _asset_version(filename: str) -> str:
     try:
         return str(int((_paths.UI_DIR / filename).stat().st_mtime))
     except OSError:
         return "0"
-
-
-@app.get("/chat.css")
-async def serve_css():
-    """Serve the external stylesheet for the chat UI."""
-    css_path = _paths.UI_DIR / "chat.css"
-    css = Path(css_path).read_text(encoding="utf-8")
-    return HTMLResponse(content=css, media_type="text/css")
-
-
-@app.get("/chat.js")
-async def serve_js():
-    """Serve the external script for the chat UI."""
-    js_path = _paths.UI_DIR / "chat.js"
-    if not js_path.exists():
-        raise HTTPException(status_code=404, detail="chat.js not found")
-    js = Path(js_path).read_text(encoding="utf-8")
-    return HTMLResponse(content=js, media_type="application/javascript")
 
 
 # Browser libraries vendored in ui/vendor/ (see ui/vendor/README.md). Public like chat.js; allowlist only.
@@ -2424,334 +2282,7 @@ _VENDOR_FILES = {
 _FONT_NAME_RE = re.compile(r"^[a-z0-9-]+\.woff2$")
 
 
-@app.get("/vendor/fonts/{name}")
-async def serve_vendor_font(name: str):
-    """Fonts vendored by tools/vendor_fonts.py (F2). fonts.css is an empty stylesheet until that has run."""
-    folder = _paths.UI_DIR / "vendor" / "fonts"
-    if name == "fonts.css":
-        css = folder / "fonts.css"
-        if css.is_file():
-            return FileResponse(css, media_type="text/css", headers={"Cache-Control": "public, max-age=86400"})
-        return Response("/* no vendored fonts yet: run python tools/vendor_fonts.py */\n", media_type="text/css")
-    if not _FONT_NAME_RE.match(name) or not (folder / name).is_file():
-        raise HTTPException(status_code=404, detail="Not found")
-    return FileResponse(folder / name, media_type="font/woff2", headers={"Cache-Control": "public, max-age=604800"})
-
-
-@app.get("/vendor/{name}")
-async def serve_vendor(name: str):
-    """Serve a vendored UI library by exact file name (nothing outside the allowlist)."""
-    media_type = _VENDOR_FILES.get(name)
-    path = _paths.UI_DIR / "vendor" / name
-    if media_type is None or not path.is_file():
-        raise HTTPException(status_code=404, detail="Not found")
-    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
-
-
-@app.get("/assets/logo/{name}")
-async def serve_logo(name: str):
-    """Serve the Lucy logo for the chat UI from Lucy_Core/assets/logo/ (public, like chat.css / chat.js)."""
-    logo_dir = (_paths.ROOT / "assets" / "logo").resolve()
-    path = (logo_dir / name).resolve()
-    try:
-        path.relative_to(logo_dir)
-    except ValueError:
-        raise HTTPException(status_code=403, detail="Path outside the logo folder")
-    if path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".svg"} or not path.is_file():
-        raise HTTPException(status_code=404, detail="Logo not found")
-    return FileResponse(path)
-
-
-@app.get("/api/file/{path:path}")
-async def serve_file(path: str, _: bool = Depends(verify_api_key)):
-    """Serve a file from the safe root for the frontend to download/view."""
-    file_path = (SAFE_ROOT / path).resolve()          # an absolute path (D:/...) replaces SAFE_ROOT here
-    try:
-        file_path.relative_to(SAFE_ROOT)
-    except ValueError:
-        # Outside SAFE_ROOT: allowed if the safety layer lets Lucy read it (folders.read, not a denied path)
-        if _safety.get().decide("read_local_file", "read", {"file_path": file_path.as_posix()}, None).level != _safety.AUTO:
-            raise HTTPException(status_code=403, detail="Path outside allowed root")
-    if not file_path.exists() or not file_path.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(file_path)
-
-
-@app.get("/api/skills")
-async def list_skills(_ = Depends(verify_api_key)):
-    """Lists all available skills for the frontend.
-
-    Returns skills with: id, name, trigger, instructions, tools, category, source.
-    """
-    with _db_lock:
-        rows = _conn.execute(
-            "SELECT skill_id, name, trigger, instructions, tools, category, source, "
-            "created_at, updated_at FROM skills ORDER BY category, name"
-        ).fetchall()
-    skills = []
-    for row in rows:
-        tools_list = []
-        if row["tools"]:
-            try:
-                tools_list = json.loads(row["tools"])
-            except (json.JSONDecodeError, TypeError):
-                tools_list = []
-        skills.append({
-            "id": row["skill_id"],
-            "name": row["name"],
-            "trigger": row["trigger"],
-            "instructions": row["instructions"],
-            "tools": tools_list,
-            "category": row["category"],
-            "source": row["source"],
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-        })
-    return {"skills": skills}
-
-
-@app.get("/api/connectors")
-async def get_connectors(_ = Depends(verify_api_key)):
-    """Returns all connectors with masked tokens."""
-    rows = _conn.execute(
-        "SELECT connector_id, name, token, created_at, updated_at FROM connectors ORDER BY name"
-    ).fetchall()
-    connectors = []
-    for row in rows:
-        token = _secret_store.resolve(row["token"])
-        connectors.append({
-            "id": row["connector_id"],
-            "name": row["name"],
-            "masked_token": _mask_token(token) if token else None,
-            "has_token": bool(token),
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-        })
-    return {"connectors": connectors}
-
-
-@app.post("/api/connectors")
-async def create_connector(request: Request, _ = Depends(verify_api_key)):
-    """Add a new connector. Body: { name, token }"""
-    body = await request.json()
-    name = body.get("name", "").strip()
-    token = body.get("token", "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="Connector name is required")
-    token = await asyncio.to_thread(_secret_store.store_connector_token, name, token)     # G5: encrypted; ref in table
-    with _db_lock:
-        # Adding a name that already exists (e.g. the seeded github / huggingface rows) saves the token on that row.
-        _conn.execute(
-            "INSERT INTO connectors (name, token) VALUES (?, ?) "
-            "ON CONFLICT(name) DO UPDATE SET token = excluded.token, "
-            "updated_at = strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime') WHERE excluded.token != ''",
-            (name, token),
-        )
-        _conn.commit()
-    row = _conn.execute(
-        "SELECT connector_id, name FROM connectors WHERE name = ?", (name,)
-    ).fetchone()
-    return {"status": "ok", "id": row["connector_id"], "name": row["name"]}
-
-
-@app.patch("/api/connectors/{connector_id}")
-async def update_connector(connector_id: int, request: Request, _ = Depends(verify_api_key)):
-    """Update a connector's token. Body: { token }"""
-    body = await request.json()
-    token = body.get("token", "").strip()
-    row = _conn.execute("SELECT name FROM connectors WHERE connector_id = ?", (connector_id,)).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Connector not found")
-    if token:
-        token = await asyncio.to_thread(_secret_store.store_connector_token, row["name"], token)   # G5
-    else:
-        _secret_store.delete(_secret_store.connector_key(row["name"]))
-    with _db_lock:
-        result = _conn.execute(
-            "UPDATE connectors SET token = ?, updated_at = strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime') "
-            "WHERE connector_id = ?",
-            (token, connector_id),
-        )
-        _conn.commit()
-        if result.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Connector not found")
-    return {"status": "ok", "id": connector_id}
-
-
-@app.delete("/api/connectors/{connector_id}")
-async def delete_connector(connector_id: int, _ = Depends(verify_api_key)):
-    """Delete a connector (and its encrypted token, G5)."""
-    row = _conn.execute("SELECT name FROM connectors WHERE connector_id = ?", (connector_id,)).fetchone()
-    if row is not None:
-        _secret_store.delete(_secret_store.connector_key(row["name"]))
-    with _db_lock:
-        result = _conn.execute(
-            "DELETE FROM connectors WHERE connector_id = ?", (connector_id,)
-        )
-        _conn.commit()
-        if result.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Connector not found")
-    return {"status": "deleted", "id": connector_id}
-
-
-@app.post("/api/skills/learn")
-async def learn_skill(
-    request: Request,
-    _: bool = Depends(verify_api_key),
-):
-    """Dynamically learn a new skill from chat.
-
-    Body: { name, trigger, instructions, tools?, category? }
-    Inserts into DB, updates cache, immediately available for matching.
-    """
-    body = await request.json()
-    name = body.get("name", "").strip()
-    trigger = body.get("trigger", "").strip()
-    instructions = body.get("instructions", "").strip()
-    tools = body.get("tools", [])
-    category = body.get("category", "general")
-
-    if not name or not trigger or not instructions:
-        raise HTTPException(
-            status_code=400,
-            detail="name, trigger, and instructions are required",
-        )
-
-    skill = _skills_manager.learn_skill(
-        name=name,
-        trigger=trigger,
-        instructions=instructions,
-        tools=tools,
-        category=category,
-        source="learned",
-    )
-    return {"status": "learned", "skill": {
-        "name": skill["name"],
-        "trigger": skill["trigger"],
-        "category": skill["category"],
-        "tools": skill["tools"],
-    }}
-
-
-@app.post("/api/skills/import")
-async def import_skills(_: bool = Depends(verify_api_key)):
-    """Re-import all .md skill files from definitions/ into the DB."""
-    count = _skills_manager._db.import_from_files()
-    _skills_manager._db.load_all_to_cache()
-    _skills_manager.skills = _skills_manager._db.list_all()
-    return {"status": "imported", "count": count}
-
-
-@app.post("/api/health/fast")
-async def fast_health_check(request: Request):
-    """Fast-path health check — bypasses agent stack entirely.
-
-    Proxies directly to llama-server /v1/chat/completions with tools=[]
-    for a sub-50ms response when the user just wants a simple status ping.
-    F7: no key needed from this PC (launchers); from anywhere else it needs the key or a session, because every
-    call runs the model once.
-    """
-    if not _netguard.scope_is_local(request.scope):
-        if not (_header_key_ok(request.headers.get("x-api-key")) or _browser_session(request)):
-            raise HTTPException(status_code=401, detail="Invalid or missing API key")
-    import json as _json
-    payload = {
-        "model": llm.model_name,
-        "messages": [{"role": "user", "content": "OK"}],
-        "max_tokens": 1,
-        "tools": [],
-        "stream": False,
-    }
-    try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            resp = await client.post(
-                f"{llm.api_url}/chat/completions",
-                json=payload,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                usage = data.get("usage", {})
-                return {
-                    "status": "healthy",
-                    "llama_server": "online",
-                    "model": data.get("model", llm.model_name),
-                    "tokens_generated": usage.get("completion_tokens", 0),
-                    "tokens_per_second": round(
-                        usage.get("completion_tokens", 0) / max(usage.get("total_duration_ms", 1) / 1000, 0.001),
-                        1,
-                    ) if usage.get("total_duration_ms") else 0,
-                }
-            else:
-                return {"status": "degraded", "llama_server": "error", "http_status": resp.status_code}
-    except Exception as e:
-        return {"status": "offline", "llama_server": "offline", "error": str(e)}
-
-
-@app.get("/api/metrics/model")
-async def model_metrics(_: bool = Depends(verify_api_key)):
-    """Returns model specification details from llama-server."""
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(f"{llm.api_url}/models")
-            if resp.status_code == 200:
-                data = resp.json()
-                if data.get("data"):
-                    m = data["data"][0]
-                    meta = m.get("meta", {})
-                    return {
-                        "name": m.get("id", m.get("name", "unknown")),
-                        "n_params": meta.get("n_params", 0),
-                        "n_ctx": meta.get("n_ctx", 0),
-                        "quantization": meta.get("ftype", "unknown"),
-                        "size_bytes": meta.get("size", 0),
-                        "format": meta.get("format", "unknown"),
-                        "backend": "llama-server",
-                        "base_url": llm.api_url,
-                    }
-    except Exception as e:
-        logger.warning(f"Failed to get model metrics: {e}")
-    return {"error": "Could not retrieve model metrics", "llama_server": llm.api_url}
-
-
-@app.get("/api/metrics/session")
-async def session_metrics(_: bool = Depends(verify_api_key)):
-    """Returns session storage statistics for diagnostics."""
-    sessions = _list_sessions_db(include_messages=False)
-    return {
-        "active_sessions": len(sessions),
-        "total_messages": sum(s["message_count"] for s in sessions.values()),
-        "sessions": {sid: s["message_count"] for sid, s in sessions.items()},
-    }
-
-
-@app.get("/api/sessions")
-async def list_sessions(messages: int = 0, _: bool = Depends(verify_api_key)):
-    """Returns the sessions for the sidebar (metadata only; ?messages=1 adds every message).
-
-    Sessions without any message are not listed: a "New Session" only exists once you write in it."""
-    return {"sessions": _list_sessions_db(include_messages=bool(messages), hide_empty=True)}
-
-
-@app.post("/api/sessions")
-async def create_session(_: bool = Depends(verify_api_key)):
-    """Creates a new empty session and returns its ID."""
-    import uuid
-    session_id = str(uuid.uuid4())
-    _ensure_session(session_id)
-    # Set updated_at immediately so the session sorts to the top of the list
-    with _db_lock:
-        row = _conn.execute("SELECT strftime('%Y-%m-%d %H:%M:%S', 'now', ?) AS now", (_get_tz_modifier(),)).fetchone()
-    now = row["now"] if row else time.strftime('%Y-%m-%d %H:%M:%S')
-    with _db_lock:
-        _conn.execute(
-            "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
-            (now, session_id),
-        )
-        _conn.commit()
-    return {"session_id": session_id, "title": "New Session", "message_count": 0, "updated_at": now}
-
-
-@app.on_event("startup")
+@_on_startup
 async def _llm_autostart():
     """Load the model chosen in Settings > Model as soon as Lucy Core starts.
 
@@ -2799,7 +2330,7 @@ async def _warm_and_index() -> None:
             logger.warning(f"background indexing failed: {e}")
 
 
-@app.on_event("startup")
+@_on_startup
 async def _health_supervisor_startup():
     global _supervisor
     _supervisor = Supervisor(llm, embed_server, busy=_proactive_is_busy)
@@ -2813,7 +2344,7 @@ async def _health_supervisor_startup():
                     + (f" (backup: {_MIGRATION_REPORT['backup']})" if _MIGRATION_REPORT.get("backup") else ""))
 
 
-@app.on_event("shutdown")
+@_on_shutdown
 async def _health_supervisor_shutdown():
     if _supervisor:
         _supervisor.stop()
@@ -2827,46 +2358,6 @@ def _backup_list(n: int = 8) -> list[dict]:
         return []
 
 
-@app.get("/api/health/full")
-async def health_full(_ = Depends(verify_api_key)):
-    """Everything the health panel shows: servers, GPU memory, llama.cpp build + self-check, supervisor, memory, warnings."""
-    return await _health.snapshot(
-        llm=llm, embed=embed_server, supervisor=_supervisor, memory=_memory_manager, semantic=_semantic,
-        started_at=_STARTED_AT,
-        db={"sessions_version": _db_migrate.version(_conn), "migration": _MIGRATION_REPORT, "backups": _backup_list()})
-
-
-@app.post("/api/health/recheck")
-async def health_recheck(_ = Depends(verify_api_key)):
-    """Re-run the llama.cpp flag self-check (after you updated llama.cpp)."""
-    return await asyncio.to_thread(_health.run_startup_check, llm, embed_server)
-
-
-@app.post("/api/llm/sleep")
-async def llm_sleep(_ = Depends(verify_api_key)):
-    """Unload the chat model and the embed server now (e.g. before a game). The next message loads them again."""
-    ok = await llm.sleep_now("you asked")
-    try:
-        await asyncio.to_thread(embed_server.stop)
-    except Exception as e:                                  # noqa: BLE001
-        logger.warning(f"embed stop failed: {e}")
-    if not ok:
-        raise HTTPException(status_code=409, detail="The model is loading or unloading right now; try again in a moment.")
-    return await llm.status()
-
-
-@app.post("/api/llm/wake")
-async def llm_wake(_ = Depends(verify_api_key)):
-    await llm.wake()
-    return await llm.status()
-
-
-@app.post("/api/embed/restart")
-async def embed_restart(_ = Depends(verify_api_key)):
-    await asyncio.to_thread(embed_server.restart)
-    return {"status": "restarting"}
-
-
 def _panel(request: Request, filename: str):
     redirect, new_cookie = _page_gate(request)
     if redirect is not None:
@@ -2874,179 +2365,13 @@ def _panel(request: Request, filename: str):
     return _page_response(request, (_paths.UI_DIR / filename).read_text(encoding="utf-8"), new_cookie)
 
 
-@app.get("/health-panel")
-async def health_panel(request: Request):
-    """Standalone health page (signed in like the chat page)."""
-    return _panel(request, "health.html")
-
-
-@app.get("/memory-panel")
-async def memory_panel(request: Request):
-    """Standalone memory screen: view / edit / archive memories and see why they are recalled."""
-    return _panel(request, "memory.html")
-
-
 # === Memory screen + semantic search endpoints ===
-@app.get("/api/memory/all")
-async def memory_all(_ = Depends(verify_api_key)):
-    c = _memory_manager.conductor
-    return {"active": c.all(), "archived": c.archived(), "vectors": c.vector_status()}
-
-
-@app.post("/api/memory/{memory_id}/edit")
-async def memory_edit(memory_id: int, request: Request, _ = Depends(verify_api_key)):
-    body = await request.json()
-    res = _memory_manager.conductor.edit(memory_id, text=body.get("text"), category=body.get("category"),
-                                         importance=body.get("importance"))
-    if res["status"] != "updated":
-        raise HTTPException(status_code=400, detail=res.get("error", "could not edit"))
-    return res
-
-
-@app.post("/api/memory/{memory_id}/archive")
-async def memory_archive(memory_id: int, _ = Depends(verify_api_key)):
-    if not _memory_manager.conductor.archive(memory_id):
-        raise HTTPException(status_code=404, detail="Memory not found")
-    return {"status": "archived", "id": memory_id}
-
-
-@app.post("/api/memory/{memory_id}/unarchive")
-async def memory_unarchive(memory_id: int, _ = Depends(verify_api_key)):
-    if not _memory_manager.conductor.unarchive(memory_id):
-        raise HTTPException(status_code=404, detail="Archived memory not found")
-    return {"status": "restored", "id": memory_id}
-
-
-@app.get("/api/memory/explain")
-async def memory_explain(q: str, _ = Depends(verify_api_key)):
-    """Why would these memories be recalled for this message? (same ranking as the prompt; changes nothing)"""
-    return await asyncio.to_thread(_memory_manager.conductor.explain, q)
-
-
-@app.get("/api/search/semantic")
-async def search_semantic(q: str, limit: int = 8, kinds: str = "msg,file,image", _ = Depends(verify_api_key)):
-    """Past chats / library files / pictures by meaning. Empty while Stella is off or the index is still filling."""
-    ks = tuple(k for k in kinds.split(",") if k in ("msg", "file", "image")) or ("msg",)
-    res = await asyncio.to_thread(_semantic.search, q, kinds=ks, limit=max(1, min(limit, 20)))
-    return {"results": res, "indexed": _semantic.counts(), "stella": _semantic.neural is not None}
-
+# Memory routes (list, all, edit, archive, explain, delete, save) and semantic search live in routes_memory.py (C1).
+from lucy.server import routes_memory as _routes_memory     # noqa: E402  (needs verify_api_key above)
+app.include_router(_routes_memory.router)
+MEMORY_SAVE_MAX_CHARS = _routes_memory.MEMORY_SAVE_MAX_CHARS   # still readable as api.MEMORY_SAVE_MAX_CHARS
 
 # === LLM settings (Settings > Model) ===
-@app.get("/api/llm/status")
-async def llm_status(_ = Depends(verify_api_key)):
-    """Active model, temperature, reasoning, KV cache and per-model readiness (UI polls this while loading)."""
-    return await llm.status()
-
-
-@app.post("/api/llm/settings")
-async def llm_settings(request: Request, _ = Depends(verify_api_key)):
-    """Partial update: {model, temperature, reasoning, kv_cache}.
-
-    model     -> unloads the other llama-server, loads this one (background; poll /api/llm/status).
-                 Temperature resets to the model's preset (12B 0.7 / 4B 0.5).
-    kv_cache / reasoning -> restart the active model with the new launch flags.
-    temperature applies to the next message with no reload.
-    """
-    body = await request.json()
-    try:
-        todo = llm.update(body)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    llm.schedule(todo)
-    if todo:
-        llm.phase, llm.message = "loading", "Switching..." if "switch" in todo else "Reloading with new settings..."
-    return await llm.status()
-
-
-@app.get("/api/sessions/{session_id}")
-async def get_session(session_id: str, request: Request, _: bool = Depends(verify_api_key)):
-    """Full message history (with attachments) of one session.
-
-    Sent with an ETag, so reopening a session you already loaded costs a tiny "304 Not Modified"."""
-    if not _session_exists(session_id):
-        return {"session_id": session_id, "title": "New Session", "messages": []}
-    with _db_lock:
-        meta = _conn.execute(
-            "SELECT s.title AS title, COUNT(m.rowid) AS n, COALESCE(MAX(m.rowid), 0) AS last "
-            "FROM sessions s LEFT JOIN messages m ON m.session_id = s.session_id WHERE s.session_id = ?",
-            (session_id,)).fetchone()
-    etag = 'W/"%d-%d-%d-%08x"' % (meta["n"], meta["last"], _library.rev, zlib.crc32((meta["title"] or "").encode("utf-8")))
-    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}      # no-cache = always revalidate (cheap)
-    if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers=headers)
-    return JSONResponse({"session_id": session_id, "title": meta["title"], "messages": _get_messages_full(session_id)},
-                        headers=headers)
-
-
-@app.delete("/api/sessions/{session_id}")
-async def delete_session(session_id: str, _: bool = Depends(verify_api_key)):
-    """Deletes a session."""
-    if _delete_session_db(session_id):
-        return {"status": "deleted", "session_id": session_id}
-    raise HTTPException(status_code=404, detail="Session not found")
-
-
-@app.get("/api/memory")
-async def list_memories(_ = Depends(verify_api_key)):
-    """Everything in persistent memory (agent-written and user-confirmed)."""
-    return {"memories": _memory_manager.list_all()}
-
-
-@app.delete("/api/memory/{memory_id}")
-async def delete_memory(memory_id: int, _ = Depends(verify_api_key)):
-    if _memory_manager.forget(memory_id):
-        return {"status": "forgotten", "id": memory_id}
-    raise HTTPException(status_code=404, detail="Memory not found")
-
-
-@app.get("/api/doctor")
-async def doctor_report(_ = Depends(verify_api_key)):
-    """O1: the `python -m lucy.doctor` checks as JSON (PASS / WARN / FAIL with a hint each). Changes nothing."""
-    from lucy import doctor as _doctor
-    return {"checks": await asyncio.to_thread(_doctor.run_all)}
-
-
-@app.get("/api/disk")
-async def disk_report(_ = Depends(verify_api_key)):
-    """O2/G6/V5: what takes space in runtime/ and the state of every database (read-only)."""
-    from lucy import dbcare as _dbcare, disk as _disk
-
-    def build():
-        return {"disk": _disk.report(_paths.RUNTIME), "databases": _dbcare.check_all(_paths.RUNTIME)}
-    return await asyncio.to_thread(build)
-
-
-MEMORY_SAVE_MAX_CHARS = 2000
-
-
-class MemorySaveRequest(BaseModel):
-    fact: str
-    session: str | None = None
-
-
-@app.post("/api/memory/save")
-async def save_memory(req: MemorySaveRequest, _ = Depends(verify_api_key)):
-    """Save a fact the user confirmed with "Save to memory? Yes" (renderMemoryPrompt in chat.js).
-
-    POST with the API key only: the old GET link had no auth, so any web page (or a link in a reply)
-    could write into Lucy's memory. Secrets are refused, like the agent's remember tool.
-    """
-    fact = (req.fact or "").strip()
-    if not fact:
-        raise HTTPException(status_code=422, detail="fact is empty")
-    if len(fact) > MEMORY_SAVE_MAX_CHARS:
-        raise HTTPException(status_code=413, detail=f"fact is longer than {MEMORY_SAVE_MAX_CHARS} characters")
-    if _SECRET_RE.search(fact):
-        raise HTTPException(status_code=422,
-                            detail="That looks like a password/token/API key. Secrets are never stored in memory.")
-    try:
-        await asyncio.to_thread(_memory_manager.save_memory, fact)
-    except Exception as e:                                       # noqa: BLE001
-        logger.error(f"memory save failed: {e}")
-        raise HTTPException(status_code=500, detail="Could not save the memory")
-    return {"status": "saved", "fact": fact}
-
-
 # =====================================================================================================
 # === Proactive system: reminders, follow-up tasks, greetings, check-ins, alerts (lucy/proactive/) ===
 # Lucy can message FIRST. Everything it needs from this file is handed over in one ProactiveHost below.
@@ -3197,7 +2522,7 @@ def _jobs_register_upkeep(reflect_sched) -> bool:
     return True
 
 
-@app.on_event("startup")
+@_on_startup
 async def _proactive_start():
     try:
         _proactive.init(_proactive.ProactiveHost(
@@ -3213,14 +2538,14 @@ async def _proactive_start():
         logger.error(f"Proactive system failed to start: {e}", exc_info=True)
 
 
-@app.on_event("shutdown")
+@_on_shutdown
 async def _proactive_stop():
     await _proactive.stop()
 
 
 # === Safety layer (P1): permissions, approvals, audit, undo. These routes are for the USER (the UI); the agent has no
 # tool that calls them, its shell gets no API key, and any shell command mentioning them always asks first.
-@app.on_event("startup")
+@_on_startup
 async def _safety_start():
     layer = _safety.install()
     if layer.constitution.note:
@@ -3232,174 +2557,23 @@ async def _safety_start():
         logger.warning(f"Safety config: {p}")
 
 
-@app.get("/api/safety/status")
-async def safety_status(session_id: Optional[str] = None, _ = Depends(verify_api_key)):
-    """Mode, pause flag, halted reason, pending approvals (for this chat), config problems, pin_required."""
-    st = _safety.get().status(session_id)
-    if isinstance(st, dict):
-        st = {**st, "pin_required": _netguard.pin_is_set()}
-    return st
-
-
-@app.post("/api/safety/approvals/{approval_id}")
-async def safety_approve(approval_id: str, request: Request, _ = Depends(verify_api_key)):
-    """{decision: approve | deny | always}. Resumes the waiting agent turn. Approve/always need the PIN if one is set."""
-    body = await request.json()
-    if str(body.get("decision", "")) in ("approve", "always"):
-        await _require_pin(request)
-    try:
-        ok = _safety.get().broker.resolve(approval_id, str(body.get("decision", "")), body.get("session_id"))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    if not ok:
-        raise HTTPException(status_code=404, detail="no such pending approval (already answered, timed out or stopped)")
-    return {"ok": True}
-
-
-@app.post("/api/safety/mode")
-async def safety_mode(request: Request, _ = Depends(verify_api_key)):
-    await _require_pin(request)
-    body = await request.json()
-    try:
-        _safety.get().set_mode(str(body.get("mode", "")), by="user (settings)")
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except PermissionError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    return _safety.get().status(body.get("session_id"))
-
-
-@app.get("/api/safety/seal")
-async def safety_seal_pending(_ = Depends(verify_api_key)):
-    """Safety files that differ from the lock = what the Seal button would accept (same list as `seal.bat status`)."""
-    c = _safety.get().constitution
-    diff = c.diff() if c.lock.exists() else ["constitution.lock is missing or unreadable"]
-    return {"pending": diff, "needs_restart": any(d.split(":", 1)[0].endswith(".py") for d in diff)}
-
-
-@app.post("/api/safety/seal")
-async def safety_seal(request: Request, _ = Depends(verify_api_key)):
-    """{confirm: "SEAL"}. User accepts changes THEY made to the safety files (same as `seal.bat`). A shell command that
-    mentions /api/safety always raises an approval card (policy.SAFETY_MARKERS), so the agent cannot call this quietly."""
-    await _require_pin(request)
-    body = await request.json()
-    if str(body.get("confirm", "")).strip() != "SEAL":
-        raise HTTPException(status_code=400, detail='type SEAL to confirm')
-    layer = _safety.get()
-    c = layer.constitution
-    diff = c.diff() if c.lock.exists() else ["constitution.lock is missing or unreadable"]
-    if not diff:
-        return {"ok": True, "sealed": False, "pending": [], "needs_restart": False}
-    c.seal(by="user (settings)")
-    layer.audit.write(event="seal", by="user (settings)", files=diff)
-    return {"ok": True, "sealed": True, "pending": [],
-            "needs_restart": any(d.split(":", 1)[0].endswith(".py") for d in diff), "files": diff}
-
-
-@app.post("/api/safety/pause")
-async def safety_pause(request: Request, _ = Depends(verify_api_key)):
-    """{paused: bool, kill_jobs: bool=true}. Paused = no tool runs anywhere (chat, background tasks, proactive)."""
-    body = await request.json()
-    paused = bool(body.get("paused", True))
-    if not paused:                                      # pausing is always allowed; resuming needs the PIN
-        await _require_pin(request)
-    _safety.get().set_paused(paused, by="user (settings)")
-    killed = 0
-    if paused and body.get("kill_jobs", True):
-        from lucy.tools import jobs as _jobs
-        for j in _jobs.default.all():
-            if j.running:
-                j.kill()
-                killed += 1
-        try:                                                # P5: also stop the elevated admin helper (restarts on demand)
-            from lucy.tools import _pc
-            if _pc._client is not None:
-                _pc.get_client().stop()
-        except Exception:                                   # noqa: BLE001
-            pass
-    return {**_safety.get().status(body.get("session_id")), "killed_jobs": killed}
-
-
-@app.get("/api/safety/broker")
-async def safety_broker(_ = Depends(verify_api_key)):
-    """P5: whether the elevated admin helper is running right now (it starts on demand and exits when idle)."""
-    try:
-        from lucy.tools import _pc
-        if _pc._client is None:
-            return {"running": False, "started": False}
-        return {"started": True, **_pc.get_client().status()}
-    except Exception as e:                                   # noqa: BLE001
-        return {"running": False, "error": str(e)}
-
-
-@app.get("/api/safety/backups")
-async def safety_backups(limit: int = 30, _ = Depends(verify_api_key)):
-    return {"backups": _safety.get().backups.list(limit=max(1, min(limit, 200)))}
-
-
-@app.post("/api/safety/backups/{backup_id}/restore")
-async def safety_restore(backup_id: str, request: Request, _ = Depends(verify_api_key)):
-    await _require_pin(request)
-    msg = await asyncio.to_thread(_safety.get().backups.restore, backup_id, session=None, by="user (settings)")
-    _safety.get().audit.write(event="restore", by="user (settings)", backup_id=backup_id, result=msg[:200])
-    return {"ok": not msg.startswith(("Error", "Refused")), "message": msg}
-
-
-@app.get("/api/safety/audit")
-async def safety_audit(n: int = 50, _ = Depends(verify_api_key)):
-    return {"entries": _safety.get().audit.tail(max(1, min(n, 500)))}
+# Safety routes (status, approvals, mode, seal, pause, broker, backups, audit) live in routes_safety.py (C1).
+from lucy.server import routes_safety as _routes_safety     # noqa: E402  (needs verify_api_key and _require_pin above)
+app.include_router(_routes_safety.router)
 
 
 # === MCP (P4). Servers come from .core/mcp.json (a constitution file: only the user edits it, then reseals). These routes
 # only switch a server the user already declared on/off, re-read its tool list or stop it. For the USER (the UI).
-@app.on_event("startup")
+@_on_startup
 async def _mcp_start():
     await asyncio.to_thread(_mcp.get().start)        # reads the config + cached tool lists; slow work runs in a thread
     for p in _mcp.get().problems:
         logger.warning(f"MCP config: {p}")
 
 
-@app.on_event("shutdown")
+@_on_shutdown
 async def _mcp_stop():
     await asyncio.to_thread(_mcp.get().shutdown)
-
-
-@app.get("/api/mcp/status")
-async def mcp_status(_ = Depends(verify_api_key)):
-    return _mcp.get().status()
-
-
-@app.post("/api/mcp/{key}/enabled")
-async def mcp_enabled(key: str, request: Request, _ = Depends(verify_api_key)):
-    """{enabled: bool}. Switching on reads the tool list in the background when it is not cached yet."""
-    body = await request.json()
-    m, on = _mcp.get(), bool(body.get("enabled", True))
-    try:
-        m.set_enabled(key, on)
-    except KeyError:
-        raise HTTPException(status_code=404, detail=f"no MCP server called {key}")
-    if on and key not in m._raw_tools:
-        asyncio.get_running_loop().run_in_executor(None, m._safe_refresh, key)
-    return m.status()
-
-
-@app.post("/api/mcp/{key}/refresh")
-async def mcp_refresh(key: str, _ = Depends(verify_api_key)):
-    """Start the server (if needed) and re-read its tool list now."""
-    m = _mcp.get()
-    if key not in m.servers:
-        raise HTTPException(status_code=404, detail=f"no MCP server called {key}")
-    try:
-        await asyncio.to_thread(m.refresh, key)
-    except _mcp.McpError as e:
-        raise HTTPException(status_code=502, detail=str(e))
-    return m.status()
-
-
-@app.post("/api/mcp/{key}/stop")
-async def mcp_stop(key: str, _ = Depends(verify_api_key)):
-    await asyncio.to_thread(_mcp.get().stop, key)
-    return _mcp.get().status()
 
 
 # === Persona that grows (P6): SELF file, changelog + revert, the idle/nightly reflection job, daily notes. These routes are
@@ -3424,7 +2598,7 @@ def _reflect_idle_for():
     return (time.time() - ts) if ts else None
 
 
-@app.on_event("startup")
+@_on_startup
 async def _persona_start():
     global _reflector, _reflect_sched
     try:
@@ -3447,58 +2621,10 @@ async def _persona_start():
         logger.error(f"Reflection job failed to start: {e}", exc_info=True)
 
 
-@app.on_event("shutdown")
+@_on_shutdown
 async def _persona_stop():
     if _reflect_sched:
         await _reflect_sched.stop()
-
-
-@app.get("/api/persona")
-async def persona_status(_ = Depends(verify_api_key)):
-    """SELF sections + size/limits, the reflection job's state, how many memories are flagged as conflicting."""
-    st = await asyncio.to_thread(_persona_mod.get_store().stats)
-    state = _reflector.state() if _reflector else {}
-    st["reflection"] = {"enabled": os.environ.get("LUCY_REFLECT", "1") != "0", "running": bool(_reflector and _reflector.running),
-                        "last_run": state.get("last_run_ts"), "last_reason": state.get("last_reason"),
-                        "last_status": state.get("last_status"), "last_summary": state.get("last_summary")}
-    st["flagged_memories"] = len(_memory_manager.flagged())
-    st["core_chars"] = len(_persona.core())
-    return st
-
-
-@app.get("/api/persona/changelog")
-async def persona_changelog(limit: int = 40, _ = Depends(verify_api_key)):
-    return {"entries": await asyncio.to_thread(_persona_mod.get_store().changelog, limit)}
-
-
-@app.post("/api/persona/revert")
-async def persona_revert(request: Request, _ = Depends(verify_api_key)):
-    """{id}: undo one logged SELF change (the user's button; the agent has no tool for this)."""
-    body = await request.json()
-    try:
-        entry_id = int(body.get("id"))
-    except (TypeError, ValueError, AttributeError):
-        raise HTTPException(status_code=400, detail="give the change number as id")
-    try:                                                   # (SelfError is a ValueError: it must not share the clause above)
-        entry = await asyncio.to_thread(_persona_mod.get_store().revert, entry_id)
-    except _persona_mod.SelfError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    return {"status": "reverted", "entry": {k: v for k, v in entry.items() if k not in ("before_text", "after_text")}}
-
-
-@app.post("/api/persona/reflect")
-async def persona_reflect(_ = Depends(verify_api_key)):
-    """Run the reflection now (needs the model running). Returns what changed; the daily note gets it too."""
-    if _reflector is None:
-        raise HTTPException(status_code=503, detail="reflection is not available")
-    res = await _reflector.run_once(reason="manual", force=True)
-    res["self_ok"] = [{k: v for k, v in e.items() if k not in ("before_text", "after_text")} for e in res.get("self_ok", [])]
-    return res
-
-
-@app.get("/api/persona/notes")
-async def persona_notes(days: int = 7, _ = Depends(verify_api_key)):
-    return {"notes": _reflector.notes(days) if _reflector else []}
 
 
 # === P7 self-evolution (lucy.selfdev, a constitution package). Lane A = Lucy's own sandboxed tools, Lane B = gated changes
@@ -3522,7 +2648,7 @@ async def _mine_loop():
         await asyncio.sleep(3600)
 
 
-@app.on_event("startup")
+@_on_startup
 async def _selfdev_start():
     global _mine_task
     try:
@@ -3535,7 +2661,7 @@ async def _selfdev_start():
         logger.error(f"Self-evolution failed to start: {e}", exc_info=True)
 
 
-@app.on_event("shutdown")
+@_on_shutdown
 async def _selfdev_stop():
     if _mine_task:
         _mine_task.cancel()
@@ -3547,87 +2673,6 @@ async def _json_body(request: Request) -> dict:
         return b if isinstance(b, dict) else {}
     except Exception:                                     # noqa: BLE001
         return {}
-
-
-@app.get("/api/selfdev/status")
-async def selfdev_status(_ = Depends(verify_api_key)):
-    lb, ut, mn = _selfdev.get_lane_b(), _selfdev.get_tools(), _selfdev.get_miner()
-    return {"root": str(_paths.ROOT), "canary": os.environ.get("LUCY_CANARY") == "1",
-            "tools": await asyncio.to_thread(ut.list), "proposals": await asyncio.to_thread(lb.list),
-            "releases": await asyncio.to_thread(lb.releases), "ideas": await asyncio.to_thread(mn.load)}
-
-
-@app.get("/api/selfdev/proposals/{pid}")
-async def selfdev_proposal(pid: str, _ = Depends(verify_api_key)):
-    try:
-        rec = await asyncio.to_thread(_selfdev.get_lane_b().get, pid)
-    except _LaneBError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    rec.pop("base", None)
-    return rec
-
-
-@app.post("/api/selfdev/proposals/{pid}/{action}")
-async def selfdev_decide(pid: str, action: str, _ = Depends(verify_api_key)):
-    lb = _selfdev.get_lane_b()
-    try:
-        if action == "approve":
-            rec = await asyncio.to_thread(lb.approve, pid, "user")
-        elif action == "reject":
-            rec = await asyncio.to_thread(lb.discard, pid, "user")
-        else:
-            raise HTTPException(status_code=400, detail="action must be approve or reject")
-    except _LaneBError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    _safety.get().audit.write(event="lane_b_" + action, by="user", proposal=pid, release=rec.get("release"))
-    rec.pop("base", None)
-    rec.pop("diff", None)
-    return rec
-
-
-@app.post("/api/selfdev/rollback")
-async def selfdev_rollback(request: Request, _ = Depends(verify_api_key)):
-    rid = (await _json_body(request)).get("id") or None
-    try:
-        m = await asyncio.to_thread(_selfdev.get_lane_b().rollback, rid, "user")
-    except _LaneBError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    _safety.get().audit.write(event="lane_b_rollback", by="user", release=m.get("id"))
-    return m
-
-
-@app.post("/api/selfdev/tools/{name}/{action}")
-async def selfdev_tool(name: str, action: str, request: Request, _ = Depends(verify_api_key)):
-    ut = _selfdev.get_tools()
-    body = await _json_body(request)
-    try:
-        if action == "enable":
-            t = await asyncio.to_thread(ut.enable, name)
-        elif action == "disable":
-            t = await asyncio.to_thread(ut.disable, name, "switched off by the user", "user")
-        elif action == "tier":
-            t = await asyncio.to_thread(ut.set_tier, name, str(body.get("tier") or ""))
-        elif action == "revert":
-            t = await asyncio.to_thread(ut.revert, name)
-        elif action == "delete":
-            await asyncio.to_thread(ut.delete, name)
-            t = {"name": name, "deleted": True}
-        else:
-            raise HTTPException(status_code=400, detail="action must be enable, disable, tier, revert or delete")
-    except _UserToolError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    _safety.get().audit.write(event="user_tool_" + action, by="user", tool=name, tier=body.get("tier"))
-    return {k: v for k, v in t.items() if k != "history"}
-
-
-@app.get("/api/selfdev/log")
-async def selfdev_log(limit: int = 60, _ = Depends(verify_api_key)):
-    return {"entries": await asyncio.to_thread(_selfdev.get_tools().log, limit)}
-
-
-@app.post("/api/selfdev/mine")
-async def selfdev_mine(_ = Depends(verify_api_key)):
-    return await asyncio.to_thread(_selfdev.get_miner().run, "manual")
 
 
 app.include_router(_proactive.router, dependencies=[Depends(verify_api_key)])
@@ -3665,3 +2710,22 @@ async def _desk_overview():
 _desk_ctx.hooks.update({"usage": _desk_usage, "now": _now_str, "title_of": _desk_title, "overview": _desk_overview,
                         "audit": lambda event, **kw: _safety.get().audit.write(event=event, by="user (ui)", **kw)})
 app.include_router(_desk_web.build_router(lambda: _desk_ctx), dependencies=[Depends(verify_api_key)])
+
+
+# === Route groups moved out of api.py (plan item C1). Each module's router is included here; the route functions
+# stay importable as api.<name> (tests and older code call some of them directly).
+from lucy.server import routes_pages as _routes_pages  # noqa: E402
+app.include_router(_routes_pages.router)
+from lucy.server.routes_pages import login_page, login_submit, logout, auth_sessions, auth_session_revoke, auth_sessions_revoke_others, root, serve_css, serve_js, serve_vendor_font, serve_vendor, serve_logo, serve_file, health_panel, memory_panel  # noqa: E402,F401
+from lucy.server import routes_admin as _routes_admin  # noqa: E402
+app.include_router(_routes_admin.router)
+from lucy.server.routes_admin import server_restart, server_stop, get_logs, fast_health_check, model_metrics, session_metrics, health_full, health_recheck, llm_sleep, llm_wake, embed_restart, llm_status, llm_settings, doctor_report, llm_stats_route, disk_report  # noqa: E402,F401
+from lucy.server import routes_sessions as _routes_sessions  # noqa: E402
+app.include_router(_routes_sessions.router)
+from lucy.server.routes_sessions import list_sessions, create_session, get_session, delete_session  # noqa: E402,F401
+from lucy.server import routes_skills as _routes_skills  # noqa: E402
+app.include_router(_routes_skills.router)
+from lucy.server.routes_skills import list_skills, get_connectors, create_connector, update_connector, delete_connector, learn_skill, import_skills  # noqa: E402,F401
+from lucy.server import routes_extras as _routes_extras  # noqa: E402
+app.include_router(_routes_extras.router)
+from lucy.server.routes_extras import mcp_status, mcp_enabled, mcp_refresh, mcp_stop, persona_status, persona_changelog, persona_revert, persona_reflect, persona_notes, selfdev_status, selfdev_proposal, selfdev_decide, selfdev_rollback, selfdev_tool, selfdev_log, selfdev_mine  # noqa: E402,F401

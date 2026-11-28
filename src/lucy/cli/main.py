@@ -56,7 +56,7 @@ def stream_chat(
         message = ""
 
     if interactive:
-        print(f"Lucy Core CLI — coding mode (temp=0.3). Type /quit or Ctrl+C to exit.", file=sys.stderr)
+        print("Lucy Core CLI — coding mode (temp=0.3). Type /quit or Ctrl+C to exit.", file=sys.stderr)
         while True:
             try:
                 user_input = input("λ ")

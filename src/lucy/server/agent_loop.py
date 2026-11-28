@@ -57,6 +57,7 @@ from lucy.server.multistep import (FINISH_TOOL, FINISH_TOOL_NAME, PLAN_TOOL, PLA
                                    expected_actions, find_promise)
 from lucy.server.repeat_guard import RepeatGuard
 from lucy.server.turn_guards import TurnGuard, TurnLimits
+from lucy.server import llm_stats as _llm_stats
 from lucy import secret_scan as _secret_scan
 from lucy.server.text_tool_calls import TextToolCallFilter
 from lucy.tools.routing import TOOL_SEARCH_NAME, describe_tools
@@ -162,6 +163,7 @@ class LoopConfig:
     max_calls_per_tool: int = 40    # Y2: same tool at most this often per turn (0 = no limit); see turn_guards.py
     max_calls_per_turn: int = 0     # Y2: all tool calls per turn (0 = no limit; background jobs have their own budgets)
     max_navigations: int = 15       # K2: browser pages opened per turn; the same page twice is refused
+    max_destructive: int = 10       # Y5: deletes/moves per turn before Lucy must stop and ask
     max_idle: int = 8               # consecutive rounds with NO tool call (nudges that were ignored, even when a tool
                                     # call was required) before the turn reports honestly instead of nudging forever
 
@@ -719,9 +721,12 @@ class AgentLoop:
                             if data == "[DONE]":
                                 break
                             try:
-                                choice = (json.loads(data).get("choices") or [None])[0]
+                                obj = json.loads(data)
+                                choice = (obj.get("choices") or [None])[0]
                             except (json.JSONDecodeError, AttributeError):
                                 continue
+                            if obj.get("timings"):                  # V1: llama.cpp speed / prompt-cache numbers
+                                _llm_stats.STATS.record(getattr(brain, "label", "?"), obj["timings"])
                             if not choice:
                                 continue
                             delta = choice.get("delta") or {}
@@ -1118,7 +1123,8 @@ class AgentLoop:
                         "again, because nothing has changed since. Change the arguments or the approach.", "repeat_fail")
 
         if st.turn_guard is None:
-            st.turn_guard = TurnGuard(TurnLimits(cfg.max_calls_per_tool, cfg.max_calls_per_turn, cfg.max_navigations))
+            st.turn_guard = TurnGuard(TurnLimits(cfg.max_calls_per_tool, cfg.max_calls_per_turn, cfg.max_navigations,
+                                                 cfg.max_destructive))
         limit = st.turn_guard.check(name, args if isinstance(args, dict) else {})
         if limit:                                       # Y2 budgets / K2 same page again: refused with a reason
             self._trace(event="turn_limit", round=st.rounds, tool=name, reason=limit[:200])

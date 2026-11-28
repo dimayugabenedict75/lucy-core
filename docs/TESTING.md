@@ -44,3 +44,9 @@ Each run prints its **25 slowest tests** at the end (`--durations=25` in `pytest
 
 Send the "slowest 25 durations" list to Claude to fix the worst tests one by one. Running tests in parallel
 (pytest-xdist) is possible later, after the slow and port-sharing tests are known.
+
+## Coverage and lint
+
+- `.\lucy.ps1 coverage` runs the tests and lists, per module, how much code no test touches (needs
+  `.venv\Scripts\python.exe -m pip install pytest-cov`). Full report: `runtime\coverage\index.html`.
+- `.\lucy.ps1 lint` runs ruff with the settings in `ruff.toml` (needs `pip install ruff`).

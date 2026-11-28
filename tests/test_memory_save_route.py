@@ -81,7 +81,8 @@ def test_storage_error_is_a_500_without_details(client, monkeypatch):
 
 
 def test_the_reply_stream_sends_a_data_event_not_html():
-    src = (ROOT / "src" / "lucy" / "server" / "api.py").read_text(encoding="utf-8")
+    from _source import server_source
+    src = server_source()                                  # api.py + routes_*.py (C1 split)
     assert "render_confirmation" not in src
     assert src.count("'memory_prompt': {'fact': memory_fact, 'session': session_id}") == 2
     from lucy.skills.memory import hook

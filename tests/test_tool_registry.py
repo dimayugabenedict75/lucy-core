@@ -85,9 +85,9 @@ def test_discovery_loads_a_dropped_in_file_and_ignores_helpers():
 
 
 def test_family_module_with_TOOLS_list():
-    pkg = _make_pkg({"fam.py": f'''
-        def _s(n): return {{"type": "function", "function": {{"name": n, "description": "d",
-                          "parameters": {{"type": "object", "properties": {{}}}}}}}}
+    pkg = _make_pkg({"fam.py": '''
+        def _s(n): return {"type": "function", "function": {"name": n, "description": "d",
+                          "parameters": {"type": "object", "properties": {}}}}
         def a(args, ctx): return "A"
         async def b(args, ctx): return "B"
         TOOLS = [dict(schema=_s("tool_a"), handler=a, tier="read", label="read"),

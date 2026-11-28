@@ -23,7 +23,6 @@ _ROOT_POSIX = _paths.ROOT.as_posix()
 
 async def _analyze_image(image_path: str, question: str = "") -> str:
     """Analyze an image using the local llama-server multimodal model."""
-    import base64
 
     # Read the image and encode as base64 data URL
     target = Path(image_path)
@@ -191,11 +190,11 @@ async def _h_send_tts(args, ctx):
             # Return MEDIA: path with forward slashes for frontend compatibility
             return f"MEDIA:{str(output_file).replace(chr(92), '/')}"
         _log_deltastream("error", f"output missing/too small (size={output_file.stat().st_size if output_file.exists() else 0})")
-        return f"TTS error: output file missing or too small"
+        return "TTS error: output file missing or too small"
     except subprocess.TimeoutExpired:
         _log_deltastream("timeout", "wrapper exceeded 120s")
         logger.error("TTS wrapper timed out after 120s")
-        return f"TTS error: lucy audio server timeout (120s)"
+        return "TTS error: lucy audio server timeout (120s)"
     except Exception as e:
         _log_deltastream("error", str(e))
         logger.error(f"TTS call error: {e}")

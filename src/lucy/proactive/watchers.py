@@ -170,6 +170,15 @@ def deep_checks(root: Path, runtime: Path, a: dict, now: float) -> dict:
                                  "Safety > Seal). If you did not, tell me before sealing anything.")
         except Exception:                                # noqa: BLE001
             logger.exception("seal check failed")
+    if a.get("audit", True):
+        try:
+            from lucy.safety import audit
+            v = audit.verify(Path(runtime) / "logs" / "audit.jsonl")
+            if not v["ok"]:
+                found["audit"] = (f"My audit log was changed after it was written (line {v['line']}: {v['problem']}). "
+                                  "Something edited `runtime/logs/audit.jsonl`; keep a copy and check that line.")
+        except Exception:                                # noqa: BLE001
+            logger.exception("audit check failed")
     if a.get("databases", True):
         try:
             from lucy import dbcare

@@ -57,3 +57,30 @@ def test_stop_and_restart_helper_exists_and_stop_uses_exit_code_0(monkeypatch):
             break
         time.sleep(0.05)
     assert seen == [0]
+
+
+def test_lifespan_runs_hooks_in_order_and_survives_a_failing_shutdown_hook(monkeypatch):
+    import asyncio
+    seen = []
+
+    async def a_start():
+        seen.append("async start")
+
+    def bad_stop():
+        raise RuntimeError("boom")
+    monkeypatch.setattr(api, "_startup_hooks", [lambda: seen.append("sync start"), a_start])
+    monkeypatch.setattr(api, "_shutdown_hooks", [bad_stop, lambda: seen.append("still stopped")])
+
+    async def go():
+        async with api._lifespan(None):
+            seen.append("running")
+    asyncio.run(go())
+    assert seen == ["sync start", "async start", "running", "still stopped"]
+
+
+def test_all_hooks_use_the_lifespan_not_on_event():
+    import re
+    from _source import server_source
+    src = server_source()                                  # api.py + routes_*.py (C1 split)
+    assert not re.search(r"@app\.on_event\(", src)
+    assert len(api._startup_hooks) >= 7 and len(api._shutdown_hooks) >= 5

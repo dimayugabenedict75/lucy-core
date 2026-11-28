@@ -1,0 +1,74 @@
+"""Chat sessions: list, create, open, delete.
+
+Moved out of api.py unchanged (plan item C1). api.py imports this module near its end and includes `router`;
+shared names are looked up as `_api.<name>` at call time, so tests that patch api.<name> keep working, and
+api.py re-exports every route function under its old name. Import lucy.server.api first, never this module alone.
+"""
+from fastapi import Depends
+from fastapi import HTTPException
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from fastapi.responses import Response
+import time
+import zlib
+
+from fastapi import APIRouter
+
+from lucy.server import api as _api
+
+router = APIRouter()
+
+
+@router.get("/api/sessions")
+async def list_sessions(messages: int = 0, _: bool = Depends(_api.verify_api_key)):
+    """Returns the sessions for the sidebar (metadata only; ?messages=1 adds every message).
+
+    Sessions without any message are not listed: a "New Session" only exists once you write in it."""
+    return {"sessions": _api._list_sessions_db(include_messages=bool(messages), hide_empty=True)}
+
+
+@router.post("/api/sessions")
+async def create_session(_: bool = Depends(_api.verify_api_key)):
+    """Creates a new empty session and returns its ID."""
+    import uuid
+    session_id = str(uuid.uuid4())
+    _api._ensure_session(session_id)
+    # Set updated_at immediately so the session sorts to the top of the list
+    with _api._db_lock:
+        row = _api._conn.execute("SELECT strftime('%Y-%m-%d %H:%M:%S', 'now', ?) AS now", (_api._get_tz_modifier(),)).fetchone()
+    now = row["now"] if row else time.strftime('%Y-%m-%d %H:%M:%S')
+    with _api._db_lock:
+        _api._conn.execute(
+            "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
+            (now, session_id),
+        )
+        _api._conn.commit()
+    return {"session_id": session_id, "title": "New Session", "message_count": 0, "updated_at": now}
+
+
+@router.get("/api/sessions/{session_id}")
+async def get_session(session_id: str, request: Request, _: bool = Depends(_api.verify_api_key)):
+    """Full message history (with attachments) of one session.
+
+    Sent with an ETag, so reopening a session you already loaded costs a tiny "304 Not Modified"."""
+    if not _api._session_exists(session_id):
+        return {"session_id": session_id, "title": "New Session", "messages": []}
+    with _api._db_lock:
+        meta = _api._conn.execute(
+            "SELECT s.title AS title, COUNT(m.rowid) AS n, COALESCE(MAX(m.rowid), 0) AS last "
+            "FROM sessions s LEFT JOIN messages m ON m.session_id = s.session_id WHERE s.session_id = ?",
+            (session_id,)).fetchone()
+    etag = 'W/"%d-%d-%d-%08x"' % (meta["n"], meta["last"], _api._library.rev, zlib.crc32((meta["title"] or "").encode("utf-8")))
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}      # no-cache = always revalidate (cheap)
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return JSONResponse({"session_id": session_id, "title": meta["title"], "messages": _api._get_messages_full(session_id)},
+                        headers=headers)
+
+
+@router.delete("/api/sessions/{session_id}")
+async def delete_session(session_id: str, _: bool = Depends(_api.verify_api_key)):
+    """Deletes a session."""
+    if _api._delete_session_db(session_id):
+        return {"status": "deleted", "session_id": session_id}
+    raise HTTPException(status_code=404, detail="Session not found")

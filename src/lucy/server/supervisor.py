@@ -33,6 +33,8 @@ class Supervisor:
         self.gave_up = False
         self.last_action = ""
         self._task: asyncio.Task | None = None
+        from lucy.server.game_guard import GameGuard
+        self.game = GameGuard()                                          # O5: 12B -> 4B while a game uses the GPU
 
     # -- loop -----------------------------------------------------------------------
     def start(self) -> None:
@@ -63,6 +65,12 @@ class Supervisor:
             return
         await self._crash_check(busy)
         await self._idle_check(busy)
+        try:
+            did = await self.game.tick(llm, busy)
+            if did:
+                self.last_action = did
+        except Exception as e:                                           # noqa: BLE001 - never break the watchdog
+            log.warning(f"game mode check failed: {e}")
 
     async def _crash_check(self, busy: bool) -> None:
         llm = self.llm

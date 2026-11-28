@@ -195,6 +195,16 @@ def check_logs(ctx):
     return PASS, f"{mb:.0f} MB of logs", ""
 
 
+@_check("Audit log")
+def check_audit(ctx):
+    from lucy.safety import audit
+    v = audit.verify(ctx["runtime"] / "logs" / "audit.jsonl")
+    if not v["ok"]:
+        return FAIL, f"line {v['line']}: {v['problem']}", \
+            "Someone or something edited runtime/logs/audit.jsonl. Keep a copy and look at that line."
+    return PASS, f"{v['chained']} chained entries intact" + (f" (+{v['legacy']} older)" if v["legacy"] else ""), ""
+
+
 @_check("Secrets")
 def check_secrets(ctx):
     from lucy import secret_store as S
@@ -238,7 +248,7 @@ def check_extras(ctx):
 
 
 CHECKS = [check_python, check_packages, check_key, check_bind, check_core, check_models, check_permissions,
-          check_seal, check_pin, check_secrets, check_backups, check_disk, check_logs, check_databases, check_extras]
+          check_seal, check_audit, check_pin, check_secrets, check_backups, check_disk, check_logs, check_databases, check_extras]
 
 
 def run_all(checks=None) -> list[dict]:

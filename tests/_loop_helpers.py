@@ -5,9 +5,14 @@ Import from here instead of from another test module:  Brain, start_server, run,
 import asyncio, http.server, json, pathlib, sys, threading, types
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-sys.modules.setdefault("lucy", types.ModuleType("lucy")); sys.modules["lucy"].__path__ = [str(ROOT / "src/lucy")]
-sys.modules.setdefault("lucy.server", types.ModuleType("lucy.server")); sys.modules["lucy.server"].__path__ = [str(ROOT / "src/lucy/server")]
+# Under pytest, tests/conftest.py has already imported `lucy` (from the test mirror). Only when this file is used on its
+# own are light stand-in packages made; re-pointing an imported `lucy` mixed two copies of the code in one run.
+if "lucy" not in sys.modules:
+    sys.path.insert(0, str(ROOT / "src"))
+    sys.modules["lucy"] = types.ModuleType("lucy"); sys.modules["lucy"].__path__ = [str(ROOT / "src/lucy")]
+if "lucy.server" not in sys.modules:
+    sys.modules["lucy.server"] = types.ModuleType("lucy.server")
+    sys.modules["lucy.server"].__path__ = [str(pathlib.Path(sys.modules["lucy"].__path__[0]) / "server")]
 from lucy.server.agent_loop import AgentLoop, LoopConfig  # noqa: E402
 from lucy.tools import registry as R  # noqa: E402
 
@@ -43,6 +48,8 @@ class Fake(http.server.BaseHTTPRequestHandler):
         for i, tc in enumerate(step.get("tool_calls", [])):
             w({"tool_calls": [{"index": i, "id": tc.get("id", f"c{i}"), "function": {"name": tc["name"], "arguments": tc["arguments"] if isinstance(tc["arguments"], str) else json.dumps(tc["arguments"])}}]})
         w({}, step.get("finish", "tool_calls" if step.get("tool_calls") else "stop"))
+        if step.get("timings"):                         # llama.cpp sends speed / cache numbers in a final chunk
+            self.wfile.write(b"data: " + json.dumps({"choices": [], "timings": step["timings"]}).encode() + b"\n\n")
         self.wfile.write(b"data: [DONE]\n\n")
     def log_message(self, *a): pass
 

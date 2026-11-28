@@ -19,7 +19,9 @@ Rules for any coding session (Claude or human). The full roadmap and history: `L
   `tools/registry.py`, `tools/_common.py`, `server/file_guard.py`, `src/lucy/broker/`, `src/lucy/selfdev/`,
   `.core/permissions.yaml`, `.core/mcp.json`, `.core/personas/lucy.md`. Say so when you touch one.
 - New server logic goes in new modules (`server/netguard.py`, `server/pages.py`, `server/turn_guards.py`), not
-  in `api.py` (about 3,600 lines).
+  in `api.py` (about 2,700 lines after the C1 split). Routes live in `server/routes_*.py` (pages, admin, sessions,
+  skills, extras, safety, memory): `router = APIRouter()`, shared things as `_api.<name>` at call time, included at
+  the end of api.py, which re-exports the route functions. Never import a routes_* module before api.py.
 - Tools: schema + handler + tier through `tools/registry.py`; never inline tool code in `api.py`.
 
 ## Security rules
@@ -32,9 +34,13 @@ Rules for any coding session (Claude or human). The full roadmap and history: `L
   `tests/injection_corpus.py`.
 - Tool results pass `lucy/secret_scan.mask()` before the model sees them.
 
+## Commands
+- `.\lucy.ps1 help` lists them: doctor, secrets, backup, disk, db, pin, status, scrub-logs, test, coverage, lint.
+  (Plain `python -m lucy...` needs `$env:PYTHONPATH = "<Lucy_Core>\src"` first.)
+
 ## Tests
 - `python -m pytest tests -q` (~30 min, prints the 25 slowest). Quick: `tools\check.ps1 -Fast`.
 - `tests/conftest.py`: tests run on a throw-away mirror of the project (never the real `runtime/`), with a strong
   test key, and all temp files under `%TEMP%\lucy-pytest\run-*`, deleted at the end.
 - Every new behaviour gets a test. JS: `tests/js/` (needs `npm install` + `npx playwright install chromium`).
-- Check the setup: `python -m lucy.doctor`. Disk: `python -m lucy.disk`. Backups: `docs/BACKUP.md`.
+- Check the setup: `.\lucy.ps1 doctor`. Disk: `.\lucy.ps1 disk`. Backups: `docs/BACKUP.md`.

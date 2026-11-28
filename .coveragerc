@@ -1,0 +1,10 @@
+# Used by `.\lucy.ps1 coverage` (pytest-cov).
+[run]
+omit =
+    */tools_user/*
+    */selfdev/templates/*
+
+[report]
+sort = Cover
+skip_covered = True
+skip_empty = True

@@ -427,11 +427,12 @@ class LLMManager:
         self._task = asyncio.get_running_loop().create_task(self.ensure_active(restart=restart))
 
     # -- lifecycle -------------------------------------------------------------------
-    async def ensure_active(self, restart: bool = False) -> None:
-        """Make the active model the only one loaded (restart=True: reload it, e.g. new KV cache)."""
+    async def ensure_active(self, restart: bool = False, target_id: str | None = None) -> None:
+        """Make the active model the only one loaded (restart=True: reload it, e.g. new KV cache).
+        target_id: load that model instead of the preferred one, for now (game mode, server/game_guard.py)."""
         async with self._busy:
             self.sleeping = False
-            self.state["active"] = self.preferred                      # always try the chosen model first
+            self.state["active"] = target_id if target_id in self.models else self.preferred   # chosen model first
             target = self.active
             free_before = None
             try:

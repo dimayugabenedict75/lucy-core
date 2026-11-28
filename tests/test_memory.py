@@ -337,7 +337,8 @@ def test_isolated_from_chat_models():
 
 
 def test_message_timestamps_follow_pc_clock():
-    src = (HERE.parent / "src" / "lucy" / "server" / "api.py").read_text(encoding="utf-8")
+    from _source import server_source
+    src = server_source()                                  # api.py + routes_*.py (C1 split)
     assert "INSERT INTO messages (session_id, role, content, created_at, attachments)" in src   # never the column default
     assert "toISOString" not in (HERE.parent / "ui" / "chat.js").read_text(encoding="utf-8").replace("// \"YYYY", "")
 

@@ -567,7 +567,8 @@ def test_embed_default_exe_follows_the_pinned_override(tmp_path):
 
 
 def test_api_wiring_is_in_place():
-    src = (HERE.parent / "src" / "lucy" / "server" / "api.py").read_text(encoding="utf-8")
+    from _source import server_source
+    src = server_source()                                  # api.py + routes_*.py (C1 split)
     for needle in ('await llm.wake()', '"/api/health/full"', '"/health-panel"', '"/memory-panel"', "/api/memory/explain",
                    "/api/search/semantic", "Supervisor(llm, embed_server", "_db_migrate.run(", "_semantic.search("):
         assert needle in src, needle

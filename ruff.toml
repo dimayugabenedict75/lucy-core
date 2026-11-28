@@ -1,0 +1,14 @@
+# `.\lucy.ps1 lint` (plan items X3 / C2). Start with real bugs only: syntax errors, undefined names,
+# unused imports/variables (pyflakes "F" rules). Widen later, one rule family at a time.
+line-length = 120
+target-version = "py312"
+extend-exclude = ["src/lucy/tools_user", "runtime", ".venv", "tests/js/node_modules", "desktop/node_modules"]
+
+[lint]
+select = ["E9", "F"]
+ignore = ["F401"]          # unused imports: many are re-exports; enable after a cleanup pass
+
+[lint.per-file-ignores]
+"src/lucy/safety/policy.py" = ["F841"]   # sealed file: a cosmetic unused local, not worth a reseal
+"src/lucy/memory/hook.py" = ["F841"]      # unused duplicate, delete with: git rm src/lucy/memory/hook.py (C3)
+"tests/*" = ["F811", "F841"]

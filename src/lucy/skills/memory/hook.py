@@ -59,7 +59,7 @@ def detect_memory_candidate(text: str) -> str | None:
     """
     patterns = _load_triggers()
     for pattern in patterns:
-        if match := pattern.search(text):
+        if pattern.search(text):
             # Return the sentence containing the match
             sentences = re.split(r'[.!?]+', text)
             for sent in sentences:

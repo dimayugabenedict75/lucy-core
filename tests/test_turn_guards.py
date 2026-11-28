@@ -74,3 +74,21 @@ def test_tool_results_are_masked_before_the_model_sees_them(monkeypatch):
         assert any("[secret hidden" in m["content"] for m in tool_msgs)
     finally:
         e.close()
+
+
+def test_bulk_changes_stop_after_the_limit():                            # Y5
+    from lucy.server.turn_guards import destructive
+    g = TurnGuard(TurnLimits(max_calls_per_tool=0, max_calls_per_turn=0, max_navigations=0, max_destructive=3))
+    calls = [("file_ops", {"action": "delete", "path": "a"}), ("file_ops", {"action": "move", "source": "b"}),
+             ("run_shell_command", {"command": "del C:\\tmp\\c.txt"})]
+    assert all(g.check(n, a) is None for n, a in calls)
+    assert "Stop: 3 deletes/moves" in g.check("file_ops", {"action": "delete", "path": "d"})
+    assert g.check("file_ops", {"action": "copy", "source": "x", "destination": "y"}) is None   # copies still fine
+    assert g.check("run_shell_command", {"command": "dir"}) is None
+    for name, args, want in [("run_shell_command", {"command": "Remove-Item -Recurse x"}, True),
+                             ("run_shell_command", {"command": "git rm x"}, True),
+                             ("run_shell_command", {"command": "git status"}, False),
+                             ("run_shell_command", {"command": "echo removed"}, False),
+                             ("delete_local_file", {"path": "x"}, True), ("file_ops", {"action": "mkdir"}, False),
+                             ("read_local_file", {"file_path": "x"}, False)]:
+        assert destructive(name, args) is want, (name, args)

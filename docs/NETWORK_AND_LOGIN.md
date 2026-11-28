@@ -87,9 +87,9 @@ Changing the key signs every browser out (their cookies stop working).
 ## Approval PIN (optional)
 
 ```powershell
-python -m lucy.server.netguard set-pin      # asks twice, stores only a salted hash (runtime\approval_pin.json)
-python -m lucy.server.netguard clear-pin
-python -m lucy.server.netguard status       # key strength, PIN, session length, extra hosts
+.\lucy.ps1 pin set      # asks twice, stores only a salted hash (runtime\approval_pin.json)
+.\lucy.ps1 pin clear
+.\lucy.ps1 status       # key strength, PIN, session length, extra hosts
 ```
 
 The PIN file (and the signed-in devices list) are in `denied_paths` in `.core\permissions.yaml`, so Lucy's file
@@ -107,7 +107,7 @@ Before this change the key was in the page URLs, so old log files contain it man
 were ever shared, change the key:
 
 ```powershell
-python -m lucy.server.netguard scrub-logs
+.\lucy.ps1 scrub-logs
 ```
 
 New log lines are cleaned automatically (`api_key=***`).
@@ -144,4 +144,4 @@ the phone signs in with the key. Host names under `*.ts.net` are allowed. The co
 | "Cross-origin request refused" | a write came from another site (or a browser extension) | open Lucy directly |
 | sign-in page every time | cookie blocked, or the key changed | allow cookies for the Lucy address; sign in again |
 | server exits with code 2 | `LUCY_HOST` is a network address and the key is weak | set the key or use `127.0.0.1` |
-| PIN prompt keeps coming back | wrong PIN, or a different `runtime\` | `python -m lucy.server.netguard status` |
+| PIN prompt keeps coming back | wrong PIN, or a different `runtime\` | `.\lucy.ps1 status` |

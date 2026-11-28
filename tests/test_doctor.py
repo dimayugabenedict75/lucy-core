@@ -58,3 +58,13 @@ def test_seal_check_sees_a_changed_file(tmp_path, monkeypatch):
             f.write(original)
         Constitution(paths.ROOT).seal(by="tests (mirror)")
     assert D.run_all([D.check_seal])[0]["status"] == D.PASS
+
+
+def test_audit_check(tmp_path):
+    from lucy.safety.audit import AuditLog
+    log = tmp_path / "logs" / "audit.jsonl"
+    AuditLog(log).write(tool="t")
+    assert D.check_audit({"runtime": tmp_path})["status"] == D.PASS
+    log.write_text(log.read_text(encoding="utf-8").replace('"t"', '"u"'), encoding="utf-8")
+    r = D.check_audit({"runtime": tmp_path})
+    assert r["status"] == D.FAIL and "line 1" in r["detail"]

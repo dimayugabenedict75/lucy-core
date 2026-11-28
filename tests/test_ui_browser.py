@@ -16,6 +16,7 @@ from lucy.server import pages
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "ui"
+LOGIN_KEY = "browser-test-key-0123456789abcdef"
 SESSIONS = {"sessions": [
     {"id": "aaaaaaaaaaaa", "created": 1, "last_seen": 1764200000, "expires": 2e9, "ip": "127.0.0.1",
      "user_agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/130 Electron/33", "current": True},
@@ -65,6 +66,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 {"name": "API key", "status": "PASS", "detail": "strong (not shown)", "hint": ""},
                 {"name": "Backups", "status": "WARN", "detail": "no backups", "hint": "see docs/BACKUP.md"}]}).encode(),
                 "application/json")
+        if path == "/api/llm/stats":
+            return self._send(json.dumps({"calls": 5, "cache_hit_rate": 0.9, "recent_cache_hit_rate": 0.2,
+                                          "gen_tokens_per_s": 31.5, "prompt_ms_avg": 400,
+                                          "warning": "prompt cache hit rate is only 20%"}).encode(), "application/json")
         if path == "/api/disk":
             return self._send(json.dumps({"disk": {"total_bytes": 5e7, "logs_bytes": 1e6, "folders": [
                 {"name": "data", "bytes": 4e7}], "biggest": []}, "databases": [
@@ -76,6 +81,24 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return self._send(b"", "text/plain", 404)
 
     def do_POST(self):
+        if self.path.split("?")[0] == "/login":                                # the REAL origin rule from netguard
+            from urllib.parse import parse_qs
+            from lucy.server.netguard import HostOriginGuard
+            n = int(self.headers.get("Content-Length") or 0)
+            form = parse_qs(self.rfile.read(n).decode("utf-8"))
+            hdrs = {k.lower(): v for k, v in self.headers.items()}
+            origin = hdrs.get("origin")
+            if origin is not None and not HostOriginGuard._origin_ok(origin, hdrs.get("host", ""),
+                                                                     hdrs.get("sec-fetch-site"), hdrs,
+                                                                     {"client": self.client_address}):
+                return self._send(b"Cross-origin request refused.", "text/plain", 403)
+            if form.get("key", [""])[0] != LOGIN_KEY:
+                return self._send(b"wrong key", "text/plain", 401)
+            self.send_response(303)
+            self.send_header("Location", form.get("next", ["/"])[0])
+            self.send_header("Set-Cookie", "lucy_session=test; Path=/; HttpOnly; SameSite=Lax")
+            self.end_headers()
+            return
         if self.path.split("?")[0] == "/api/safety/approvals/test-pin":       # PIN flow (lucyPrompt + fetchWithPin)
             if self.headers.get("X-Approval-Pin") == "4821":
                 return self._send(b'{"status": "ok"}', "application/json")

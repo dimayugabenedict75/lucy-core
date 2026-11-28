@@ -95,7 +95,6 @@ def image_file(raw: Any, session_id: Optional[str], where: str) -> Path:
             im.verify()
         with PIL.open(t) as im:
             fmt = (im.format or "").upper()
-            size = im.size
             if fmt in ("PNG", "JPEG", "GIF", "BMP"):
                 return t
             out = Path(tempfile.mkdtemp(prefix="lucy_img_")) / (t.stem + ".png")

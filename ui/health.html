@@ -39,6 +39,7 @@ a{color:var(--acc)}#toast{position:fixed;bottom:16px;right:16px;background:var(-
 <h2>Recent warnings and errors</h2><div class="card log" id="problems"></div>
 <h2>Setup check <button id="docBtn" class="alt">Run again</button></h2><div class="card" id="doctor">loading...</div>
 <h2>Disk (runtime folder)</h2><div class="card" id="disk">loading...</div>
+<h2>Model speed</h2><div class="card" id="speed">loading...</div>
 <div id="toast"></div>
 
 <script nonce="__CSP_NONCE__">
@@ -130,7 +131,19 @@ async function loadDisk(){
     fill($('disk'),...box)
   }catch(e){fill($('disk'),el('span','Disk report failed: '+e.message,'bad'))}
 }
+// V1: speed and prompt-cache hit rate from the last chat calls
+async function loadSpeed(){
+  try{
+    const s=await api('/api/llm/stats');
+    if(!s.calls){fill($('speed'),el('span','No chat calls yet since Lucy started.'));return}
+    const pct=v=>v==null?'?':Math.round(v*100)+'%';
+    const box=[el('div',`${s.calls} calls: ${s.gen_tokens_per_s ?? '?'} tokens/s writing, first token after about ${s.prompt_ms_avg ?? '?'} ms`),
+               el('div',`Prompt cache reused: ${pct(s.cache_hit_rate)} overall, ${pct(s.recent_cache_hit_rate)} recently`)];
+    if(s.warning)box.push(el('div',s.warning,'warn'));
+    fill($('speed'),...box)
+  }catch(e){fill($('speed'),el('span','Speed stats failed: '+e.message,'bad'))}
+}
 $('docBtn').onclick=()=>{fill($('doctor'),el('span','checking...'));loadDoctor()};
-loadDoctor();loadDisk();
+loadDoctor();loadDisk();loadSpeed();setInterval(loadSpeed,30000);
 poll();setInterval(poll,3000);
 </script></body></html>
