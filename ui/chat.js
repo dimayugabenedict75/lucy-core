@@ -2,8 +2,8 @@
 // Loaded by chat.html (/chat.js). No API key anywhere in the page or in this file: the browser is signed in
 // with the lucy_session cookie (HttpOnly), which same-origin fetch, EventSource, <img> and <audio> send by
 // themselves. See docs/NETWORK_AND_LOGIN.md. The sandbox root comes from window.__SAFE_ROOT__.
-// Plain script (not a module) on purpose: the markup uses inline onclick="fn()" handlers,
-// which need these functions to be global.
+// No inline on*="" handlers anywhere (the CSP forbids them): chat.html marks controls with data-click /
+// data-change / data-input / data-submit, and bindUiActions() at the end of this file wires them up.
 
 const SAFE_ROOT_POSIX = window.__SAFE_ROOT__ || ''; // set by the inline config block in chat.html
 
@@ -29,6 +29,51 @@ function authHeaders(extra = {}) {
     };
 })();
 
+// In-page text prompt. window.prompt() does not exist in the Electron desktop app (it throws), which broke the
+// approval PIN, Seal and the Library prompts there (2026-11-28). Resolves to the text, or null when cancelled.
+function lucyPrompt(message, {password = false, value = '', okLabel = 'OK'} = {}) {
+    return new Promise(resolve => {
+        const back = document.createElement('div');
+        back.className = 'lucy-dialog-backdrop';
+        const box = document.createElement('div');
+        box.className = 'lucy-dialog';
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-modal', 'true');
+        const text = document.createElement('div');
+        text.className = 'lucy-dialog-text';
+        text.textContent = message;
+        const input = document.createElement('input');
+        input.className = 'lucy-dialog-input';
+        input.type = password ? 'password' : 'text';
+        input.value = value;
+        input.autocomplete = password ? 'off' : 'on';
+        const row = document.createElement('div');
+        row.className = 'lucy-dialog-actions';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'settings-row-btn';
+        cancel.textContent = 'Cancel';
+        const ok = document.createElement('button');
+        ok.type = 'button';
+        ok.className = 'settings-row-btn lucy-dialog-ok';
+        ok.textContent = okLabel;
+        row.append(cancel, ok);
+        box.append(text, input, row);
+        back.appendChild(box);
+        const done = (v) => { back.remove(); resolve(v); };
+        ok.addEventListener('click', () => done(input.value));
+        cancel.addEventListener('click', () => done(null));
+        back.addEventListener('click', (e) => { if (e.target === back) done(null); });
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); done(input.value); }
+            if (e.key === 'Escape') { e.preventDefault(); done(null); }
+        });
+        document.body.appendChild(back);
+        input.focus();
+        input.select();
+    });
+}
+
 // Approval PIN (optional, set with "python -m lucy.server.netguard set-pin"). Routes that need it answer
 // 403 "pin_required" / "pin_wrong"; then we ask, retry, and remember the PIN for 2 minutes in memory only.
 let _approvalPin = {pin: null, until: 0};
@@ -41,7 +86,8 @@ async function fetchWithPin(url, opts = {}) {
         const detail = await resp.clone().json().then(d => d.detail).catch(() => '');
         if (detail !== 'pin_required' && detail !== 'pin_wrong') break;
         _approvalPin = {pin: null, until: 0};
-        pin = window.prompt(detail === 'pin_wrong' || tries > 0 ? 'Wrong PIN. Approval PIN:' : 'Approval PIN:');
+        pin = await lucyPrompt(detail === 'pin_wrong' || tries > 0 ? 'Wrong PIN. Approval PIN:' : 'Approval PIN:',
+                               {password: true});
         if (!pin) break;
         resp = await send(pin);
     }
@@ -415,15 +461,17 @@ async function renderHistory() {
                 <div class="history-title">${title}</div>
                 <div class="history-meta">${timeDisplay ? `<span class="history-time">${timeDisplay}</span>` : ``}</div>
             </div>
-            <button type="button" class="session-menu-btn" title="Session options" aria-label="Session options" aria-haspopup="menu" onclick="toggleSessionMenu(event)">
+            <button type="button" class="session-menu-btn" title="Session options" aria-label="Session options" aria-haspopup="menu">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
             </button>
             <div class="session-menu" role="menu">
-                <button type="button" class="session-menu-item danger" role="menuitem" data-sid="${escapeHtml(session.id)}" onclick="deleteSession(this.dataset.sid, event)">
+                <button type="button" class="session-menu-item danger" role="menuitem">
                     <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete session
                 </button>
             </div>
         `;
+        item.querySelector('.session-menu-btn').addEventListener('click', toggleSessionMenu);
+        item.querySelector('.session-menu-item.danger').addEventListener('click', (e) => deleteSession(session.id, e));
         if (window.deskDecorateSession) deskDecorateSession(item, session.id);
         chatHistoryEl.appendChild(item);
     });
@@ -1407,6 +1455,7 @@ function closeSettings() {
 
 // ---- Settings Tabs ----
 function switchSettingsTab(tab) {
+    if (tab === 'general') loadAuthSessions();
     if (tab === 'persona') loadPersona();
     if (tab === 'evolve') loadEvolve();
     if (tab === 'overview') deskLoadOverview();
@@ -1500,12 +1549,15 @@ function renderConnectors(connectors) {
                 <td>${escapeHtml(c.name || '')}</td>
                 <td class="settings-token">${escapeHtml(masked)}</td>
                 <td class="settings-row-actions">
-                    <button class="settings-row-btn" data-cid="${escapeHtml(c.id)}" onclick="editConnector(this.dataset.cid)">Edit</button>
-                    <button class="settings-row-btn" data-cid="${escapeHtml(c.id)}" onclick="removeConnector(this.dataset.cid)">Remove</button>
+                    <button class="settings-row-btn" data-cid="${escapeHtml(c.id)}" data-op="edit">Edit</button>
+                    <button class="settings-row-btn" data-cid="${escapeHtml(c.id)}" data-op="remove">Remove</button>
                 </td>
             </tr>
         `;
     }).join('');
+    connectorsTableBody.querySelectorAll('button[data-cid]').forEach(btn => {
+        btn.addEventListener('click', () => (btn.dataset.op === 'edit' ? editConnector : removeConnector)(btn.dataset.cid));
+    });
 }
 
 function filterConnectors() {
@@ -1600,7 +1652,8 @@ async function restartServer() {
     if (window.lucyDesktop) { setStatus('restarting', 'var(--warn)'); try { await window.lucyDesktop.restart(); } catch (_) {} return; }
     try {
         const res = await fetch(`/api/server/restart`, {method: 'POST'});
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { alert(data.detail || `Restart failed (HTTP ${res.status})`); return; }
         setStatus(data.status || 'restarting', 'var(--warn)');
         reloadWhenServerBack();
     } catch (e) {
@@ -3245,10 +3298,15 @@ async function answerApproval(id, decision, sid, card) {
             card.querySelectorAll('button').forEach(b => b.disabled = false);
             return;
         }
+        if (resp.status === 404) { markApprovalResolved(id, 'gone'); return; }   // already answered or expired
         if (!resp.ok) throw new Error(await resp.text());
         markApprovalResolved(id, decision);
     } catch (e) {
-        markApprovalResolved(id, 'gone');
+        // Keep the card usable: the request is still waiting on the server (marking it "gone" left the turn stuck).
+        card.querySelectorAll('button').forEach(b => b.disabled = false);
+        let note = card.querySelector('.approval-error');
+        if (!note) { note = document.createElement('div'); note.className = 'approval-error'; card.appendChild(note); }
+        note.textContent = `Could not send your answer (${e.message || e}). Try again.`;
     }
 }
 
@@ -3352,8 +3410,8 @@ async function loadSealState() {
 
 async function sealSafetyChanges() {
     const files = document.getElementById('sealFiles').textContent;
-    const typed = prompt('These safety files differ from the lock:\n\n' + files +
-        '\n\nDid YOU make these changes and want to keep them? Type SEAL to accept.');
+    const typed = await lucyPrompt('These safety files differ from the lock:\n\n' + files +
+        '\n\nDid YOU make these changes and want to keep them? Type SEAL to accept.', {okLabel: 'Seal'});
     if (typed === null) return;
     if (typed.trim() !== 'SEAL') { alert('Not sealed.'); return; }
     const resp = await fetchWithPin(`/api/safety/seal`, {
@@ -4256,14 +4314,14 @@ function deskLibBar() {
     lab.append(cb, deskEl('span', '', 'Pinned only'));
     const cap = deskEl('button', 'settings-row-btn', 'Size cap\u2026');
     cap.onclick = async () => {
-        const v = prompt('Maximum cache size in MB (0 = no limit). Oldest unpinned files are removed when it is full:', '2048');
+        const v = await lucyPrompt('Maximum cache size in MB (0 = no limit). Oldest unpinned files are removed when it is full:', {value: '2048'});
         if (v === null) return;
         try { const r = await deskApi('POST', '/api/library/cap', {cap_mb: Number(v)}); if (r.removed) alert(`Removed ${r.removed} old file(s).`); } catch (e) { alert(e.message); }
         loadLibrary(true); deskLibStats();
     };
     const clean = deskEl('button', 'settings-row-btn', 'Clean up\u2026');
     clean.onclick = async () => {
-        const v = prompt('Remove unpinned files not used for how many days? (0 = all unpinned files)', '30');
+        const v = await lucyPrompt('Remove unpinned files not used for how many days? (0 = all unpinned files)', {value: '30'});
         if (v === null) return;
         try {
             const days = Math.max(0, Number(v) || 0);
@@ -4369,3 +4427,93 @@ async function deskLoadOverview() {
         setTimeout(() => { newSession(); messageInput.value = q; autosizeInput(); updateSendButton(); sendMessage(); }, 500);
     }
 })();
+
+// --- Signed-in devices (plan item F4) --------------------------------------------------------------------
+function _shortAgent(ua) {
+    const s = String(ua || '');
+    const os = /Android/.test(s) ? 'Android' : /iPhone|iPad/.test(s) ? 'iOS' : /Windows/.test(s) ? 'Windows'
+        : /Mac OS/.test(s) ? 'macOS' : /Linux/.test(s) ? 'Linux' : '';
+    const app = /Electron/.test(s) ? 'Lucy desktop app' : /Edg\//.test(s) ? 'Edge' : /Firefox\//.test(s) ? 'Firefox'
+        : /Chrome\//.test(s) ? 'Chrome' : /Safari\//.test(s) ? 'Safari' : (s ? 'Browser' : 'Unknown');
+    return os ? `${app} on ${os}` : app;
+}
+
+async function loadAuthSessions() {
+    const box = document.getElementById('authSessionsList');
+    if (!box) return;
+    try {
+        const resp = await fetch('/api/auth/sessions');
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const {sessions} = await resp.json();
+        box.textContent = '';
+        if (!sessions.length) { box.textContent = 'No signed-in devices.'; return; }
+        for (const s of sessions) {
+            const row = document.createElement('div');
+            row.className = 'auth-session-row' + (s.current ? ' current' : '');
+            const info = document.createElement('span');
+            const seen = new Date(s.last_seen * 1000).toLocaleString();
+            info.textContent = `${_shortAgent(s.user_agent)} · ${s.ip || '?'} · last used ${seen}` +
+                (s.current ? ' · this device' : '');
+            row.appendChild(info);
+            if (!s.current) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'settings-row-btn';
+                btn.textContent = 'Sign out';
+                btn.addEventListener('click', async () => {
+                    btn.disabled = true;
+                    await fetch(`/api/auth/sessions/${encodeURIComponent(s.id)}`, {method: 'DELETE'});
+                    loadAuthSessions();
+                });
+                row.appendChild(btn);
+            }
+            box.appendChild(row);
+        }
+    } catch (e) {
+        box.textContent = `Could not load the list (${e.message}).`;
+    }
+}
+
+async function signOutOtherSessions() {
+    if (!confirm('Sign out every other device? They will need the API key to sign in again.')) return;
+    await fetch('/api/auth/sessions/revoke-others', {method: 'POST'});
+    loadAuthSessions();
+}
+
+// --- UI actions (plan item F1) --------------------------------------------------------------------------
+// chat.html has no inline on*="" attributes (the CSP forbids them). Controls carry data-click / data-change /
+// data-input / data-submit = an action name from UI_ACTIONS, optionally data-arg (a fixed string) or data-pass
+// (checked | value | event). Each element gets its own listener, so stopPropagation works like it did inline.
+const UI_ACTIONS = {
+    openSettings, closeSettings, closeTokenModal, closeLogsModal, filterSkills, filterConnectors,
+    switchSettingsTab, stopServer, sealSafetyChanges, saveToken, runTraceReview, runReflectionNow,
+    restartServer, openLogsModal, openLibrary, onSendClick, newSession, loadTasks,
+    loadEvolve, fetchLogs, closeLibrary, addTask, addSkill, addConnector,
+    toggleVoice, setSafetyPaused, setSafetyMode, handleFileSelect,
+    loadAuthSessions, signOutOtherSessions,
+};
+
+function runUiAction(name, el, ev) {
+    if (name === 'stopPropagation') { ev.stopPropagation(); return; }
+    if (name === 'prevent') { ev.preventDefault(); return; }
+    if (name === 'clickElement') { const t = document.getElementById(el.dataset.arg); if (t) t.click(); return; }
+    const fn = UI_ACTIONS[name];
+    if (typeof fn !== 'function') { console.warn('Unknown UI action:', name); return; }
+    const pass = el.dataset.pass;
+    if (pass === 'checked') return fn(el.checked);
+    if (pass === 'value') return fn(el.value);
+    if (pass === 'event') return fn(ev);
+    return el.dataset.arg !== undefined ? fn(el.dataset.arg) : fn();
+}
+
+function bindUiActions(root = document) {
+    for (const type of ['click', 'change', 'input', 'submit']) {
+        root.querySelectorAll(`[data-${type}]`).forEach(el => {
+            const flag = 'bound' + type;
+            if (el.dataset[flag]) return;
+            el.dataset[flag] = '1';
+            el.addEventListener(type, ev => runUiAction(el.dataset[type], el, ev));
+        });
+    }
+}
+bindUiActions();

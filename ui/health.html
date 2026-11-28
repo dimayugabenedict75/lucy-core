@@ -37,6 +37,8 @@ a{color:var(--acc)}#toast{position:fixed;bottom:16px;right:16px;background:var(-
 <h2>Memory and search index</h2><div class="card" id="mem"></div>
 <h2>Databases</h2><div class="card" id="db"></div>
 <h2>Recent warnings and errors</h2><div class="card log" id="problems"></div>
+<h2>Setup check <button id="docBtn" class="alt">Run again</button></h2><div class="card" id="doctor">loading...</div>
+<h2>Disk (runtime folder)</h2><div class="card" id="disk">loading...</div>
 <div id="toast"></div>
 
 <script nonce="__CSP_NONCE__">
@@ -106,5 +108,29 @@ $('wakeBtn').onclick=()=>act('Loading...',()=>api('/api/llm/wake','POST'));
 $('embBtn').onclick=()=>act('Embed server restarting',()=>api('/api/embed/restart','POST'));
 $('chkBtn').onclick=()=>act('Flags re-checked',()=>api('/api/health/recheck','POST'));
 $('idleBtn').onclick=()=>act('Saved',()=>api('/api/llm/settings','POST',{idle_unload_min:parseInt($('idle').value||'0',10)}));
+// O2: setup check (python -m lucy.doctor) and disk use; slow checks, so on load and on demand only.
+async function loadDoctor(){
+  try{
+    const {checks}=await api('/api/doctor'),t=el('table');
+    for(const c of checks){const tr=el('tr');tr.append(el('td',c.status,c.status==='PASS'?'ok':c.status==='FAIL'?'bad':'warn'),
+      el('td',c.name),el('td',c.detail+(c.status!=='PASS'&&c.hint?'  ->  '+c.hint:'')));t.append(tr)}
+    fill($('doctor'),t)
+  }catch(e){fill($('doctor'),el('span','Setup check failed: '+e.message,'bad'))}
+}
+async function loadDisk(){
+  try{
+    const r=await api('/api/disk'),mb=b=>(b/1e6).toFixed(1)+' MB',box=[];
+    box.push(el('div',`${mb(r.disk.total_bytes)} in total, logs ${mb(r.disk.logs_bytes)}`));
+    const t=el('table');
+    for(const f of r.disk.folders.slice(0,8)){const tr=el('tr');tr.append(el('td',mb(f.bytes)),el('td',f.name));t.append(tr)}
+    box.push(t);
+    const bad=r.databases.filter(d=>d.integrity!=='ok'&&d.integrity!=='busy');
+    box.push(el('div',bad.length?`Database problem: ${bad.map(d=>d.name+' '+d.integrity).join('; ')}`
+      :`${r.databases.length} databases ok`,bad.length?'bad':'ok'));
+    fill($('disk'),...box)
+  }catch(e){fill($('disk'),el('span','Disk report failed: '+e.message,'bad'))}
+}
+$('docBtn').onclick=()=>{fill($('doctor'),el('span','checking...'));loadDoctor()};
+loadDoctor();loadDisk();
 poll();setInterval(poll,3000);
 </script></body></html>

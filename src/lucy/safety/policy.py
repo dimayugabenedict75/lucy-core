@@ -305,6 +305,10 @@ class Policy:
     def _mode_level(self, name, eff, args, paths, cmd, hosts) -> Tuple[int, str]:
         cfg, mode = self.cfg, self.mode
         if mode == "full_auto":
+            # K8 (user's choice a): a shell command could change anything anywhere, so even Full-auto asks for it,
+            # unless it only looks at things (dir, type, git status ...; no redirection or chaining).
+            if eff == "exec" and cmd and not read_only_command(cmd):
+                return ASK, "runs a command that may change things (Full-auto runs only read-only commands alone)"
             return AUTO, ""
         if eff == "read":
             outside = [p for _k, p in paths if not self._readable(p)]
@@ -340,3 +344,39 @@ class Policy:
                 return ASK, f"contacts {bad[0]} (not in the network allowlist)"
             return AUTO, ""
         return ASK, f"unknown tier {eff!r}"
+
+
+# --------------------------------------------------------------------------------------------- K8: read-only commands
+_RO_FIRST = {
+    "dir", "ls", "gci", "get-childitem", "tree", "type", "cat", "gc", "get-content", "more", "echo", "write-output",
+    "pwd", "get-location", "cd", "chdir", "set-location", "where", "where.exe", "which", "whoami", "hostname",
+    "get-date", "ver", "systeminfo", "tasklist", "get-process", "ps", "get-service", "netstat", "nslookup",
+    "test-path", "get-item", "get-itemproperty", "resolve-path", "split-path", "join-path", "select-string",
+    "findstr", "find", "grep", "head", "tail", "wc", "measure-object", "select-object", "format-table",
+    "format-list", "sort-object", "get-command", "get-help", "get-filehash", "get-acl", "get-volume", "get-psdrive",
+}
+_RO_GIT = {"status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog"}
+_RO_BAD_ARGS = re.compile(r"(?i)(^|\s)(/release|/renew|/flushdns|/o\b|-delete|-exec|--output|-outfile|-out\b)")
+_RO_CHAIN = re.compile(r"[;&<>`]|\$\(|\|\|")
+
+
+def read_only_command(cmd: str) -> bool:
+    """True if every part of a shell command only reads (Full-auto may run it without asking, K8). Chaining and
+    redirection (; && || > < ` $()) make it not read-only; pipes are fine when every stage is read-only."""
+    c = (cmd or "").strip()
+    if not c or _RO_CHAIN.search(c) or _RO_BAD_ARGS.search(c):
+        return False
+    for stage in c.split("|"):
+        words = stage.strip().split()
+        if not words:
+            return False
+        first = words[0].strip("\"'").lower()
+        if first == "git":
+            sub = next((w.lower() for w in words[1:] if not w.startswith("-")), "")
+            if sub not in _RO_GIT:
+                return False
+        elif first == "find" and "-delete" in stage:
+            return False
+        elif first not in _RO_FIRST:
+            return False
+    return True

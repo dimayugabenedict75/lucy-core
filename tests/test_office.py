@@ -648,6 +648,24 @@ def test_generated_word_and_powerpoint_files_follow_the_schema_order_that_word_d
         assert z is not None and z.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}percent") == "100"
 
 
+def test_docx_edit_repairs_the_zoom_setting_word_rejects():
+    """K1: a .docx made by plain python-docx (or an older Lucy) has <w:zoom/> without w:percent; Word calls that
+    "unreadable content". docx_create always fixed it, docx_edit did not."""
+    import docx
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    with proj() as t:
+        d = docx.Document()
+        d.add_paragraph("old text")
+        z = d.settings.element.find(W + "zoom")
+        if z is not None and z.get(W + "percent") is not None:
+            del z.attrib[W + "percent"]                       # make sure we start from the broken state
+        d.save(str(t / "old.docx"))
+        assert call("docx_edit", path=str(t / "old.docx"), ops=[{"op": "replace", "find": "old", "replace": "new"}]).startswith("MEDIA:")
+        z = docx.Document(str(t / "old.docx")).settings.element.find(W + "zoom")
+        assert z is None or z.get(W + "percent") == "100"
+        assert _order_violations(t / "old.docx") == []
+
+
 def _pptx_package_problems(path):
     """What PowerPoint repairs but the schema validator cannot see: duplicate part names, dangling links, slide count mismatch."""
     import collections, posixpath, re, zipfile

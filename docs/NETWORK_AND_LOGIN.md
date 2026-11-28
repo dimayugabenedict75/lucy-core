@@ -11,7 +11,8 @@ the page routes in `src/lucy/server/api.py`. Tests: `tests/test_netguard.py`, `t
 - **No page contains the key any more.** Browsers sign in once and get a cookie (`lucy_session`, 14 days):
   - a browser on this PC (and the desktop app) is signed in automatically;
   - any other device sees a sign-in page and you type the key once.
-- Scripts still use the key: header `X-API-Key: <key>` (preferred) or `?api_key=<key>`.
+- Scripts send the key in the header `X-API-Key: <key>`. **`?api_key=` in URLs no longer works** (keys in URLs end up
+  in logs and browser history). Update any bookmark or script that still has it.
 - Optional **approval PIN**: a second secret for approving tools and changing safety settings.
 
 ## Set the key (once)
@@ -59,23 +60,29 @@ Changing the key signs every browser out (their cookies stop working).
 2. **Weak key**: only requests from this PC (loopback address and host name, no proxy headers).
 3. **Writes from other web pages** (POST/PUT/PATCH/DELETE, websockets): if the browser says the request comes from a
    different site, it is refused. Scripts (no `Origin` header) are not affected.
-4. **The key or a session**: header, `?api_key=`, or the `lucy_session` cookie. Every route needs it unless it is
+4. **The key or a session**: the `X-API-Key` header, or the `lucy_session` cookie of a browser that is still signed in. Every route needs it unless it is
    listed in `PUBLIC` in `tests/test_route_auth.py` with a reason (the test fails otherwise).
 
 ## Pages and sign-in
 
 - `/`, `/health-panel`, `/memory-panel`: shown if the browser has a valid cookie. Otherwise:
   - on this PC: signed in automatically (turn off with `LUCY_LOCAL_AUTOLOGIN=0`);
-  - opened with `?api_key=<key>` once: signed in, then redirected to the same page without the key;
   - else: redirected to `/login`.
 - `/login`: a form, no scripts. Five wrong keys in 10 minutes from one address: that address waits.
-- `/logout`: removes the cookie.
+- `/logout`: signs this browser out on the server too (a copied cookie stops working) and removes the cookie.
+- **Signed-in devices**: Settings > General lists every signed-in browser (device, address, last used). "Sign out"
+  ends one, "Sign out all others" ends every other one. Changing `DEV_API_KEY` signs out all of them. The list lives
+  in `runtime\auth_sessions.sqlite` (hashes only; not in backups, so a restore cannot undo a sign-out).
 - Cookie: `HttpOnly`, `SameSite=Lax`, `Secure` when the page is https (Tailscale Serve). Length: `LUCY_SESSION_DAYS`
   (default 14).
-- Pages get a Content-Security-Policy: scripts only from Lucy itself (`/chat.js`, `/vendor/...`, `/proactive.js`) or
-  inline with a random per-page nonce. Fonts still come from cdn.jsdelivr.net (plan item F2). Inline `onclick="..."`
-  attributes are still allowed until they move into chat.js (plan item F1).
+- Pages get a strict Content-Security-Policy: scripts only from Lucy itself (`/chat.js`, `/vendor/...`,
+  `/proactive.js`) or inline with a random per-page nonce, **no inline event handlers** (`script-src-attr 'none'`;
+  buttons use `data-click` etc., wired up in chat.js), and nothing from other sites at all.
 - Vendored libraries are in `ui/vendor/` (see its README): DOMPurify, marked, highlight.js, the mic AudioWorklet.
+- **Fonts**: run `python tools\vendor_fonts.py` once (needs internet), then commit `ui\vendor\fonts\`. Until then the
+  page uses system fonts (it no longer loads them from cdn.jsdelivr.net).
+- `/docs`, `/redoc` and `/openapi.json` are switched off.
+- `/api/health/fast` (runs the model once) is free only from this PC; from the network it needs the key or a session.
 
 ## Approval PIN (optional)
 
@@ -84,6 +91,10 @@ python -m lucy.server.netguard set-pin      # asks twice, stores only a salted h
 python -m lucy.server.netguard clear-pin
 python -m lucy.server.netguard status       # key strength, PIN, session length, extra hosts
 ```
+
+The PIN file (and the signed-in devices list) are in `denied_paths` in `.core\permissions.yaml`, so Lucy's file
+tools cannot read or replace them. **After updating, run `seal.bat` once** (that file is sealed). Lucy's shell could
+still reach the file; running Lucy under a separate Windows account (plan item Y7) would close that.
 
 With a PIN set, these need it (the chat page asks and remembers it for 2 minutes): Approve / Always allow on an
 approval card, changing the safety mode, resuming after a pause, Seal, restoring a backup. Deny and Pause never need

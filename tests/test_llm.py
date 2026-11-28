@@ -2,6 +2,8 @@
 embed idle stop) and the health / llama.cpp facts (version, GPU memory, flag check, embed CPU fallback)."""
 import asyncio, logging, os, pathlib, sys
 
+import pytest
+
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "src"))
 from lucy.server import health, llama_check, llm_manager  # noqa: E402
@@ -14,38 +16,54 @@ from lucy.server.supervisor import Supervisor, MAX_RESTARTS, HUNG_TICKS  # noqa:
 # LLMManager: sleep / wake / VRAM planning
 # ====================================================================================================
 
-def sparse(path: pathlib.Path, mib: int) -> str:
-    """A file that REPORTS `mib` MiB but uses (almost) no disk: the code under test only reads st_size.
+_FAKE_MIB: dict = {}                      # resolved path -> MiB the code under test should see
 
-    Linux/macOS: truncate() already leaves a hole. Windows/NTFS does not: truncate() on a normal file RESERVES the whole
-    size (15 calls x ~7 GB per test run, and pytest keeps the last 3 runs' temp folders), so the file is flagged sparse first.
-    If that flag cannot be set (not NTFS, no permission) it silently falls back to the plain, slower truncate.
+
+def _key(p) -> str:
+    return os.path.normcase(os.path.abspath(str(p)))
+
+
+def sparse(path: pathlib.Path, mib: int) -> str:
+    """A tiny file that the code under test SEES as `mib` MiB (it only reads the size: llm_manager._mib and
+    embed_manager's Path.stat, both patched by the autouse fixture below).
+
+    It used to create a real sparse file of that size; on the user's Windows PC that did not stay sparse, so every
+    test allocated and scanned about 7 GB (60 to 115 s each, 11 of the suite's 31 minutes; 2026-11-28).
     """
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "wb") as f:
-        if os.name == "nt":
-            try:
-                import ctypes, msvcrt
-                from ctypes import wintypes
-                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                k32.DeviceIoControl.restype = wintypes.BOOL
-                k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
-                                                wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
-                returned = wintypes.DWORD(0)
-                k32.DeviceIoControl(msvcrt.get_osfhandle(f.fileno()), 0x000900C4,      # FSCTL_SET_SPARSE
-                                    None, 0, None, 0, ctypes.byref(returned), None)
-            except Exception:                                                          # noqa: BLE001
-                pass
-        f.truncate(mib * 1048576)
+    path.write_bytes(b"x")
+    _FAKE_MIB[_key(path)] = mib
     return path.as_posix()
+
+
+class _SizedPath(pathlib.Path):                                   # Python 3.12+: Path can be subclassed
+    def stat(self, *a, **k):
+        st = super().stat(*a, **k)
+        mib = _FAKE_MIB.get(_key(self))
+        if mib is None:
+            return st
+        vals = list(st[:10])
+        vals[6] = mib * 1048576                                    # st_size
+        return os.stat_result(vals)
+
+
+@pytest.fixture(autouse=True)
+def _fake_model_sizes(monkeypatch):
+    from lucy.server import embed_manager
+    real_mib = llm_manager._mib
+    monkeypatch.setattr(llm_manager, "_mib", lambda p: _FAKE_MIB.get(_key(p), None) if p and _key(p) in _FAKE_MIB
+                        else real_mib(p))
+    monkeypatch.setattr(embed_manager, "Path", _SizedPath)
+    yield
+    _FAKE_MIB.clear()
 
 
 def test_sparse_reports_the_size_without_using_the_disk(tmp_path):
     p = pathlib.Path(sparse(tmp_path / "m.gguf", 5000))
-    assert p.stat().st_size == 5000 * 1048576
-    if hasattr(p.stat(), "st_blocks"):                                                 # POSIX: blocks actually allocated
-        assert p.stat().st_blocks * 512 < 1048576
+    assert p.stat().st_size == 1                                         # nothing big on the disk
+    assert llm_manager._mib(str(p)) == 5000                              # but the code under test sees 5000 MiB
+    assert _SizedPath(p).stat().st_size == 5000 * 1048576
 
 
 def mk(tmp_path, big=5000, small=2000) -> LLMManager:

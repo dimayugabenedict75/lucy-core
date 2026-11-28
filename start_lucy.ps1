@@ -14,6 +14,12 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $LogDir = Join-Path $Root 'runtime\logs'
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $Log = Join-Path $LogDir 'start_lucy.log'
+function Rotate-Log([string]$path, [int]$maxMB = 5) {          # G6: keep one old copy, start fresh past maxMB
+    if ((Test-Path $path) -and ((Get-Item $path).Length -gt $maxMB * 1MB)) {
+        Move-Item -Force $path ($path + '.1')
+    }
+}
+Rotate-Log $Log
 
 function Write-Log([string]$msg) {
     $line = "{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg

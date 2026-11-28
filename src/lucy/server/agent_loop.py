@@ -56,6 +56,8 @@ from lucy import paths as _paths
 from lucy.server.multistep import (FINISH_TOOL, FINISH_TOOL_NAME, PLAN_TOOL, PLAN_TOOL_NAME, Plan, Promise,
                                    expected_actions, find_promise)
 from lucy.server.repeat_guard import RepeatGuard
+from lucy.server.turn_guards import TurnGuard, TurnLimits
+from lucy import secret_scan as _secret_scan
 from lucy.server.text_tool_calls import TextToolCallFilter
 from lucy.tools.routing import TOOL_SEARCH_NAME, describe_tools
 
@@ -157,6 +159,9 @@ class LoopConfig:
     max_stall: int = 30             # consecutive rounds with no progress (only failures / repeats / nudges) -> honest report
     max_repeat_trips: int = 4       # times the stream may be cut for repeating itself before the turn reports and ends
     max_cover_nudges: int = 2       # "you were asked to send/edit a file but no tool did" reminders per turn
+    max_calls_per_tool: int = 40    # Y2: same tool at most this often per turn (0 = no limit); see turn_guards.py
+    max_calls_per_turn: int = 0     # Y2: all tool calls per turn (0 = no limit; background jobs have their own budgets)
+    max_navigations: int = 15       # K2: browser pages opened per turn; the same page twice is refused
     max_idle: int = 8               # consecutive rounds with NO tool call (nudges that were ignored, even when a tool
                                     # call was required) before the turn reports honestly instead of nudging forever
 
@@ -179,6 +184,7 @@ class TurnState:
     rounds: int = 0
     tool_calls_total: int = 0
     tool_errors: int = 0
+    turn_guard: object = None       # turn_guards.TurnGuard (Y2/K2), made on the first tool call of the turn
     nudges: int = 0
     empty_retries: int = 0
     continues: int = 0
@@ -1111,6 +1117,13 @@ class AgentLoop:
             return fail(f"This exact call already failed {prev[0]} times with: {prev[2]}\n{_NOTE}It was not run "
                         "again, because nothing has changed since. Change the arguments or the approach.", "repeat_fail")
 
+        if st.turn_guard is None:
+            st.turn_guard = TurnGuard(TurnLimits(cfg.max_calls_per_tool, cfg.max_calls_per_turn, cfg.max_navigations))
+        limit = st.turn_guard.check(name, args if isinstance(args, dict) else {})
+        if limit:                                       # Y2 budgets / K2 same page again: refused with a reason
+            self._trace(event="turn_limit", round=st.rounds, tool=name, reason=limit[:200])
+            return fail(limit, "limit")
+
         if self.gate is not None:
             async with self._gate_lock:                 # parallel calls: ask about one at a time
                 verdict = await self.gate(name, args, self._emit)
@@ -1135,6 +1148,7 @@ class AgentLoop:
 
         result = "(no output)" if raw is None else raw if isinstance(raw, str) else json.dumps(raw, default=str)
         result = self._cap(result)
+        result = _secret_scan.mask(result)              # Y4: the model never sees keys/tokens, so it cannot leak them
         if looks_failed(result):
             if name == "edit_local_file" and "not found in file" in result:
                 result += (f"\n{_NOTE}Re-read the file with read_local_file and copy old_string exactly, "

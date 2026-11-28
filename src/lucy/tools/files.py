@@ -298,6 +298,10 @@ _SCHEMA_SEND_FILE = {
                 "caption": {
                     "type": "string",
                     "description": "Optional caption for the file"
+                },
+                "allow_secrets": {
+                    "type": "boolean",
+                    "description": "Only if the user explicitly asked for a file that holds passwords/keys: send it anyway."
                 }
             },
             "required": ["file_path"]
@@ -327,6 +331,12 @@ async def _send_file(args, ctx):
             return f"Error: {file_path} is a folder and zipping it failed: {e}"
     elif not target.is_file():
         return f"File not found: {file_path}"
+    if not args.get("allow_secrets"):                          # Y4: no keys/passwords in files sent to the chat
+        from lucy import secret_scan
+        kinds = await asyncio.to_thread(secret_scan.file_secrets, target)
+        if kinds:
+            return (f"Not sent: {file_path} looks like it contains secrets ({', '.join(kinds)}). Tell the user; only "
+                    "if they explicitly want the file anyway, call send_file again with allow_secrets=true.")
     # Return MEDIA: marker so Hermes/Discord sends it as an attachment
     # Use forward slashes in the path for cross-platform frontend compatibility
     # Calculate path relative to _paths.SAFE_ROOT

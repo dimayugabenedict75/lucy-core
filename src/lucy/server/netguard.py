@@ -7,7 +7,8 @@ Everything here is small and has no FastAPI dependency, so it is easy to test on
 - HostOriginGuard (ASGI middleware): Host header allowlist (stops DNS rebinding), same-origin check for
   POST/PUT/PATCH/DELETE and websockets (stops other web pages from using your browser's login), and the
   weak-key "this PC only" rule.
-- signed session tokens for the `lucy_session` cookie (HMAC of the API key: changing the key logs everyone out).
+- signed session tokens for the `lucy_session` cookie (HMAC of the API key: changing the key logs everyone out),
+  plus SessionStore: a server-side list of signed-in browsers, so one or all can be signed out (plan item F4).
 - FailureLimiter: slows down guessing on /login and the approval PIN.
 - log scrubber: removes `api_key=...` and the key itself from log lines (and from old log files).
 - approval PIN: optional, PBKDF2 hash in runtime/approval_pin.json.
@@ -26,6 +27,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import sys
 import threading
 import time
@@ -217,9 +219,27 @@ class HostOriginGuard:
             if site is not None and site not in ("same-origin", "none"):
                 return await self._deny(scope, receive, send, 403, "Cross-site request refused.")
             origin = headers.get("origin")
-            if origin is not None and (origin == "null" or not same_origin(origin, host)):
+            if origin is not None and not self._origin_ok(origin, host, site, headers, scope):
                 return await self._deny(scope, receive, send, 403, "Cross-origin request refused.")
         return await self.app(scope, receive, send)
+
+    @staticmethod
+    def _origin_ok(origin: str, host: str, site: str | None, headers: dict, scope) -> bool:
+        if origin == "null":
+            # Browsers send "Origin: null" for a same-site form post under some referrer policies; trust it only when
+            # the browser itself says the request is same-origin.
+            return site == "same-origin"
+        if same_origin(origin, host):
+            return True
+        # A proxy on this PC (Tailscale Serve) may forward with Host = 127.0.0.1:8090 and put the address the browser
+        # used in X-Forwarded-Host; accept that only from a loopback peer and for an allowed host name.
+        fwd = (headers.get("x-forwarded-host") or "").split(",")[0].strip()
+        client = (scope.get("client") or (None,))[0]
+        try:
+            loopback = client is not None and ipaddress.ip_address(client).is_loopback
+        except ValueError:
+            loopback = False
+        return bool(fwd) and loopback and host_allowed(fwd, []) and same_origin(origin, fwd)
 
     @staticmethod
     async def _deny(scope, receive, send, status: int, text: str):
@@ -253,24 +273,161 @@ def _session_mac(api_key: str, payload: str) -> str:
     return _b64(hmac.new(secret, payload.encode("ascii"), hashlib.sha256).digest())
 
 
-def make_session_token(api_key: str, days: int | None = None, now: float | None = None) -> str:
+def new_session_id() -> str:
+    return secrets.token_urlsafe(18)                       # no dots, so it fits in the token format
+
+
+def make_session_token(api_key: str, days: int | None = None, now: float | None = None, sid: str | None = None) -> str:
+    """v2.<expiry>.<session id>.<hmac>. The session id is what SessionStore knows (as a hash)."""
     exp = int((time.time() if now is None else now) + (days or session_days()) * 86400)
-    payload = f"v1.{exp}.{secrets.token_urlsafe(9)}"
+    sid = sid or new_session_id()
+    if "." in sid:
+        raise ValueError("session id must not contain dots")
+    payload = f"v2.{exp}.{sid}"
     return payload + "." + _session_mac(api_key, payload)
 
 
-def check_session_token(api_key: str, token: str | None, now: float | None = None) -> bool:
+def session_id(api_key: str, token: str | None, now: float | None = None) -> str | None:
+    """The session id inside a valid, unexpired token signed with this key; else None."""
     if not token or not (api_key or "").strip():
-        return False
+        return None
     parts = token.split(".")
-    if len(parts) != 4 or parts[0] != "v1" or not parts[1].isdigit():
-        return False
+    if len(parts) != 4 or parts[0] != "v2" or not parts[1].isdigit() or not parts[2]:
+        return None
     payload = ".".join(parts[:3])
     try:
         good = hmac.compare_digest(parts[3].encode("ascii"), _session_mac(api_key, payload).encode("ascii"))
     except (UnicodeEncodeError, ValueError):
-        return False
-    return good and int(parts[1]) > (time.time() if now is None else now)
+        return None
+    if not good or int(parts[1]) <= (time.time() if now is None else now):
+        return None
+    return parts[2]
+
+
+def check_session_token(api_key: str, token: str | None, now: float | None = None) -> bool:
+    """Signature and expiry only (SessionStore.is_active also checks that it was not signed out)."""
+    return session_id(api_key, token, now) is not None
+
+
+class SessionStore:
+    """Server-side record of signed-in browsers (runtime/auth_sessions.sqlite). Only a SHA-256 of each session
+    id is stored, so the file is useless for signing in. is_active() is cached for a few seconds."""
+
+    CACHE_SECONDS = 10.0
+    TOUCH_EVERY = 300.0
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self._lock = threading.Lock()
+        self._cache: dict[str, tuple[bool, float]] = {}
+        self._touched: dict[str, float] = {}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._db() as c:
+            c.execute("""CREATE TABLE IF NOT EXISTS auth_sessions (
+                id TEXT PRIMARY KEY, created REAL NOT NULL, last_seen REAL NOT NULL, expires REAL NOT NULL,
+                ip TEXT, user_agent TEXT, revoked INTEGER NOT NULL DEFAULT 0)""")
+
+    def _db(self):
+        c = sqlite3.connect(str(self.path), timeout=5)
+        return _Closing(c)
+
+    @staticmethod
+    def hid(sid: str) -> str:
+        return hashlib.sha256(sid.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def short(sid: str) -> str:
+        """The id shown in the UI and used to sign one session out (12 hex characters of the hash)."""
+        return SessionStore.hid(sid)[:12]
+
+    def create(self, days: int, ip: str = "", user_agent: str = "", now: float | None = None) -> str:
+        now = time.time() if now is None else now
+        sid = new_session_id()
+        with self._lock, self._db() as c:
+            c.execute("INSERT INTO auth_sessions (id, created, last_seen, expires, ip, user_agent) VALUES (?,?,?,?,?,?)",
+                      (self.hid(sid), now, now, now + days * 86400, (ip or "")[:64], (user_agent or "")[:200]))
+        return sid
+
+    def is_active(self, sid: str | None, now: float | None = None) -> bool:
+        if not sid:
+            return False
+        now = time.time() if now is None else now
+        h = self.hid(sid)
+        with self._lock:
+            hit = self._cache.get(h)
+            if hit and hit[1] > now:
+                return hit[0]
+            with self._db() as c:
+                row = c.execute("SELECT revoked, expires FROM auth_sessions WHERE id = ?", (h,)).fetchone()
+            ok = bool(row) and not row[0] and row[1] > now
+            self._cache[h] = (ok, now + self.CACHE_SECONDS)
+            return ok
+
+    def touch(self, sid: str, ip: str | None = None, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        h = self.hid(sid)
+        with self._lock:
+            last = self._touched.get(h)
+            if last is not None and now - last < self.TOUCH_EVERY:
+                return
+            self._touched[h] = now
+            with self._db() as c:
+                if ip:
+                    c.execute("UPDATE auth_sessions SET last_seen = ?, ip = ? WHERE id = ?", (now, ip[:64], h))
+                else:
+                    c.execute("UPDATE auth_sessions SET last_seen = ? WHERE id = ?", (now, h))
+
+    def list(self, now: float | None = None) -> list[dict]:
+        now = time.time() if now is None else now
+        with self._lock, self._db() as c:
+            rows = c.execute("SELECT id, created, last_seen, expires, ip, user_agent FROM auth_sessions "
+                             "WHERE revoked = 0 AND expires > ? ORDER BY last_seen DESC", (now,)).fetchall()
+        return [{"id": r[0][:12], "created": r[1], "last_seen": r[2], "expires": r[3], "ip": r[4] or "",
+                 "user_agent": r[5] or ""} for r in rows]
+
+    def _revoke_where(self, where: str, args: tuple) -> int:
+        with self._lock, self._db() as c:
+            n = c.execute(f"UPDATE auth_sessions SET revoked = 1 WHERE revoked = 0 AND {where}", args).rowcount
+            self._cache.clear()
+        return n
+
+    def revoke(self, short_id: str) -> int:
+        if not re.fullmatch(r"[0-9a-f]{12}", short_id or ""):
+            return 0
+        return self._revoke_where("substr(id, 1, 12) = ?", (short_id,))
+
+    def revoke_sid(self, sid: str) -> int:
+        return self._revoke_where("id = ?", (self.hid(sid),))
+
+    def revoke_all(self, except_sid: str | None = None) -> int:
+        if except_sid:
+            return self._revoke_where("id != ?", (self.hid(except_sid),))
+        return self._revoke_where("1 = 1", ())
+
+    def prune(self, now: float | None = None, keep_days: int = 30) -> int:
+        cutoff = (time.time() if now is None else now) - keep_days * 86400
+        with self._lock, self._db() as c:
+            return c.execute("DELETE FROM auth_sessions WHERE expires < ? OR (revoked = 1 AND last_seen < ?)",
+                             (cutoff, cutoff)).rowcount
+
+
+class _Closing:
+    """sqlite3 connection as a context manager that commits AND closes (sqlite3's own only commits)."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __enter__(self):
+        return self.conn
+
+    def __exit__(self, exc_type, *a):
+        try:
+            if exc_type is None:
+                self.conn.commit()
+            else:
+                self.conn.rollback()
+        finally:
+            self.conn.close()
 
 
 # ----------------------------------------------------------------------------------------------- failure limiter

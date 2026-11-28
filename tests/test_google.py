@@ -198,6 +198,15 @@ def test_no_token_tells_user_to_sign_in_and_never_opens_a_browser(monkeypatch, t
     assert out.startswith("Error:") and ga.SETUP_CMD in out
 
 
+@pytest.fixture(autouse=True)
+def _own_secret_store(tmp_path, monkeypatch):
+    """G5: the sign-in lives in lucy.secret_store; every test gets an empty store of its own."""
+    import os
+    monkeypatch.setenv("LUCY_SECRET_DIR", str(tmp_path / "secret_store"))
+    if os.name != "nt":
+        monkeypatch.setenv("LUCY_SECRET_BACKEND", "file")
+
+
 def _write_token(path, scopes, expiry):
     from google.oauth2.credentials import Credentials
     c = Credentials(token="t", refresh_token="r", token_uri="https://oauth2.googleapis.com/token", client_id="i",
@@ -208,9 +217,9 @@ def _write_token(path, scopes, expiry):
 def test_valid_token_loads_without_network_and_old_scopes_force_resignin(monkeypatch, tmp_path):
     tok = tmp_path / "t.json"
     monkeypatch.setattr(ga, "TOKEN_PATH", tok)
-    _write_token(tok, ga.SCOPES, datetime.datetime.utcnow() + datetime.timedelta(hours=1))
+    _write_token(tok, ga.SCOPES, datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=1))
     assert ga.get_credentials().valid
-    _write_token(tok, ga.SCOPES[:1], datetime.datetime.utcnow() + datetime.timedelta(hours=1))
+    _write_token(tok, ga.SCOPES[:1], datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=1))
     with pytest.raises(ga.GoogleToolError, match="does not cover"):
         ga.get_credentials()
 
@@ -219,13 +228,15 @@ def test_expired_token_is_refreshed_and_saved(monkeypatch, tmp_path):
     from google.oauth2.credentials import Credentials
     tok = tmp_path / "t.json"
     monkeypatch.setattr(ga, "TOKEN_PATH", tok)
-    _write_token(tok, ga.SCOPES, datetime.datetime.utcnow() - datetime.timedelta(hours=1))
+    _write_token(tok, ga.SCOPES, datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(hours=1))
 
     def fake_refresh(self, request):
-        self.token, self.expiry = "fresh", datetime.datetime.utcnow() + datetime.timedelta(hours=1)
+        self.token, self.expiry = "fresh", datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=1)
     monkeypatch.setattr(Credentials, "refresh", fake_refresh)
     assert ga.get_credentials().token == "fresh"
-    assert json.loads(tok.read_text())["token"] == "fresh"               # saved for the next call
+    from lucy import secret_store
+    assert json.loads(secret_store.get("google_token"))["token"] == "fresh"   # saved (encrypted) for the next call
+    assert not tok.exists()                                              # and never as a plain file again
 
 
 def test_revoked_token_message(monkeypatch, tmp_path):
@@ -233,7 +244,7 @@ def test_revoked_token_message(monkeypatch, tmp_path):
     from google.oauth2.credentials import Credentials
     tok = tmp_path / "t.json"
     monkeypatch.setattr(ga, "TOKEN_PATH", tok)
-    _write_token(tok, ga.SCOPES, datetime.datetime.utcnow() - datetime.timedelta(hours=1))
+    _write_token(tok, ga.SCOPES, datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(hours=1))
     monkeypatch.setattr(Credentials, "refresh", lambda self, req: (_ for _ in ()).throw(RefreshError("invalid_grant")))
     out = gd.Toolset().list_drive_files()
     assert "no longer accepts" in out and ga.SETUP_CMD in out and "7 days" in out

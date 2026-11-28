@@ -2425,6 +2425,28 @@ button {
     display: block;
 }
 
+/* In-page prompt (lucyPrompt in chat.js): window.prompt() does not exist in the Electron app */
+.lucy-dialog-backdrop { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center;
+    justify-content: center; background: rgba(0, 0, 0, 0.55); }
+.lucy-dialog { width: min(420px, 92vw); padding: 18px; border: 1px solid var(--border); border-radius: 12px;
+    background: var(--bg-raised); color: var(--text); box-shadow: var(--glow); }
+.lucy-dialog-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 12px; font-size: 14px;
+    max-height: 50vh; overflow: auto; }
+.lucy-dialog-input { box-sizing: border-box; width: 100%; padding: 8px 10px; border-radius: 6px; font-size: 16px;
+    border: 1px solid var(--border); background: var(--bg-input); color: var(--text-strong); }
+.lucy-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.lucy-dialog-ok { border-color: var(--accent); color: var(--accent); }
+.approval-error { margin-top: 6px; font-size: 12px; color: var(--warn, #ffb347); }
+
+/* Signed-in devices (Settings > General, loadAuthSessions in chat.js) */
+.auth-sessions { margin-top: 18px; }
+.auth-sessions-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.auth-sessions-head label { margin-right: auto; }
+.auth-sessions-list { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--text-muted); }
+.auth-session-row { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 8px; border: 1px solid var(--border-faint); border-radius: 6px; overflow-wrap: anywhere; }
+.auth-session-row.current { border-color: var(--accent); color: var(--text); }
+
 /* "Save to memory?" prompt (renderMemoryPrompt in chat.js) */
 .memory-prompt {
     display: flex;

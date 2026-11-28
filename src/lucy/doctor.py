@@ -1,0 +1,267 @@
+"""lucy doctor (plan item O1): one command that checks the whole setup and says what to fix.
+
+    python -m lucy.doctor            readable report; exit code 1 if anything FAILs
+    python -m lucy.doctor --json     the same as JSON (also served at GET /api/doctor)
+
+Every check returns PASS, WARN or FAIL with one line of detail and a hint. No check ever raises, changes anything or
+prints a secret. Run it with the same environment as Lucy (LUCY_ROOT, DEV_API_KEY), e.g. from start_lucy.ps1's
+folder with PYTHONPATH=src.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import socket
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
+
+
+def _check(name):
+    def deco(fn):
+        def run(ctx):
+            try:
+                status, detail, hint = fn(ctx)
+            except Exception as e:                                   # noqa: BLE001 - a broken check is a WARN
+                status, detail, hint = WARN, f"check crashed: {type(e).__name__}: {e}", ""
+            return {"name": name, "status": status, "detail": detail, "hint": hint}
+        run.check_name = name
+        return run
+    return deco
+
+
+def _port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _http_ok(url: str, timeout: float = 2.0) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:                # noqa: S310 - fixed local URLs
+            return 200 <= r.status < 300
+    except Exception:                                                        # noqa: BLE001
+        return False
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+# ----------------------------------------------------------------------------------------------------- checks
+@_check("Python")
+def check_python(ctx):
+    v = sys.version_info
+    if v < (3, 11):
+        return FAIL, f"Python {v.major}.{v.minor}", "Lucy needs Python 3.11 or newer (3.12 is what it is tested on)."
+    return (PASS if v[:2] == (3, 12) else WARN), f"Python {v.major}.{v.minor}.{v.micro}", \
+        "" if v[:2] == (3, 12) else "Tested on 3.12; other versions may work."
+
+
+@_check("Packages")
+def check_packages(ctx):
+    from importlib import metadata
+    lock = ctx["root"] / "requirements.lock"
+    if not lock.is_file():
+        return WARN, "requirements.lock not found", "See plan item R4."
+    missing, other = [], []
+    for ln in lock.read_text(encoding="utf-8").splitlines():
+        if "==" not in ln or ln.startswith("#"):
+            continue
+        name, want = ln.split("==", 1)
+        try:
+            have = metadata.version(name.strip())
+        except metadata.PackageNotFoundError:
+            missing.append(name.strip())
+            continue
+        if have != want.strip():
+            other.append(f"{name.strip()} {have} (lock {want.strip()})")
+    if missing:
+        return FAIL, f"missing: {', '.join(missing[:6])}{' ...' if len(missing) > 6 else ''}", \
+            "python -m pip install -r requirements.lock"
+    if other:
+        return WARN, f"different versions: {', '.join(other[:4])}{' ...' if len(other) > 4 else ''}", \
+            "Fine if tests pass; reinstall exactly with pip install -r requirements.lock"
+    return PASS, "all locked versions installed", ""
+
+
+@_check("API key")
+def check_key(ctx):
+    from lucy.server.netguard import key_is_weak
+    if key_is_weak(os.environ.get("DEV_API_KEY")):
+        return FAIL, "DEV_API_KEY is missing or weak: Lucy only answers on this PC", \
+            "docs/NETWORK_AND_LOGIN.md, 'Set the key' (or tools/phase1_finish.ps1)"
+    return PASS, "strong (not shown)", ""
+
+
+@_check("Listen address")
+def check_bind(ctx):
+    from lucy.server.netguard import resolve_bind
+    host, port, problem = resolve_bind()
+    if problem:
+        return FAIL, problem, "Set a strong DEV_API_KEY or LUCY_HOST=127.0.0.1"
+    return PASS, f"{host}:{port}" + (" (this PC only)" if host.startswith("127.") else " (network)"), ""
+
+
+@_check("Lucy Core")
+def check_core(ctx):
+    port = int(os.environ.get("LUCY_PORT", "8090"))
+    if _http_ok(f"http://127.0.0.1:{port}/api/health"):
+        return PASS, f"answering on port {port}", ""
+    if _port_open(port):
+        return WARN, f"port {port} is open but /api/health does not answer", "Another program may use the port."
+    return WARN, f"not running (port {port} free)", "Start it with the desktop app or start_lucy.ps1."
+
+
+@_check("Model servers")
+def check_models(ctx):
+    rows, bad = [], []
+    for label, port in (("12B", 8080), ("4B", 8081), ("TTS", 8091)):
+        ok = _port_open(port)
+        rows.append(f"{label}:{port} {'up' if ok else 'down'}")
+        if not ok:
+            bad.append(label)
+    if "12B" in bad:
+        return WARN, ", ".join(rows), "The main model starts on demand; if chats fail, check the llama-server window."
+    return PASS, ", ".join(rows), ""
+
+
+@_check("Safety config")
+def check_permissions(ctx):
+    from lucy.safety import config as C
+    p = ctx["root"] / ".core" / "permissions.yaml"
+    if not p.is_file():
+        return FAIL, ".core/permissions.yaml is missing", "Restore it from git."
+    cfg = C.load(p, root=ctx["root"], safe_root=ctx["safe_root"], runtime=ctx["runtime"])
+    problems = getattr(cfg, "problems", None) or []
+    if problems:
+        return FAIL, "; ".join(map(str, problems[:3])), "Fix the listed lines in .core/permissions.yaml"
+    return PASS, f"mode {getattr(cfg, 'mode', '?')}", ""
+
+
+@_check("Seal")
+def check_seal(ctx):
+    from lucy.safety.constitution import Constitution
+    diff = Constitution(ctx["root"]).diff()
+    if diff:
+        return FAIL, f"{len(diff)} sealed file(s) changed: {diff[0]}", \
+            "If you made these changes, run seal.bat; until then Lucy refuses tools."
+    return PASS, "sealed files match the lock", ""
+
+
+@_check("Approval PIN")
+def check_pin(ctx):
+    from lucy.server.netguard import pin_is_set
+    return (PASS, "set", "") if pin_is_set() else \
+        (WARN, "not set", "Optional: python -m lucy.server.netguard set-pin")
+
+
+@_check("Backups")
+def check_backups(ctx):
+    from lucy import backup as B
+    dest = B.default_dest()
+    items = [p for p in B.list_backups(dest) if "-pre-restore" not in p.name]
+    if not items:
+        return WARN, f"no backups in {dest}", "docs/BACKUP.md: run tools/backup_lucy.ps1 and add the daily task"
+    newest = items[-1]
+    age_h = (time.time() - newest.stat().st_mtime) / 3600
+    if age_h > 48:
+        return WARN, f"newest is {age_h / 24:.0f} days old ({newest.name})", "Is the 'Lucy Backup' task still running?"
+    return PASS, f"newest {age_h:.0f} h old, {len(items)} kept in {dest}", ""
+
+
+@_check("Disk space")
+def check_disk(ctx):
+    free_gb = shutil.disk_usage(ctx["root"]).free / 1e9
+    if free_gb < 2:
+        return FAIL, f"{free_gb:.1f} GB free", "Free some space; Lucy's databases and logs need room."
+    return (WARN if free_gb < 10 else PASS), f"{free_gb:.0f} GB free", "" if free_gb >= 10 else "Getting low."
+
+
+@_check("Logs")
+def check_logs(ctx):
+    rt = ctx["runtime"]
+    files = [p for p in rt.rglob("*") if p.is_file() and ".log" in p.name] if rt.is_dir() else []
+    mb = sum(p.stat().st_size for p in files) / 1e6
+    if mb > 500:
+        return WARN, f"{mb:.0f} MB of logs in runtime/", "Plan item G6 (log rotation); delete old logs by hand for now."
+    return PASS, f"{mb:.0f} MB of logs", ""
+
+
+@_check("Secrets")
+def check_secrets(ctx):
+    from lucy import secret_store as S
+    left = S._plain_leftovers(ctx["root"], ctx["runtime"])
+    if left:
+        return WARN, "plain-text secrets: " + "; ".join(left), "python -m lucy.secret_store migrate (they also move on first use)"
+    if S.backend() != "dpapi":
+        return WARN, f"secret store backend '{S.backend()}' is NOT encrypted (not Windows)", ""
+    return PASS, f"encrypted for this Windows account ({len(S.names())} stored)", ""
+
+
+@_check("Databases")
+def check_databases(ctx):
+    from lucy import dbcare
+    rows = dbcare.check_all(ctx["runtime"])
+    if not rows:
+        return WARN, "no databases found in runtime/ (normal before the first chat)", ""
+    bad = [r for r in rows if r.get("integrity") not in ("ok", "busy")]
+    if bad:
+        return FAIL, "; ".join(f"{r['name']}: {r.get('integrity')}" for r in bad[:3]), \
+            "Restore from a backup (docs/BACKUP.md) or ask for help before using Lucy further."
+    wasted = [r for r in rows if r.get("wasted", 0) >= dbcare.VACUUM_RATIO and r["bytes"] >= dbcare.MIN_VACUUM_BYTES]
+    total = sum(r["bytes"] for r in rows) / 1e6
+    if wasted:
+        return WARN, f"{len(rows)} ok, {total:.0f} MB; {', '.join(r['name'] for r in wasted)} could be compacted", \
+            "With Lucy stopped: python -m lucy.dbcare --fix"
+    return PASS, f"{len(rows)} databases ok, {total:.0f} MB", ""
+
+
+@_check("Optional extras")
+def check_extras(ctx):
+    from importlib.util import find_spec
+    notes = []
+    if find_spec("tiktoken") is None:
+        notes.append("tiktoken missing (token counts are estimated)")
+    if find_spec("huggingface_hub") is None:
+        notes.append("huggingface_hub missing (the hf tool cannot work)")
+    if not (ctx["root"] / "ui" / "vendor" / "fonts" / "fonts.css").is_file():
+        notes.append("fonts not vendored (python tools/vendor_fonts.py)")
+    return (WARN, "; ".join(notes), "") if notes else (PASS, "all present", "")
+
+
+CHECKS = [check_python, check_packages, check_key, check_bind, check_core, check_models, check_permissions,
+          check_seal, check_pin, check_secrets, check_backups, check_disk, check_logs, check_databases, check_extras]
+
+
+def run_all(checks=None) -> list[dict]:
+    from lucy import paths
+    ctx = {"root": Path(paths.ROOT), "runtime": Path(paths.RUNTIME), "safe_root": Path(paths.SAFE_ROOT)}
+    return [c(ctx) for c in (checks or CHECKS)]
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    results = run_all()
+    if "--json" in argv:
+        print(json.dumps(results, indent=1))
+    else:
+        width = max(len(r["name"]) for r in results)
+        for r in results:
+            print(f"{r['status']:4}  {r['name']:<{width}}  {r['detail']}")
+            if r["status"] != PASS and r["hint"]:
+                print(f"{'':4}  {'':<{width}}  -> {r['hint']}")
+        counts = {s: sum(r["status"] == s for r in results) for s in (PASS, WARN, FAIL)}
+        print(f"\n{counts[PASS]} pass, {counts[WARN]} warn, {counts[FAIL]} fail")
+    return 1 if any(r["status"] == FAIL for r in results) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

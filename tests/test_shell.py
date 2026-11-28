@@ -234,7 +234,9 @@ def test_a_command_that_asks_for_input_cannot_hang():
 
 def test_manager_lookup_list_and_prune():
     m = J.JobManager()
-    j1 = m.start([PY, "-c", "print(1)"]); j2 = m.start([PY, "-c", "print(2)"])
+    j1 = m.start([PY, "-c", "print(1)"])
+    j1.wait(20)                                    # R3: j1 must finish first, or "oldest finished" is a coin toss
+    j2 = m.start([PY, "-c", "print(2)"])
     assert m.get(j1.id) is j1 and m.get(str(j2.id)) is j2 and m.get("nope") is None and m.get(None) is None
     assert [j.id for j in m.all()] == [j1.id, j2.id]
     j1.wait(20); j2.wait(20)

@@ -84,21 +84,50 @@ def test_login_never_redirects_off_site():
     assert r.status_code == 303 and r.headers["location"] == "/"
 
 
-def test_logout():
+def test_logout_signs_the_session_out_on_the_server():
     c = remote_client(api.app)
     _sign_in(c)
+    stolen = c.cookies.get(netguard.SESSION_COOKIE)
     r = c.get("/logout")
     assert r.status_code == 303 and r.headers["location"] == "/login"
-    c.cookies.clear()                                                  # the browser drops the expired cookie
-    assert c.get("/").status_code == 303
+    thief = remote_client(api.app)
+    thief.cookies.set(netguard.SESSION_COOKIE, stolen)
+    assert thief.get("/").status_code == 303                           # a copied cookie is dead after logout
 
 
-def test_key_in_page_url_signs_in_and_is_removed():
+def test_key_in_url_no_longer_works():                                  # F6
     c = remote_client(api.app)
-    r = c.get(f"/memory-panel?api_key={KEY}&x=1")
-    assert r.status_code == 303 and r.headers["location"] == "/memory-panel?x=1"
-    assert netguard.SESSION_COOKIE in r.cookies
-    assert remote_client(api.app).get("/?api_key=wrong").status_code == 303   # to /login
+    r = c.get(f"/memory-panel?api_key={KEY}")
+    assert r.status_code == 303 and r.headers["location"].startswith("/login")
+    assert netguard.SESSION_COOKIE not in r.cookies
+    assert c.post("/api/memory/save", params={"api_key": KEY}, json={"fact": ""}).status_code == 401
+    assert c.post("/api/memory/save", headers={"X-API-Key": KEY}, json={"fact": ""}).status_code == 422
+
+
+def test_sessions_list_and_sign_out_others():                           # F4
+    phone, pc = remote_client(api.app), local_client(api.app)
+    _sign_in(phone)
+    pc.get("/")                                                         # local auto sign-in
+    listed = pc.get("/api/auth/sessions").json()["sessions"]
+    assert sum(s["current"] for s in listed) == 1 and len(listed) >= 2
+    r = pc.post("/api/auth/sessions/revoke-others")
+    assert r.status_code == 200 and r.json()["count"] >= 1
+    assert phone.get("/").status_code == 303                           # the phone is signed out
+    assert pc.get("/").status_code == 200                              # this browser is not
+    mine = [s for s in pc.get("/api/auth/sessions").json()["sessions"] if s["current"]][0]
+    assert pc.delete(f"/api/auth/sessions/{mine['id']}").status_code == 200
+    assert pc.delete("/api/auth/sessions/000000000000").status_code in (401, 404)
+
+
+def test_docs_routes_are_off():                                         # F3
+    c = local_client(api.app)
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert c.get(path).status_code == 404, path
+    assert api.app.openapi()["paths"]                                  # still available in code
+
+
+def test_fast_health_needs_key_from_the_network(monkeypatch):           # F7
+    assert remote_client(api.app).post("/api/health/fast").status_code == 401
 
 
 def test_changed_key_logs_everyone_out(monkeypatch):

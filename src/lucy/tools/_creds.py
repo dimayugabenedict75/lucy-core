@@ -66,7 +66,9 @@ def _from_connectors(service: str) -> Optional[str]:
             con.close()
     except sqlite3.Error:
         return None
+    from lucy import secret_store as _secret_store                # G5: the table holds references, not tokens
     for name, token in rows:
+        token = _secret_store.resolve(token)
         if _norm(name) in names and not is_placeholder(token):
             return str(token).strip()
     return None

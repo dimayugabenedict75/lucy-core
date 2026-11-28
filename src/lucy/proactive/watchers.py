@@ -141,4 +141,54 @@ def alerts(ctx: Ctx) -> list[Candidate]:
                                  cooldown_s=cool * 4, llm_allowed=False))
     except OSError:
         pass
+
+    # O3: slower checks (sealed safety files, database integrity, backup age), at most every deep_check_hours
+    every = float(a.get("deep_check_hours", 6)) * 3600
+    if ctx.now - float(ctx.state.get("deep_checked", 0) or 0) >= every:
+        ctx.state["deep_checked"] = ctx.now
+        ctx.state["deep"] = deep_checks(ctx.root, ctx.runtime, a, ctx.now)
+    for key, text in (ctx.state.get("deep") or {}).items():
+        if not _cooling(ctx, "alert", key):
+            out.append(Candidate("alert", key, {"text": text}, cooldown_s=cool, llm_allowed=False))
     return out
+
+
+def deep_checks(root: Path, runtime: Path, a: dict, now: float) -> dict:
+    """{alert key: text} for problems found. Each check is optional (alerts.seal / databases / backup_days) and can
+    never raise. Only for a real Lucy folder (one with .core/permissions.yaml): a bare folder (tests, a fresh copy)
+    has no seal to check and would get a false "safety files changed" alarm (2026-11-28: 10 proactive tests)."""
+    found: dict = {}
+    if not (Path(root) / ".core" / "permissions.yaml").is_file():
+        return found
+    if a.get("seal", True):
+        try:
+            from lucy.safety.constitution import Constitution
+            diff = Constitution(root).diff()
+            if diff:
+                found["seal"] = (f"{len(diff)} safety file(s) changed without being sealed (first: `{diff[0][:80]}`), so "
+                                 "I refuse every tool. If you made these changes, run **seal.bat** (or Settings > "
+                                 "Safety > Seal). If you did not, tell me before sealing anything.")
+        except Exception:                                # noqa: BLE001
+            logger.exception("seal check failed")
+    if a.get("databases", True):
+        try:
+            from lucy import dbcare
+            bad = [r for r in dbcare.check_all(runtime) if r.get("integrity") not in ("ok", "busy")]
+            if bad:
+                found["database"] = ("Database problem: " + "; ".join(f"`{r['name']}` {r.get('integrity')}" for r in bad[:3])
+                                     + ". Stop me and restore the newest backup (docs/BACKUP.md).")
+        except Exception:                                # noqa: BLE001
+            logger.exception("database check failed")
+    days = float(a.get("backup_days", 2) or 0)
+    if days:
+        try:
+            from lucy import backup
+            items = [p for p in backup.list_backups(backup.default_dest()) if "-pre-restore" not in p.name]
+            if items:                                     # only once backups were set up
+                age = (now - items[-1].stat().st_mtime) / 86400
+                if age > days:
+                    found["backup"] = (f"My newest backup is **{age:.0f} days** old. Is the \"Lucy Backup\" task still "
+                                       "running? (docs/BACKUP.md)")
+        except Exception:                                # noqa: BLE001
+            logger.exception("backup check failed")
+    return found

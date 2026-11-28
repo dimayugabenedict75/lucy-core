@@ -11,11 +11,9 @@ from urllib.parse import urlsplit
 
 NONCE_PLACEHOLDER = "__CSP_NONCE__"
 
-# Fonts still come from jsdelivr (plan item F2). Scripts only from this server, or inline with the per-response
-# nonce. script-src-attr allows the ~50 inline onclick="..." attributes until they are moved into chat.js (F1).
-_CDN = "https://cdn.jsdelivr.net"
-
-
+# Fonts still come from jsdelivr until the user runs tools/vendor_fonts.py (plan item F2). Scripts only from this
+# server, or inline with the per-response nonce. No inline event-handler attributes at all (F1: chat.html uses
+# data-click etc., wired up by bindUiActions() in chat.js).
 def new_nonce() -> str:
     return secrets.token_urlsafe(18)
 
@@ -24,9 +22,9 @@ def csp(nonce: str) -> str:
     return "; ".join([
         "default-src 'self'",
         f"script-src 'self' 'nonce-{nonce}'",
-        "script-src-attr 'unsafe-inline'",
-        f"style-src 'self' 'unsafe-inline' {_CDN}",
-        f"font-src 'self' data: {_CDN}",
+        "script-src-attr 'none'",
+        "style-src 'self' 'unsafe-inline'",            # inline style="" attributes are still used in chat.html
+        "font-src 'self' data:",
         "img-src 'self' data: blob:",
         "media-src 'self' data: blob:",
         "connect-src 'self'",
@@ -42,7 +40,9 @@ def csp(nonce: str) -> str:
 def security_headers(nonce: str | None = None) -> dict[str, str]:
     h = {
         "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer",
+        # same-origin, not no-referrer: with no-referrer browsers send the login form with "Origin: null", which the
+        # cross-site guard refuses (phone sign-in failed, 2026-11-28). Other sites still get no referrer.
+        "Referrer-Policy": "same-origin",
         "X-Frame-Options": "SAMEORIGIN",
         "Cache-Control": "no-store",
     }
@@ -64,13 +64,6 @@ def safe_next(target: str | None) -> str:
     if parts.scheme or parts.netloc:
         return "/"
     return t
-
-
-def strip_query_param(path: str, query: str, name: str) -> str:
-    """Path plus the query string without `name` (used to drop ?api_key= after signing in)."""
-    from urllib.parse import parse_qsl, urlencode
-    kept = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k != name]
-    return path + ("?" + urlencode(kept) if kept else "")
 
 
 _LOGIN_PAGE = """<!DOCTYPE html>

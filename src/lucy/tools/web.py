@@ -63,10 +63,36 @@ async def _web_search(query: str, limit: int = 5) -> str:
     return "\n\n".join(results)
 
 
+def _clip(content: str, char_limit: int) -> str:
+    if len(content) > char_limit:
+        return content[:char_limit] + "\n\n[... truncated, full page was longer ...]"
+    return content
+
+
+async def _web_extract_local(urls: list, char_limit: int) -> str:
+    """C4: read pages on this PC (lucy/tools/web_reader.py); nothing is sent to a third-party reader."""
+    from lucy.tools import web_reader
+    results = []
+    for url in urls:
+        try:
+            content = await web_reader.fetch_text(str(url))
+            results.append(f"=== {url} ===\n{_clip(content, char_limit) or '[The page has no readable text]'}")
+        except web_reader.BlockedURL as e:
+            results.append(f"=== {url} ===\n[Not read: {e}]")
+        except Exception as e:                                  # noqa: BLE001 - network errors become text
+            results.append(f"=== {url} ===\n[Error extracting: {e}]")
+    return "\n\n".join(results) if results else "No content extracted"
+
+
 async def _web_extract(urls: list, char_limit: int = 15000) -> str:
-    """Extract clean content from web pages using Jina Reader API, with fallback to direct scraping."""
+    """Extract readable text from web pages. Default: read them here (LUCY_WEB_READER=local). With
+    LUCY_WEB_READER=jina: the old way through the Jina Reader API (r.jina.ai sees every URL), with a Wikipedia
+    fallback."""
     if isinstance(urls, str):
         urls = [urls]
+    from lucy.tools import web_reader
+    if web_reader.reader_mode() == "local":
+        return await _web_extract_local(urls, char_limit)
     results = []
     try:
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
@@ -82,8 +108,7 @@ async def _web_extract(urls: list, char_limit: int = 15000) -> str:
                     else:
                         # Fallback: try Wikipedia API for Wikipedia URLs
                         if "wikipedia.org" in url:
-                            api_url = url.replace("/wiki/", "/w/api.php").replace("/w/api.php", "/w/api.php")
-                            # Better: use the REST API summary endpoint
+                            # Use the REST API summary endpoint
                             title = url.split("/wiki/")[-1] if "/wiki/" in url else ""
                             if title:
                                 rest_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{title}"
@@ -143,7 +168,7 @@ _SCHEMA_WEB_EXTRACT = {
     "type": "function",
     "function": {
         "name": "web_extract",
-        "description": "Extract clean, readable text content from one or more web pages. Converts HTML to markdown. Use after web_search to read the full content of the most relevant result.",
+        "description": "Extract clean, readable text content from one or more web pages (pages are read on this PC; local and private addresses are refused). Use after web_search to read the full content of the most relevant result.",
         "parameters": {
             "type": "object",
             "properties": {

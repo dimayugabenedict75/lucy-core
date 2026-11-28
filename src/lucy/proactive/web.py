@@ -1,7 +1,7 @@
 """HTTP surface of the proactive system.
 
   GET  /api/proactive/status            state, next reminder, counters
-  GET  /api/proactive/stream            SSE: messages Lucy sends first (browser: login cookie; scripts: ?api_key=)
+  GET  /api/proactive/stream            SSE: messages Lucy sends first (browser: login cookie; scripts: X-API-Key header)
   GET  /api/proactive/pending?since=ID  polling fallback for the same events
   POST /api/proactive/presence          {"visible": bool}  window focus (used for notifications)
   POST /api/proactive/feedback          {"id", "action": open|dismiss|snooze|mute}

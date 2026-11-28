@@ -20,10 +20,11 @@ PUBLIC = {
     ("GET", "/chat.css"): "static asset",
     ("GET", "/chat.js"): "static asset, contains no secrets",
     ("GET", "/vendor/{name}"): "vendored libraries (DOMPurify, marked), fixed allowlist",
+    ("GET", "/vendor/fonts/{name}"): "vendored fonts (F2), *.woff2 names and fonts.css only",
     ("GET", "/assets/logo/{name}"): "logo image",
     ("GET", "/proactive.js"): "proactive client script, contains no secrets",
     ("GET", "/api/health"): "liveness check for launchers",
-    ("POST", "/api/health/fast"): "launcher health check; to be decided (plan item F7)",
+    ("POST", "/api/health/fast"): "F7: free from this PC (launchers); from the network the handler itself needs the key",
 }
 
 METHODS = {"get", "post", "put", "patch", "delete"}

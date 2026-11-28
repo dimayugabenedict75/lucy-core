@@ -55,7 +55,8 @@ import base64
 # Persona is loaded from file
 PERSONA_PATH = str(_paths.PERSONA_PATH)
 
-app = FastAPI(title="Lucy Core API")
+# F3: no /docs, /redoc or /openapi.json on the network (app.openapi() still works for tests and tools).
+app = FastAPI(title="Lucy Core API", docs_url=None, redoc_url=None, openapi_url=None)
 
 logger = logging.getLogger("lucy.core.api")
 logging.basicConfig(level=logging.INFO)
@@ -92,29 +93,35 @@ _setup_file_logging()
 
 # --- API Key Dependency ---
 from fastapi import Depends, Security
-from fastapi.security import APIKeyHeader, APIKeyQuery
+from fastapi.security import APIKeyHeader
 
-# Declared as security schemes so every protected route lists them in app.openapi();
+# Declared as a security scheme so every protected route lists it in app.openapi();
 # tests/test_route_auth.py uses that to fail on any route that has no auth (and is not in its PUBLIC list).
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
-_api_key_query = APIKeyQuery(name="api_key", auto_error=False)        # same name as API_KEY_QUERY_PARAM
 
 
-async def verify_api_key(request: Request,
-                         header_key: str | None = Security(_api_key_header),
-                         query_key: str | None = Security(_api_key_query)):
-    """Verify API key via X-API-Key header or ?api_key= query param."""
+def _header_key_ok(header_key: str | None) -> bool:
+    return bool(header_key) and secrets.compare_digest(header_key.encode(), DEV_API_KEY.encode())
+
+
+def _browser_session(request: Request) -> str | None:
+    """The browser's session id if its lucy_session cookie is valid and not signed out (F4)."""
+    sid = _netguard.session_id(DEV_API_KEY, request.cookies.get(_netguard.SESSION_COOKIE))
+    if sid and _auth_store.is_active(sid):
+        _auth_store.touch(sid, ip=_client_id(request))
+        return sid
+    return None
+
+
+async def verify_api_key(request: Request, header_key: str | None = Security(_api_key_header)):
+    """Scripts send the X-API-Key header; browsers have the lucy_session cookie. (The old ?api_key= query
+    parameter is gone (F6): keys in URLs end up in logs and browser history.)"""
     # Allow /api/health to be public (it has its own handler, but this is a backup)
     if request.url.path == "/api/health":
         return True
-    # Check header first
-    if header_key and secrets.compare_digest(header_key.encode(), DEV_API_KEY.encode()):
+    if _header_key_ok(header_key):
         return True
-    # Check query param (scripts; browsers use the login cookie instead)
-    if query_key and secrets.compare_digest(query_key.encode(), DEV_API_KEY.encode()):
-        return True
-    # Browser session (lucy_session cookie, set by /login or local auto sign-in)
-    if _netguard.check_session_token(DEV_API_KEY, request.cookies.get(_netguard.SESSION_COOKIE)):
+    if _browser_session(request):
         return True
     raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
@@ -153,13 +160,25 @@ _ROOT_POSIX = _paths.ROOT.as_posix()
 # DEV_API_KEY defaults to 'dev-harness' if not set. The /api/health endpoint
 # is public; all other /api/* routes require X-API-Key header or ?api_key= query param.
 import secrets
-import tiktoken
+
+
+def _load_token_encoder():
+    """gpt2 BPE from tiktoken, or None (R1). tiktoken downloads its vocab on first use and caches it in the temp
+    folder; with that cache cleaned and no network, get_encoding() raises - which used to stop the server from
+    starting at all. Now the token budget falls back to ~4 characters per token instead."""
+    try:
+        import tiktoken
+        return tiktoken.get_encoding("gpt2")
+    except Exception as e:                                      # noqa: BLE001 - offline, not installed, broken cache
+        logging.getLogger("lucy.core.api").warning(f"tiktoken unavailable ({e}); token counts are estimated")
+        return None
+
 
 # Use the gpt2 tokenizer as a lightweight, dependency-light BPE approximation.
 # The exact token count will differ from the model's native tokenizer, but it's
 # accurate enough for budgeting decisions. Calibration constant below is tuned
 # for typical English chat text on Qwen/Llama 2-style tokenizers.
-_TOKEN_ENCODER = tiktoken.get_encoding("gpt2")
+_TOKEN_ENCODER = _load_token_encoder()
 # Empirical multiplier to adjust gpt2 tokens → model-native tokens for
 # Qwen-style tokenizers (roughly 1:1.3). Tweak if budget feels off.
 _TOKEN_SCALE = 1.0
@@ -169,6 +188,8 @@ def _count_tokens(text: str) -> int:
 
     Returns model-native token estimate (not raw BPE count).
     """
+    if _TOKEN_ENCODER is None:
+        return max(1, len(text) // 4)
     try:
         return max(1, int(len(_TOKEN_ENCODER.encode(text)) * _TOKEN_SCALE))
     except Exception:
@@ -193,8 +214,13 @@ def _count_message_tokens(messages: list) -> int:
     return total
 
 DEV_API_KEY = os.environ.get("DEV_API_KEY", "dev-harness")
-# Allow API key via query param for scripts (browsers sign in with the lucy_session cookie instead)
-API_KEY_QUERY_PARAM = "api_key"
+API_KEY_QUERY_PARAM = "api_key"          # no longer accepted (F6); kept for the log scrubber and old imports
+# Signed-in browsers (F4). Not in backups (lucy/backup.py skips it), so a restore cannot bring back a sign-out.
+_auth_store = _netguard.SessionStore(_paths.RUNTIME / "auth_sessions.sqlite")
+try:
+    _auth_store.prune()
+except Exception as _e:                                          # noqa: BLE001
+    logging.getLogger("lucy.core.api").warning(f"auth session prune failed: {_e}")
 
 # --- Network guard (src/lucy/server/netguard.py, docs/NETWORK_AND_LOGIN.md) ---
 # Host allowlist, same-origin check for writes, and "this PC only" while the key is weak. The key is read at
@@ -324,6 +350,14 @@ _conn.commit()
 for _hub_connector in ("github", "huggingface"):
     _conn.execute("INSERT OR IGNORE INTO connectors (name, token) VALUES (?, '')", (_hub_connector,))
 _conn.commit()
+# G5: connector tokens live encrypted in lucy.secret_store; the table keeps a reference. Old plain tokens move now.
+from lucy import secret_store as _secret_store              # noqa: E402
+try:
+    _moved = _secret_store.migrate_connectors(_conn)
+    if _moved:
+        logging.getLogger("lucy.core.api").info(f"moved {_moved} connector token(s) into encrypted storage")
+except Exception as _e:                                      # noqa: BLE001 - keep plain tokens working if this fails
+    logging.getLogger("lucy.core.api").warning(f"connector tokens not moved to encrypted storage: {_e}")
 
 # --- Attachments + Library (see lucy/server/library.py) ---
 try:
@@ -331,6 +365,8 @@ try:
 except sqlite3.OperationalError:
     pass                                                                  # column already exists
 _conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id)")
+_conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at)")      # V5: chat list order
+_conn.execute("CREATE INDEX IF NOT EXISTS idx_summaries_session ON summaries(session_id)")   # V5: summary lookup
 _conn.commit()
 _MIGRATION_REPORT = _db_migrate.run(_conn, _db_lock, _PATH)      # numbered schema upgrades; copies the database first
 _health.install_log_capture()
@@ -2011,38 +2047,20 @@ RESTART_EXIT_CODE = 75
 async def server_restart(
     _: bool = Depends(verify_api_key),
 ):
-    """Trigger a server restart via uvicorn --reload mechanism.
+    """Restart Lucy Core (plan item R2: the ONE restart mechanism).
 
-    Touches api.py to trigger the reload watcher (requires --reload flag on startup).
-    Returns immediately; the server will reload within ~2 seconds.
-
-    NOTE: This restarts the Lucy Core API server process only.
-    It does NOT restart the llama-server (port 8080) or lucy audio server (port 8091).
-    OS-level operations (reboot/shutdown/lock) are not supported by this endpoint.
+    Restart = a clean stop with exit code 75. Whoever started Lucy with LUCY_SUPERVISED=1 starts her again:
+    the desktop app (desktop/main.js) or start_lucy.ps1. Started any other way (old .bat files, plain uvicorn),
+    nothing would bring her back, so the request is refused with 409 and a hint instead of silently doing nothing.
+    It does NOT restart the llama servers (8080/8081) or the audio server (8091).
     """
-    import os
-    if SUPERVISED:
-        import threading
-        threading.Thread(target=_shutdown_lucy_core_sequence, args=(RESTART_EXIT_CODE,), daemon=True).start()
-        return {"status": "restart_triggered", "method": "exit code 75 (desktop supervisor)",
-                "message": "Lucy Core is restarting; the desktop app brings it back."}
-    api_path = str(Path(__file__).resolve())
-    try:
-        # Touch the file to trigger uvicorn --reload watcher
-        os.utime(api_path, None)
-        return {
-            "status": "restart_triggered",
-            "method": "file_touch (uvicorn --reload)",
-            "file": api_path,
-            "message": "Server reload signal sent. The server will restart within ~2 seconds.",
-        }
-    except Exception as e:
-        logger.error(f"Server restart failed: {e}")
-        return {
-            "status": "error",
-            "error": str(e),
-            "note": "If the server was not started with --reload, file touch will not trigger a restart.",
-        }
+    if not SUPERVISED:
+        raise HTTPException(status_code=409, detail="Restart needs a supervisor: start Lucy with the desktop app or "
+                                                    "start_lucy.ps1 (LUCY_SUPERVISED=1). Stop and start her by hand now.")
+    import threading
+    threading.Thread(target=_shutdown_lucy_core_sequence, args=(RESTART_EXIT_CODE,), daemon=True).start()
+    return {"status": "restart_triggered", "method": "exit code 75 (supervisor restarts it)",
+            "message": "Lucy Core is restarting."}
 
 
 def _shutdown_lucy_core_sequence(exit_code: int = 0):
@@ -2263,21 +2281,16 @@ def _is_https(request: Request) -> bool:
 
 def _set_session_cookie(response: Response, request: Request) -> None:
     days = _netguard.session_days()
-    response.set_cookie(_netguard.SESSION_COOKIE, _netguard.make_session_token(DEV_API_KEY, days),
+    sid = _auth_store.create(days, ip=_client_id(request), user_agent=request.headers.get("user-agent", ""))
+    response.set_cookie(_netguard.SESSION_COOKIE, _netguard.make_session_token(DEV_API_KEY, days, sid=sid),
                         max_age=days * 86400, path="/", httponly=True, samesite="lax", secure=_is_https(request))
 
 
 def _page_gate(request: Request):
     """(redirect, new_cookie): redirect is None when the page may be shown; new_cookie asks to sign this
     browser in on the way (local auto sign-in)."""
-    if _netguard.check_session_token(DEV_API_KEY, request.cookies.get(_netguard.SESSION_COOKIE)):
+    if _browser_session(request):
         return None, False
-    qkey = request.query_params.get(API_KEY_QUERY_PARAM)
-    if qkey and secrets.compare_digest(qkey.encode(), DEV_API_KEY.encode()):
-        target = _pages.strip_query_param(request.url.path, request.url.query, API_KEY_QUERY_PARAM)
-        resp = RedirectResponse(target, status_code=303, headers=_pages.security_headers())
-        _set_session_cookie(resp, request)
-        return resp, False
     if LOCAL_AUTOLOGIN and _netguard.scope_is_local(request.scope):
         return None, True
     target = _pages.safe_next(request.url.path + (f"?{request.url.query}" if request.url.query else ""))
@@ -2295,7 +2308,7 @@ def _page_response(request: Request, html: str, new_cookie: bool) -> HTMLRespons
 
 @app.get("/login")
 async def login_page(request: Request, next: str = "/"):
-    if _netguard.check_session_token(DEV_API_KEY, request.cookies.get(_netguard.SESSION_COOKIE)):
+    if _browser_session(request):
         return RedirectResponse(_pages.safe_next(next), status_code=303)
     nonce = _pages.new_nonce()
     return HTMLResponse(_pages.login_page(next, days=_netguard.session_days()), headers=_pages.security_headers(nonce))
@@ -2326,9 +2339,34 @@ async def login_submit(request: Request):
 
 @app.get("/logout")
 async def logout(request: Request):
+    sid = _netguard.session_id(DEV_API_KEY, request.cookies.get(_netguard.SESSION_COOKIE))
+    if sid:
+        _auth_store.revoke_sid(sid)                  # the cookie stops working even if someone copied it
     resp = RedirectResponse("/login", status_code=303, headers=_pages.security_headers())
     resp.delete_cookie(_netguard.SESSION_COOKIE, path="/")
     return resp
+
+
+# --- Signed-in browsers (F4): Settings > General lists them; sign out one or all others ---
+@app.get("/api/auth/sessions")
+async def auth_sessions(request: Request, _ = Depends(verify_api_key)):
+    cur = _browser_session(request)
+    cur_id = _netguard.SessionStore.short(cur) if cur else None
+    return {"sessions": [{**s, "current": s["id"] == cur_id} for s in _auth_store.list()]}
+
+
+@app.delete("/api/auth/sessions/{short_id}")
+async def auth_session_revoke(short_id: str, _ = Depends(verify_api_key)):
+    if not _auth_store.revoke(short_id):
+        raise HTTPException(status_code=404, detail="No such signed-in session")
+    return {"status": "signed_out", "id": short_id}
+
+
+@app.post("/api/auth/sessions/revoke-others")
+async def auth_sessions_revoke_others(request: Request, _ = Depends(verify_api_key)):
+    """Sign out every other browser. From a script (no cookie) this signs out all browsers."""
+    n = _auth_store.revoke_all(except_sid=_browser_session(request))
+    return {"status": "signed_out", "count": n}
 
 
 @app.get("/")
@@ -2381,6 +2419,23 @@ _VENDOR_FILES = {
     "highlight.js": "application/javascript",
     "lucy-pcm-tap.js": "application/javascript",      # mic AudioWorklet (was a blob: URL; the CSP allows files only)
 }
+
+
+_FONT_NAME_RE = re.compile(r"^[a-z0-9-]+\.woff2$")
+
+
+@app.get("/vendor/fonts/{name}")
+async def serve_vendor_font(name: str):
+    """Fonts vendored by tools/vendor_fonts.py (F2). fonts.css is an empty stylesheet until that has run."""
+    folder = _paths.UI_DIR / "vendor" / "fonts"
+    if name == "fonts.css":
+        css = folder / "fonts.css"
+        if css.is_file():
+            return FileResponse(css, media_type="text/css", headers={"Cache-Control": "public, max-age=86400"})
+        return Response("/* no vendored fonts yet: run python tools/vendor_fonts.py */\n", media_type="text/css")
+    if not _FONT_NAME_RE.match(name) or not (folder / name).is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(folder / name, media_type="font/woff2", headers={"Cache-Control": "public, max-age=604800"})
 
 
 @app.get("/vendor/{name}")
@@ -2463,11 +2518,12 @@ async def get_connectors(_ = Depends(verify_api_key)):
     ).fetchall()
     connectors = []
     for row in rows:
+        token = _secret_store.resolve(row["token"])
         connectors.append({
             "id": row["connector_id"],
             "name": row["name"],
-            "masked_token": _mask_token(row["token"]) if row["token"] else None,
-            "has_token": bool(row["token"]),
+            "masked_token": _mask_token(token) if token else None,
+            "has_token": bool(token),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         })
@@ -2482,6 +2538,7 @@ async def create_connector(request: Request, _ = Depends(verify_api_key)):
     token = body.get("token", "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="Connector name is required")
+    token = await asyncio.to_thread(_secret_store.store_connector_token, name, token)     # G5: encrypted; ref in table
     with _db_lock:
         # Adding a name that already exists (e.g. the seeded github / huggingface rows) saves the token on that row.
         _conn.execute(
@@ -2502,6 +2559,13 @@ async def update_connector(connector_id: int, request: Request, _ = Depends(veri
     """Update a connector's token. Body: { token }"""
     body = await request.json()
     token = body.get("token", "").strip()
+    row = _conn.execute("SELECT name FROM connectors WHERE connector_id = ?", (connector_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Connector not found")
+    if token:
+        token = await asyncio.to_thread(_secret_store.store_connector_token, row["name"], token)   # G5
+    else:
+        _secret_store.delete(_secret_store.connector_key(row["name"]))
     with _db_lock:
         result = _conn.execute(
             "UPDATE connectors SET token = ?, updated_at = strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime') "
@@ -2516,7 +2580,10 @@ async def update_connector(connector_id: int, request: Request, _ = Depends(veri
 
 @app.delete("/api/connectors/{connector_id}")
 async def delete_connector(connector_id: int, _ = Depends(verify_api_key)):
-    """Delete a connector."""
+    """Delete a connector (and its encrypted token, G5)."""
+    row = _conn.execute("SELECT name FROM connectors WHERE connector_id = ?", (connector_id,)).fetchone()
+    if row is not None:
+        _secret_store.delete(_secret_store.connector_key(row["name"]))
     with _db_lock:
         result = _conn.execute(
             "DELETE FROM connectors WHERE connector_id = ?", (connector_id,)
@@ -2576,13 +2643,17 @@ async def import_skills(_: bool = Depends(verify_api_key)):
 
 
 @app.post("/api/health/fast")
-async def fast_health_check():
+async def fast_health_check(request: Request):
     """Fast-path health check — bypasses agent stack entirely.
 
     Proxies directly to llama-server /v1/chat/completions with tools=[]
     for a sub-50ms response when the user just wants a simple status ping.
-    No API key required (same as /api/health).
+    F7: no key needed from this PC (launchers); from anywhere else it needs the key or a session, because every
+    call runs the model once.
     """
+    if not _netguard.scope_is_local(request.scope):
+        if not (_header_key_ok(request.headers.get("x-api-key")) or _browser_session(request)):
+            raise HTTPException(status_code=401, detail="Invalid or missing API key")
     import json as _json
     payload = {
         "model": llm.model_name,
@@ -2928,6 +2999,23 @@ async def delete_memory(memory_id: int, _ = Depends(verify_api_key)):
     raise HTTPException(status_code=404, detail="Memory not found")
 
 
+@app.get("/api/doctor")
+async def doctor_report(_ = Depends(verify_api_key)):
+    """O1: the `python -m lucy.doctor` checks as JSON (PASS / WARN / FAIL with a hint each). Changes nothing."""
+    from lucy import doctor as _doctor
+    return {"checks": await asyncio.to_thread(_doctor.run_all)}
+
+
+@app.get("/api/disk")
+async def disk_report(_ = Depends(verify_api_key)):
+    """O2/G6/V5: what takes space in runtime/ and the state of every database (read-only)."""
+    from lucy import dbcare as _dbcare, disk as _disk
+
+    def build():
+        return {"disk": _disk.report(_paths.RUNTIME), "databases": _dbcare.check_all(_paths.RUNTIME)}
+    return await asyncio.to_thread(build)
+
+
 MEMORY_SAVE_MAX_CHARS = 2000
 
 
@@ -2957,41 +3045,6 @@ async def save_memory(req: MemorySaveRequest, _ = Depends(verify_api_key)):
         logger.error(f"memory save failed: {e}")
         raise HTTPException(status_code=500, detail="Could not save the memory")
     return {"status": "saved", "fact": fact}
-
-
-@app.post("/api/restart")
-async def restart_server(_ = Depends(verify_api_key)):
-    """Restart the Lucy Core server (uses a background subprocess)."""
-    import subprocess
-    if SUPERVISED:                                   # the desktop app owns the process: let it restart us
-        import threading
-        threading.Thread(target=_shutdown_lucy_core_sequence, args=(RESTART_EXIT_CODE,), daemon=True).start()
-        return {"status": "restarting", "detail": "Server will restart shortly"}
-    async def _delayed_restart():
-        import asyncio
-        await asyncio.sleep(1)
-        subprocess.Popen([sys.executable, "-c",
-            "import uvicorn; from lucy.server.api import app; "
-            "uvicorn.run(app, host='0.0.0.0', port=8090, log_level='info')"
-        ], env={**os.environ, "PYTHONPATH": str(_paths.SRC)},
-        cwd=str(_paths.ROOT))
-    asyncio.create_task(_delayed_restart())
-    return {"status": "restarting", "detail": "Server will restart shortly"}
-
-
-@app.post("/api/shutdown")
-async def shutdown_server(_ = Depends(verify_api_key)):
-    """Shut down the Lucy Core server."""
-    import signal
-    asyncio.get_event_loop().add_signal_handler(signal.SIGINT, lambda: None)
-    asyncio.create_task(_shutdown_after_delay())
-    return {"status": "shutting_down", "detail": "Server is shutting down"}
-
-
-async def _shutdown_after_delay():
-    import asyncio
-    await asyncio.sleep(1)
-    os._exit(0)
 
 
 # =====================================================================================================

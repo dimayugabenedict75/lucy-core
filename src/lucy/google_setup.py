@@ -14,14 +14,15 @@ def main(argv=None) -> int:
     try:
         ga.need_libs()
         if "--status" not in args:
-            print(f"Signing in to Google (client file: {ga.CLIENT_SECRET.name}) ...")
+            print("Signing in to Google ...")
             ga.authorize(open_browser="--no-browser" not in args)
         who = ga.whoami()
     except Exception as e:                                           # noqa: BLE001 - CLI: print the sentence, exit 1
         print(ga.explain(e))
         return 1
     print(f"OK - Lucy is connected to Google as: {who}")
-    print(f"Token saved in: {ga.TOKEN_PATH}  (keep it private; delete the file to sign out)")
+    print("Sign-in saved encrypted for your Windows account (runtime/secrets). "
+          "To sign out: python -m lucy.secret_store status, then delete runtime/secrets/google_token.bin")
     return 0
 
 

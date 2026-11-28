@@ -61,11 +61,21 @@ def _not_signed_in() -> str:
 
 
 def _read_token_info() -> dict:
+    """G5: the sign-in lives encrypted in lucy.secret_store ("google_token"); an old plain runtime/google_token.json
+    is moved in on first use (and deleted once the encrypted copy reads back)."""
     import json
+    from lucy import secret_store as _secret_store
     try:
-        info = json.loads(TOKEN_PATH.read_text(encoding="utf-8"))
+        _secret_store.migrate_file("google_token", TOKEN_PATH)        # a plain file is newer: Lucy never writes one
+        raw = _secret_store.get("google_token")
+        if raw is None:
+            raise FileNotFoundError
+        info = json.loads(raw)
     except FileNotFoundError:
         raise GoogleToolError(_not_signed_in()) from None
+    except _secret_store.SecretStoreError as e:
+        raise GoogleToolError(f"Error: the saved Google sign-in cannot be decrypted ({e}). "
+                              f"Ask the user to run {SETUP_CMD} again.") from e
     except (OSError, ValueError) as e:
         raise GoogleToolError(f"Error: the saved Google sign-in ({TOKEN_PATH.name}) is unreadable ({e}). "
                               f"Ask the user to run {SETUP_CMD} again.") from e
@@ -75,14 +85,27 @@ def _read_token_info() -> dict:
 
 
 def _save(creds: Any) -> None:
-    TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = TOKEN_PATH.with_suffix(".tmp")
-    tmp.write_text(creds.to_json(), encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)                       # no effect on Windows, harmless there
-    except OSError:
-        pass
-    os.replace(tmp, TOKEN_PATH)
+    """G5: encrypted for this Windows account (lucy.secret_store), never a plain file; an old file is removed."""
+    from lucy import secret_store as _secret_store
+    _secret_store.put("google_token", creds.to_json())
+    TOKEN_PATH.unlink(missing_ok=True)
+
+
+def _client_config() -> dict:
+    """The OAuth client (google_client_secret.json from Google Cloud Console). G5: on first use the downloaded file is
+    moved into lucy.secret_store and deleted; later sign-ins read it from there."""
+    import json
+    from lucy import secret_store as _secret_store
+    if CLIENT_SECRET.is_file():                                          # a newly downloaded file replaces the old one
+        json.loads(CLIENT_SECRET.read_text(encoding="utf-8"))             # refuse to store a broken file
+        _secret_store.migrate_file("google_client_secret", CLIENT_SECRET)
+    raw = _secret_store.get("google_client_secret")
+    if raw is None:
+        raise GoogleToolError(
+            f"Error: {CLIENT_SECRET} is missing. In Google Cloud Console > APIs & Services > Credentials create an "
+            "'OAuth client ID' of type 'Desktop app', download the JSON and save it under that name (Lucy moves it "
+            "into encrypted storage on the next sign-in).")
+    return json.loads(raw)
 
 
 def granted_scopes(info: dict) -> Set[str]:
@@ -137,12 +160,9 @@ def service(api: str, version: str) -> Any:
 def authorize(open_browser: bool = True) -> Any:
     """Interactive sign-in (CLI only, never from a tool). Saves the token and returns the credentials."""
     need_libs()
-    if not CLIENT_SECRET.exists():
-        raise GoogleToolError(
-            f"Error: {CLIENT_SECRET} is missing. In Google Cloud Console > APIs & Services > Credentials create an "
-            "'OAuth client ID' of type 'Desktop app', download the JSON and save it under that name.")
+    config = _client_config()
     from google_auth_oauthlib.flow import InstalledAppFlow
-    flow = InstalledAppFlow.from_client_secrets_file(str(CLIENT_SECRET), SCOPES)
+    flow = InstalledAppFlow.from_client_config(config, SCOPES)
     creds = flow.run_local_server(port=0, open_browser=open_browser, prompt="consent",
                                   authorization_prompt_message="Opening the browser to sign in to Google. If nothing opens, visit:\n{url}\n",
                                   success_message="Lucy is connected to Google. You can close this tab.")

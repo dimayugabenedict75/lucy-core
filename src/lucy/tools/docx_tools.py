@@ -735,6 +735,7 @@ def _edit(args: dict, ctx: ToolContext) -> str:
         except Exception as e:                                   # noqa: BLE001
             raise O.OfficeError(f"{target.name} could not be opened as a Word file (damaged, or an old .doc renamed?).") from e
         done = _apply_ops(doc, ops, ctx.session_id)
+        _fix_zoom(doc)            # K1: files from older versions / plain python-docx lack w:percent -> Word "unreadable content"
         O.save_atomic(target, lambda tmp: doc.save(tmp))
         return O.finish(target, "; ".join(done), [])
     except Exception as e:                                       # noqa: BLE001

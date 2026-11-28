@@ -1,8 +1,9 @@
 {
   "name": "lucy-core-js-tests",
   "private": true,
-  "description": "DOM for tests/js/render_markdown.test.js (run by tests/test_ui_sanitize.py)",
+  "description": "DOM for tests/js/render_markdown.test.js and the browser for tests/js/ui_browser.test.js (run by pytest). After npm install, also run: npx playwright install chromium",
   "devDependencies": {
-    "jsdom": "26.1.0"
+    "jsdom": "26.1.0",
+    "playwright": "1.55.0"
   }
 }
