@@ -58,6 +58,7 @@ from lucy.server.multistep import (FINISH_TOOL, FINISH_TOOL_NAME, PLAN_TOOL, PLA
 from lucy.server.repeat_guard import RepeatGuard
 from lucy.server.turn_guards import TurnGuard, TurnLimits
 from lucy.server import llm_stats as _llm_stats
+from lucy.server import usage_stats as _usage
 from lucy import secret_scan as _secret_scan
 from lucy.server.text_tool_calls import TextToolCallFilter
 from lucy.tools.routing import TOOL_SEARCH_NAME, describe_tools
@@ -1139,6 +1140,7 @@ class AgentLoop:
                 self._trace(event="tool_denied", round=st.rounds, tool=name, reason=verdict[:200])
                 return verdict, False, "denied"
         try:
+            _t_tool = time.monotonic()
             raw = await asyncio.wait_for(self.execute(name, args), timeout=cfg.tool_timeout)
         except asyncio.TimeoutError:
             st.sig_failed[sig] = ((prev[0] if prev else 0) + 1, st.epoch, "timed out")
@@ -1150,6 +1152,7 @@ class AgentLoop:
             logger.exception(f"Tool {name} raised")
             msg = f"Tool failed: {name} raised {type(e).__name__}: {e}"
             st.sig_failed[sig] = ((prev[0] if prev else 0) + 1, st.epoch, msg[:300])
+            _usage.STATS.record(name, False, 0, msg)                    # O6
             return fail(msg, "exception")
 
         result = "(no output)" if raw is None else raw if isinstance(raw, str) else json.dumps(raw, default=str)
@@ -1160,9 +1163,11 @@ class AgentLoop:
                 result += (f"\n{_NOTE}Re-read the file with read_local_file and copy old_string exactly, "
                            "including whitespace and line breaks.")
             st.sig_failed[sig] = ((prev[0] if prev else 0) + 1, st.epoch, result[:300])
+            _usage.STATS.record(name, False, int((time.monotonic() - _t_tool) * 1000), result)   # O6
             return fail(result, "tool_error")
         st.fail_streak[name] = 0
         st.progress = True
+        _usage.STATS.record(name, True, int((time.monotonic() - _t_tool) * 1000))             # O6
         if self.verify is not None and name in VERIFY_NAMES:      # harness-side check of the changed file (no approval, can't be skipped)
             try:
                 extra = await self.verify(name, args, result)

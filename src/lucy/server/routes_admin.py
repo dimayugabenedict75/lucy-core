@@ -269,3 +269,10 @@ async def disk_report(_ = Depends(_api.verify_api_key)):
     def build():
         return {"disk": _disk.report(_api._paths.RUNTIME), "databases": _dbcare.check_all(_api._paths.RUNTIME)}
     return await asyncio.to_thread(build)
+
+
+@router.get("/api/usage")
+async def usage_route(_: bool = Depends(_api.verify_api_key)):
+    """O6: tool calls, success rate and time per tool since Lucy started (server/usage_stats.py)."""
+    from lucy.server import usage_stats as _usage
+    return _usage.STATS.summary()

@@ -49,6 +49,8 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
                 if (doc.length !== 2 || !doc[1].includes('see docs/BACKUP.md')) fail('/health-panel: setup check not shown: ' + JSON.stringify(doc));
                 const disk = await page.$eval('#disk', e => e.textContent);
                 if (!disk.includes('50.0 MB in total') || !disk.includes('1 databases ok')) fail('/health-panel: disk card: ' + disk);
+                const usage = await page.$$eval('#usage tr', rows => rows.map(r => r.textContent));
+                if (usage.length !== 2 || !usage[1].includes('25% ok') || !usage[1].includes('exit 1')) fail('/health-panel: tools card: ' + JSON.stringify(usage));
                 const speed = await page.$eval('#speed', e => e.textContent);
                 if (!speed.includes('31.5 tokens/s') || !speed.includes('90% overall') || !speed.includes('only 20%')) fail('/health-panel: speed card: ' + speed);
             }

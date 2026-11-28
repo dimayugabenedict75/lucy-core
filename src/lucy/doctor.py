@@ -205,6 +205,20 @@ def check_audit(ctx):
     return PASS, f"{v['chained']} chained entries intact" + (f" (+{v['legacy']} older)" if v["legacy"] else ""), ""
 
 
+@_check("Skills and tools")
+def check_skills(ctx):
+    from lucy import skill_guard
+    r = skill_guard.review(ctx["root"], create=False)
+    pending = r["changed"] + r["new"] + r["removed"]
+    if r["missing"]:
+        return WARN, "not reviewed yet", ".\\lucy.ps1 skills  (approves the current skills and tools as the baseline)"
+    if r["changed"]:
+        return WARN, f"{len(r['changed'])} changed since you approved them: {r['changed'][0]}", ".\\lucy.ps1 skills"
+    if pending:
+        return WARN, f"{len(pending)} new/removed since the last review", ".\\lucy.ps1 skills"
+    return PASS, "no changes since the last review", ""
+
+
 @_check("Secrets")
 def check_secrets(ctx):
     from lucy import secret_store as S
@@ -248,7 +262,7 @@ def check_extras(ctx):
 
 
 CHECKS = [check_python, check_packages, check_key, check_bind, check_core, check_models, check_permissions,
-          check_seal, check_audit, check_pin, check_secrets, check_backups, check_disk, check_logs, check_databases, check_extras]
+          check_seal, check_audit, check_skills, check_pin, check_secrets, check_backups, check_disk, check_logs, check_databases, check_extras]
 
 
 def run_all(checks=None) -> list[dict]:

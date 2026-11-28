@@ -107,3 +107,13 @@ def test_no_module_defines_the_same_top_level_name_twice():
         if dup:
             bad[str(p.relative_to(ROOT))] = dup
     assert not bad, bad
+
+
+def test_lucys_own_settings_always_ask_before_changes():
+    """Phase 5 review (2026-11-29): runtime/data/llm_models.json names the program started as the model server; in
+    Full-auto only ask_paths ask, so runtime/data must be one of them (and src, ui, .core stay there too)."""
+    import yaml
+    cfg = yaml.safe_load((ROOT / ".core" / "permissions.yaml").read_text(encoding="utf-8"))
+    ask = cfg.get("ask_paths") or []
+    for need in ("{LUCY_ROOT}/runtime/data", "{LUCY_ROOT}/src", "{LUCY_ROOT}/ui", "{LUCY_ROOT}/.core"):
+        assert need in ask, need

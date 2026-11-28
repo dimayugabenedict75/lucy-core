@@ -40,6 +40,7 @@ a{color:var(--acc)}#toast{position:fixed;bottom:16px;right:16px;background:var(-
 <h2>Setup check <button id="docBtn" class="alt">Run again</button></h2><div class="card" id="doctor">loading...</div>
 <h2>Disk (runtime folder)</h2><div class="card" id="disk">loading...</div>
 <h2>Model speed</h2><div class="card" id="speed">loading...</div>
+<h2>Tools since start</h2><div class="card" id="usage">loading...</div>
 <div id="toast"></div>
 
 <script nonce="__CSP_NONCE__">
@@ -144,6 +145,18 @@ async function loadSpeed(){
   }catch(e){fill($('speed'),el('span','Speed stats failed: '+e.message,'bad'))}
 }
 $('docBtn').onclick=()=>{fill($('doctor'),el('span','checking...'));loadDoctor()};
-loadDoctor();loadDisk();loadSpeed();setInterval(loadSpeed,30000);
+// O6: tool calls, success rate, average time
+async function loadUsage(){
+  try{
+    const u=await api('/api/usage');
+    if(!u.calls){fill($('usage'),el('span','No tool calls yet since Lucy started.'));return}
+    const t=el('table');
+    for(const r of u.tools.slice(0,10)){const tr=el('tr');
+      tr.append(el('td',r.tool),el('td',`${r.calls} calls`),el('td',Math.round(r.success_rate*100)+'% ok',r.success_rate<0.7?'bad':r.success_rate<0.9?'warn':'ok'),
+                el('td',`${r.avg_ms} ms`),el('td',r.last_error||''));t.append(tr)}
+    fill($('usage'),el('div',`${u.calls} tool calls, ${Math.round(u.success_rate*100)}% succeeded`),t)
+  }catch(e){fill($('usage'),el('span','Tool stats failed: '+e.message,'bad'))}
+}
+loadDoctor();loadDisk();loadSpeed();loadUsage();setInterval(loadSpeed,30000);setInterval(loadUsage,30000);
 poll();setInterval(poll,3000);
 </script></body></html>

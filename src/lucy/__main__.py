@@ -11,6 +11,8 @@
     test [pytest args]            run the test suite
     coverage                      run the tests and show which code no test touches (needs: pip install pytest-cov)
     lint                          static checks with ruff (needs: pip install ruff)
+    skills [approve [FILE...]]    review changes to skills and self-written tools (Y6)
+    evals [--model 4b|12b]        run the behaviour evals against the running Lucy (Q1)
 """
 from __future__ import annotations
 
@@ -73,6 +75,12 @@ def main(argv: list[str] | None = None) -> int:
             sub = (rest or ["status"])[0]
             return netguard.main([{"set": "set-pin", "clear": "clear-pin"}.get(sub, "status")])
         return netguard.main([cmd])
+    if cmd == "skills":
+        from lucy import skill_guard
+        return skill_guard.main(rest)
+    if cmd == "evals":
+        from lucy import evals
+        return evals.main(rest)
     if cmd == "test":
         return _pytest(rest or ["-q"])
     if cmd == "coverage":

@@ -66,6 +66,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 {"name": "API key", "status": "PASS", "detail": "strong (not shown)", "hint": ""},
                 {"name": "Backups", "status": "WARN", "detail": "no backups", "hint": "see docs/BACKUP.md"}]}).encode(),
                 "application/json")
+        if path == "/api/usage":
+            return self._send(json.dumps({"calls": 12, "success_rate": 0.75, "tools": [
+                {"tool": "web_search", "calls": 8, "ok": 8, "failed": 0, "avg_ms": 900, "success_rate": 1.0, "last_error": ""},
+                {"tool": "run_shell_command", "calls": 4, "ok": 1, "failed": 3, "avg_ms": 2100, "success_rate": 0.25,
+                 "last_error": "Command failed: exit 1"}]}).encode(), "application/json")
         if path == "/api/llm/stats":
             return self._send(json.dumps({"calls": 5, "cache_hit_rate": 0.9, "recent_cache_hit_rate": 0.2,
                                           "gen_tokens_per_s": 31.5, "prompt_ms_avg": 400,

@@ -35,6 +35,8 @@ ask_paths:                     # changes here ALWAYS ask
   - "{LUCY_ROOT}/ui"
   - "{LUCY_ROOT}/.core"
   - "{HOME}/AppData"           # app settings and the per-user Startup folder (auto-run at login)
+  - "{LUCY_ROOT}/runtime/data"  # Lucy's own settings: llm_models.json names the program started as the model server
+                               # (Phase 5 review: in Full-auto this was writable without asking)
 
 denied_paths:                  # never read, never written: secrets, login tokens, browser data
   - "{LUCY_ROOT}/google_client_secret.json"

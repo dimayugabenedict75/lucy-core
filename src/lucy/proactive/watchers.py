@@ -179,6 +179,15 @@ def deep_checks(root: Path, runtime: Path, a: dict, now: float) -> dict:
                                   "Something edited `runtime/logs/audit.jsonl`; keep a copy and check that line.")
         except Exception:                                # noqa: BLE001
             logger.exception("audit check failed")
+    if a.get("skills", True):
+        try:
+            from lucy import skill_guard
+            r = skill_guard.review(Path(root), create=False)
+            if r["changed"]:
+                found["skills"] = (f"{len(r['changed'])} skill/tool file(s) changed since you approved them (first: "
+                                   f"`{r['changed'][0]}`). Check them, then run `.\\lucy.ps1 skills approve`.")
+        except Exception:                                # noqa: BLE001
+            logger.exception("skills check failed")
     if a.get("databases", True):
         try:
             from lucy import dbcare
