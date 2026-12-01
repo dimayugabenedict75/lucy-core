@@ -13,6 +13,9 @@
     lint                          static checks with ruff (needs: pip install ruff)
     skills [approve [FILE...]]    review changes to skills and self-written tools (Y6)
     evals [--model 4b|12b]        run the behaviour evals against the running Lucy (Q1)
+    update ZIP [--dry-run]        apply an update zip safely: backup, tests, automatic rollback (D5)
+    update rollback | list        undo the last update / show past updates
+    avatar [status|build|model F]  Lucy Avatar: what is missing, build it, copy a Live2D model in (V4)
 """
 from __future__ import annotations
 
@@ -78,6 +81,12 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "skills":
         from lucy import skill_guard
         return skill_guard.main(rest)
+    if cmd == "update":
+        from lucy import updater
+        return updater.main(rest)
+    if cmd == "avatar":
+        from lucy import avatar_setup
+        return avatar_setup.main(rest)
     if cmd == "evals":
         from lucy import evals
         return evals.main(rest)

@@ -1,6 +1,7 @@
 """lucy.server.netguard: key strength, bind rules, Host/Origin guard, session tokens, failure limiter, log scrubbing,
 approval PIN. No FastAPI needed (the middleware is tested with a tiny ASGI app)."""
 import asyncio
+import json
 import logging
 import sys
 from pathlib import Path
@@ -21,8 +22,8 @@ def test_key_is_weak(key, weak):
 
 
 def test_resolve_bind():
-    assert ng.resolve_bind({}) == ("127.0.0.1", 8090, None)                       # weak key: this PC only
-    assert ng.resolve_bind({"DEV_API_KEY": STRONG}) == ("0.0.0.0", 8090, None)
+    assert ng.resolve_bind({}) == ("127.0.0.1", 47820, None)                      # weak key: this PC only
+    assert ng.resolve_bind({"DEV_API_KEY": STRONG}) == ("0.0.0.0", 47820, None)
     assert ng.resolve_bind({"DEV_API_KEY": STRONG, "LUCY_HOST": "100.64.0.1", "LUCY_PORT": "9000"}) == \
         ("100.64.0.1", 9000, None)
     host, port, problem = ng.resolve_bind({"LUCY_HOST": "0.0.0.0"})
@@ -223,7 +224,10 @@ def test_pin_roundtrip(tmp_path):
     ng.set_pin("4821", p)
     assert ng.pin_is_set(p)
     assert ng.check_pin("4821", p) and not ng.check_pin("4822", p) and not ng.check_pin("", p)
-    assert "4821" not in p.read_text(encoding="utf-8")                            # only a salted hash is stored
+    stored = json.loads(p.read_text(encoding="utf-8"))                             # only a salted hash is stored
+    assert set(stored) == {"algo", "iterations", "salt", "hash"}
+    assert "4821" not in json.dumps({k: v for k, v in stored.items() if k not in ("salt", "hash")})
+    assert all(len(stored[k]) >= 32 and set(stored[k]) <= set("0123456789abcdef") for k in ("salt", "hash"))
     with pytest.raises(ValueError):
         ng.set_pin("12", p)
     assert ng.clear_pin(p) and not ng.clear_pin(p) and not ng.pin_is_set(p)

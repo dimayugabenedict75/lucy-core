@@ -150,7 +150,7 @@ def test_cross_site_write_with_cookie_is_refused():
     _sign_in(c)
     r = c.post("/api/memory/save", json={"fact": ""}, headers={"origin": "https://evil.example"})
     assert r.status_code == 403
-    r = c.post("/api/memory/save", json={"fact": ""}, headers={"origin": "http://lucy-pc:8090"})
+    r = c.post("/api/memory/save", json={"fact": ""}, headers={"origin": "http://lucy-pc:47820"})
     assert r.status_code == 422
 
 

@@ -59,6 +59,19 @@ def build_router(get_desk):
             raise HTTPException(404, "No such project")
         return {**p, "files": d.projects.files(pid), "notes": d.projects.notes(pid)}
 
+    @router.get("/api/projects/{pid}/changes")
+    def project_changes(pid: str):
+        """D2: uncommitted git changes in the project folder (read-only) and the review message for them."""
+        from lucy.desk import devspace
+        p = desk().projects.get(pid)
+        if not p:
+            raise HTTPException(404, "No such project")
+        if not p.get("folder"):
+            return {"repo": False, "error": "this project has no folder", "files": [], "untracked": []}
+        ch = devspace.changes(p["folder"])
+        ch["review_message"] = devspace.review_prompt(p["name"], ch) if ch["repo"] and not ch["clean"] else ""
+        return ch
+
     @router.patch("/api/projects/{pid}")
     def update_project(pid: str, body: dict):
         fields = {k: body[k] for k in ("name", "folder", "instructions") if k in body}

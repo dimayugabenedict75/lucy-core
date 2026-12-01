@@ -70,6 +70,8 @@ def test_every_router_route_is_served():
         mod = importlib.import_module(f"lucy.server.{name}")
         for r in mod.router.routes:
             path = re.sub(r"\{(\w+):\w+\}", r"{\1}", r.path)           # OpenAPI writes {path:path} as {path}
+            if not getattr(r, "methods", None):                       # WebSocket routes (V4 /avatar/ws/renderer)
+                continue                                                # are not in OpenAPI; they have no methods
             for m in r.methods:
                 assert (path, m) in served, f"{name}: {m} {r.path} is not served"
     for fn in ("mcp_status", "persona_status", "selfdev_decide", "server_restart", "root", "list_sessions"):

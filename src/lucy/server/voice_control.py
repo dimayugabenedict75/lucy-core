@@ -1,5 +1,5 @@
 """
-Voice control endpoints for the Lucy Audio Server (8091).
+Voice control endpoints for the Lucy Audio Server (port 47824, lucy/ports.py).
 
 These back the Voice toggle in the chat UI (chat.html). The browser can't
 launch a Windows .exe itself, so Lucy Core's own process does it here,
@@ -48,7 +48,8 @@ LUCY_AUDIO_EXE = os.environ.get("LUCY_AUDIO_EXE") or str(
 )
 LUCY_AUDIO_CONFIG = os.environ.get("LUCY_AUDIO_CONFIG") or str(LUCY_AUDIO_DIR / "server.json")
 LUCY_AUDIO_HOST = "127.0.0.1"
-LUCY_AUDIO_PORT = 8091
+from lucy import ports as _ports                          # noqa: E402
+LUCY_AUDIO_PORT = _ports.AUDIO
 LUCY_AUDIO_HEALTH_URL = f"http://{LUCY_AUDIO_HOST}:{LUCY_AUDIO_PORT}/health"
 
 LUCY_AUDIO_ARGS = [
@@ -59,7 +60,10 @@ LUCY_AUDIO_ARGS = [
     "--backend", "vulkan",
     "--device", "0",
     "--threads", "8",
-    "--idle-unload-ms", "300000",
+    # Keep the voice model loaded while the voice server runs (it was unloaded after 5 idle minutes, so the next
+    # reply waited for a full reload). Turning voice mode off ends the server and frees the GPU memory anyway.
+    # LUCY_TTS_IDLE_UNLOAD_MS=300000 brings the old behaviour back.
+    "--idle-unload-ms", str(int(os.environ.get("LUCY_TTS_IDLE_UNLOAD_MS", "0") or 0)),
     "--no-ui",
 ]
 
@@ -86,6 +90,35 @@ def _wait_healthy(timeout_s: float = 30.0) -> bool:
             pass
         time.sleep(1.0)
     return False
+
+
+_warm = {"state": "idle", "seconds": None, "error": ""}
+
+
+def _warm_up() -> None:
+    """Load the voice model NOW (the server loads it lazily on the first request) by speaking one short word into
+    nothing, so the first real reply does not wait for the model to load. LUCY_TTS_WARMUP=0 turns it off."""
+    import time
+    import httpx
+    t0 = time.monotonic()
+    _warm.update(state="warming", seconds=None, error="")
+    body = {"model": os.environ.get("LUCY_AUDIO_MODEL", "cielvox26"), "input": "Okay.", "response_format": "pcm",
+            "stream_format": "sse", "sample_rate": 24000}
+    try:
+        with httpx.Client(timeout=600.0) as c:
+            with c.stream("POST", f"http://127.0.0.1:{LUCY_AUDIO_PORT}/v1/audio/speech", json=body,
+                          headers={"Accept": "text/event-stream"}) as r:
+                for _ in r.iter_bytes():                  # read and throw away; the point is the load
+                    pass
+        _warm.update(state="ready", seconds=round(time.monotonic() - t0, 1))
+    except Exception as e:                                # noqa: BLE001 - warm-up is a nicety, never an error
+        _warm.update(state="failed", error=str(e)[:200])
+
+
+def _start_warm_up() -> None:
+    if os.environ.get("LUCY_TTS_WARMUP", "1").strip().lower() in ("0", "off", "false", "no"):
+        return
+    threading.Thread(target=_warm_up, daemon=True, name="lucy-tts-warmup").start()
 
 
 @router.post("/start")
@@ -117,7 +150,8 @@ def start_voice():
         # Didn't come up in time / crashed — clean up and report failure.
         stop_voice()
         return {"running": False, "error": "lucy_audio_server did not become healthy"}
-    return {"running": True}
+    _start_warm_up()                                      # load the voice model while you type
+    return {"running": True, "warming": True}
 
 
 @router.post("/stop")
@@ -141,7 +175,7 @@ def stop_voice():
 
 @router.get("/status")
 def voice_status():
-    return {"running": _is_alive()}
+    return {"running": _is_alive(), "warmup": dict(_warm)}
 
 
 LUCY_AUDIO_IMAGE_NAME = "lucy_audio_server.exe"

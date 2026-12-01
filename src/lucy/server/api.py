@@ -32,7 +32,7 @@ from lucy.server.voice_control import router as voice_router
 from lucy import paths as _paths
 from contextvars import ContextVar
 from lucy.server.llm_manager import llm                      # model switching, temperature, reasoning, KV cache
-from lucy.server.embed_manager import embed_server           # Stella embed server (port 8092): starts lazily, stops when idle
+from lucy.server.embed_manager import embed_server           # Stella embed server (port 47823): starts lazily, stops when idle
 from lucy.server.supervisor import Supervisor                # idle unload (games), crash restart
 from lucy.server import health as _health, db_migrate as _db_migrate
 from lucy.memory.semantic import SemanticIndex               # search past chats / files by meaning
@@ -45,6 +45,7 @@ from lucy.server.harness_info import build_harness_digest   # accurate map of Lu
 from lucy import proactive as _proactive                    # reminders, follow-ups, greetings (Lucy can speak first)
 from lucy import autonomy as _autonomy                      # P8: persistent job queue (tasks, schedules, budgets, parked approvals)
 from lucy import safety as _safety                          # P1: permissions, approvals, audit, undo, constitution lock
+from lucy import pc_state as _pc_state                      # E4: battery / full-screen game -> background work waits
 from lucy import mcp as _mcp                                # P4: MCP servers (tools found with tool_search, never all in the prompt)
 from lucy import desk as _desk                              # P9: projects, edit/branch, @files, plan mode, rewind, citations, research
 from lucy.desk import web as _desk_web                      # P9: its HTTP routes
@@ -163,8 +164,9 @@ async def verify_api_key(request: Request, header_key: str | None = Security(_ap
 
 # --- Core Configuration ---
 # LLM endpoint / model / temperature are live values owned by lucy.server.llm_manager (`llm`):
-#   Lucy 12B -> :8080, Lucy 4B -> :8081, chosen in Settings > Model.
-LUCY_AUDIO_TTS_URL = "http://127.0.0.1:8091/v1/audio/speech"
+#   Lucy 12B -> :47821, Lucy 4B -> :47822, chosen in Settings > Model (all ports: lucy/ports.py).
+from lucy import ports as _ports                            # noqa: E402
+LUCY_AUDIO_TTS_URL = f"http://127.0.0.1:{_ports.AUDIO}/v1/audio/speech"
 LUCY_AUDIO_MODEL = "cielvox26"
 # Playback of the TTS delta stream:
 #   "directsound" - the server plays the PCM itself through ONE persistent Windows DirectSound
@@ -173,7 +175,9 @@ LUCY_AUDIO_MODEL = "cielvox26"
 #   "browser"     - old path: PCM chunk files are sent to the web UI and played with Web Audio
 #                   (use this when you chat from a phone/another device).
 LUCY_AUDIO_PLAYBACK = os.environ.get("LUCY_AUDIO_PLAYBACK", "directsound").lower()
-LUCY_AUDIO_PREBUFFER_MS = int(os.environ.get("LUCY_AUDIO_PREBUFFER_MS", "300"))
+LUCY_AUDIO_PREBUFFER_MS = int(os.environ.get("LUCY_AUDIO_PREBUFFER_MS", "800"))   # lead before the first sound
+LUCY_AUDIO_RESUME_MS = int(os.environ.get("LUCY_AUDIO_RESUME_MS", "600"))         # lead after a real underrun
+# (the player's own default is 200: a 200 ms refill after a dry spell means another dry spell right away)
 LUCY_AUDIO_SAMPLE_RATE = 24000
 MAX_CONTEXT_TOKENS = 8192      # token budget for session history + system prompts
 MAX_CONTEXT_MESSAGES = 50      # hard ceiling on messages loaded (safety)
@@ -441,208 +445,13 @@ def _mask_token(token: str) -> str:
     return "*" * (len(token) - 4) + token[-4:]
 
 
-def _session_exists(session_id: str) -> bool:
-    with _db_lock:
-        row = _conn.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
-    return row is not None
-
-
-def _ensure_session(session_id: str):
-    with _db_lock:
-        _conn.execute(
-            "INSERT OR IGNORE INTO sessions (session_id, title, updated_at) VALUES (?, 'New Session', strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime'))",
-            (session_id,),
-        )
-        _conn.commit()
-
-
-def _fallback_session_title(content: str) -> str:
-    """Fast fallback: summarize the first message to <=10 words.
-
-    Takes the first sentence or first ~10 words, whichever is shorter.
-    This is a heuristic summary, not a raw prompt dump.
-    """
-    text = content.strip()
-    # Try to find first sentence boundary (period, exclamation, question mark)
-    truncated = text
-    for sep in ['. ', '! ', '? ']:
-        idx = text.find(sep)
-        if idx > 0:
-            truncated = text[:idx]
-            break
-    # Then trim to 10 words
-    words = truncated.strip().split()[:10]
-    return ' '.join(words).rstrip('.,;:!?')
-
-
-async def _generate_session_title(session_id: str):
-    """Generate a session title from the first user message if title is 'New Session'.
-
-    Uses the local llama.cpp model to produce a concise Claude-style summary
-    (e.g. 'Build a web scraper with Python') instead of raw truncation.
-    Falls back to truncation if the LLM is unavailable. Never blocks the chat.
-    """
-    with _db_lock:
-        row = _conn.execute(
-            "SELECT title FROM sessions WHERE session_id = ?", (session_id,)
-        ).fetchone()
-        if not row or row["title"] != "New Session":
-            return
-
-        first_msg = _conn.execute(
-            "SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY rowid ASC LIMIT 1",
-            (session_id,),
-        ).fetchone()
-        if not first_msg:
-            return
-
-        content = first_msg["content"]
-
-    # Try LLM-based title generation (fast, non-blocking)
-    title = await _llm_title_from_query(content)
-
-    if not title:
-        title = _fallback_session_title(content)
-
-    with _db_lock:
-        _conn.execute(
-            "UPDATE sessions SET title = ? WHERE session_id = ?",
-            (title, session_id),
-        )
-        _conn.commit()
-
-
-async def _llm_title_from_query(content: str) -> Optional[str]:
-    """Ask the local llama.cpp model for a concise session title.
-
-    Returns the title string, or None if the request fails.
-    Uses a short timeout so it never blocks the chat pipeline.
-    Maximum 10 words — Claude-style concise summary, not a prompt dump.
-    """
-    prompt = (
-        "You are a title-generation assistant. Summarize the user's message "
-        "as a concise session title: lowercase, 4-7 words max, "
-        "no quotes, no punctuation. Just the title.\n\n"
-        f"User message: {content.strip()}\n"
-        "Title:"
-    )
-    payload = {
-        "model": llm.model_name,
-        "messages": [
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.3,
-        "max_tokens": 32,
-        "stream": False,
-    }
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.post(
-                f"{llm.api_url}/chat/completions", json=payload
-            )
-            if resp.status_code != 200:
-                logger.warning(
-                    f"Title generation failed (HTTP {resp.status_code})"
-                )
-                return None
-            data = resp.json()
-            title = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-            title = title.strip()
-            # Clean up any stray punctuation/quotes the model added
-            title = title.strip('"\'').strip()
-            title = title.rstrip(".,;:!?")
-            # Enforce max 10 words — reject if over
-            if not title or len(title.split()) > 10 or len(title) > 80:
-                return None
-            return title
-    except Exception as e:
-        logger.debug(f"Title generation error: {e}")
-        return None
-
-
-def _get_messages(session_id: str) -> list[dict]:
-    _ensure_session(session_id)
-    with _db_lock:
-        rows = _conn.execute(
-            "SELECT role, content, created_at FROM messages WHERE session_id = ? ORDER BY rowid ASC",
-            (session_id,),
-        ).fetchall()
-    return [{"role": r["role"], "content": r["content"], "timestamp": r["created_at"]} for r in rows]
-
-
-def _get_messages_full(session_id: str) -> list[dict]:
-    """Messages for the web UI: like _get_messages, plus each message's attachments (files, images, stickers)."""
-    with _db_lock:
-        rows = _conn.execute(
-            "SELECT rowid AS rid, role, content, created_at, attachments FROM messages WHERE session_id = ? ORDER BY rowid ASC",
-            (session_id,),
-        ).fetchall()
-    out, all_shas = [], set()
-    for r in rows:
-        atts = []
-        if r["attachments"]:
-            try:
-                atts = json.loads(r["attachments"])
-            except (ValueError, TypeError):
-                atts = []
-        all_shas.update(a.get("sha") for a in atts if a.get("sha"))
-        out.append({"id": r["rid"], "role": r["role"], "content": r["content"], "timestamp": r["created_at"], "attachments": atts})
-    alive = _library.existing_shas(all_shas)
-    for m in out:
-        for a in m["attachments"]:
-            if a.get("sha"):
-                a["missing"] = a["sha"] not in alive
-    return out
-
-
-def _append_message(session_id: str, role: str, content: str, attachments: list | None = None) -> int:
-    """Store one message. `attachments` = records from the Library (or sticker references). Returns its rowid."""
-    _ensure_session(session_id)
-    atts = [a for a in (attachments or []) if a]
-    with _db_lock:
-        cur = _conn.execute(
-            # created_at is written explicitly (PC local clock): an older database keeps its old column DEFAULT,
-            # which was UTC, and CREATE TABLE IF NOT EXISTS never rewrites it
-            "INSERT INTO messages (session_id, role, content, created_at, attachments) VALUES (?, ?, ?, ?, ?)",
-            (session_id, role, content, _now_str(), json.dumps(atts, ensure_ascii=False) if atts else None),
-        )
-        rowid = cur.lastrowid
-        _conn.execute(
-            f"UPDATE sessions SET updated_at = strftime('%Y-%m-%d %H:%M:%S', 'now', '{_get_tz_modifier()}') WHERE session_id = ?",
-            (session_id,),
-        )
-        _conn.commit()
-    if atts:
-        _library.add_refs(session_id, rowid, "user" if role == "user" else "assistant", atts)
-    return rowid
-
-
-def _list_sessions_db(include_messages: bool = False, hide_empty: bool = False) -> dict:
-    """Session list for the sidebar. Messages are NOT loaded unless asked (the UI fetches them per session)."""
-    with _db_lock:
-        rows = _conn.execute(
-            "SELECT s.session_id, s.title, COUNT(m.rowid) AS message_count, s.updated_at FROM sessions s "
-            "LEFT JOIN messages m ON s.session_id = m.session_id GROUP BY s.session_id ORDER BY s.updated_at DESC"
-        ).fetchall()
-    out = {}
-    for r in rows:
-        if hide_empty and not r["message_count"]:
-            continue                      # an unused "New Session" is not a conversation yet
-        entry = {"title": r["title"], "message_count": r["message_count"], "updated_at": r["updated_at"]}
-        if include_messages:
-            entry["messages"] = _get_messages(r["session_id"])
-        out[r["session_id"]] = entry
-    return out
-
-
-def _delete_session_db(session_id: str) -> bool:
-    with _db_lock:
-        cur = _conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
-        _conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-        _conn.commit()
-        deleted = cur.rowcount > 0
-    _library.delete_session(session_id)       # drop cached files that only this session used
-    return deleted
+# Session DB helpers (create, list, read, append, delete, titles) live in sessions_db.py (A4 slice 1).
+from lucy.server import sessions_db as _sessions_db  # noqa: E402  (uses _conn, _db_lock, _library above at call time)
+from lucy.server.sessions_db import (_session_exists, _ensure_session, _fallback_session_title,  # noqa: E402,F401
+                                     _generate_session_title, _llm_title_from_query, _get_messages,
+                                     _get_messages_full, _append_message, _list_sessions_db, _delete_session_db,
+                                     _search_messages, _update_session, _import_session,
+                                     _is_temp_session, _purge_temp_sessions, TEMP_PREFIX)
 
 # --- Instantiating Core Systems ---
 _memory_manager = MemoryManager()
@@ -881,14 +690,48 @@ def _get_native_player():
             logger.warning("DirectSound playback unavailable (needs Windows + 'pip install sounddevice'); "
                            "falling back to browser playback")
             return None
-        _NATIVE_PLAYER = DirectSoundPlayer(LUCY_AUDIO_SAMPLE_RATE, 1, prebuffer_ms=LUCY_AUDIO_PREBUFFER_MS)
+        _NATIVE_PLAYER = DirectSoundPlayer(LUCY_AUDIO_SAMPLE_RATE, 1, prebuffer_ms=LUCY_AUDIO_PREBUFFER_MS,
+                                           resume_ms=LUCY_AUDIO_RESUME_MS)
         _NATIVE_PLAYER.on_event = lambda ev: logger.info(f"DirectSound: {ev}")
     except Exception as e:
         logger.warning(f"DirectSound player init failed ({e}); falling back to browser playback")
     return _NATIVE_PLAYER
 
 
-async def _stream_tts_to_sse(text: str, voice: str = "frieren") -> Iterator[str]:
+# E1 barge-in: POST /api/tts/hush bumps this; speech that started before the bump stops (the rest of that reply is
+# silent, its text still arrives). The browser calls it when you press the mic while Lucy talks.
+_TTS_HUSH = {"seq": 0}
+
+
+def _hush_player(player) -> None:
+    """Drop what the DirectSound player still has queued, if it can (lucy_player API: first method that exists)."""
+    for name in ("stop", "flush", "clear", "abort", "reset"):
+        fn = getattr(player, name, None)
+        if callable(fn):
+            try:
+                fn()
+                return
+            except Exception as e:                                       # noqa: BLE001
+                logger.debug(f"player.{name}() failed: {e}")
+
+
+def _end_speech() -> None:
+    """The reply has nothing more to say: the DirectSound player plays out its queue and goes idle (voice pipeline)."""
+    player = _NATIVE_PLAYER if "_NATIVE_PLAYER" in globals() else None
+    if player is not None:
+        player.end_of_stream()
+
+
+# Streaming knobs for Lucy Audio, sent as request "options" only when set. Unset = the model's defaults (8 / 8).
+# 6 / 12 was tried on 2026-12-01 and measured 3x slower on this PC (real-time factor 2.1: 480 ms of audio every
+# 1.3 s), so they are not the default; deltastream_chunks.log shows the effect of any change.
+_TTS_STREAM_OPTIONS = {k: int(v) for k, v in (
+    ("stream_frames_per_event", os.environ.get("LUCY_TTS_FRAMES_PER_EVENT")),
+    ("stream_lookahead_margin", os.environ.get("LUCY_TTS_LOOKAHEAD"))) if v and v.strip().isdigit()}
+
+
+async def _stream_tts_to_sse(text: str, voice: str = "frieren", end: bool = True,
+                             browser: bool = False) -> Iterator[str]:
     """Connect to Lucy Audio's SSE streaming endpoint and play / yield the PCM deltas.
 
     DirectSound mode: every delta goes straight into the persistent DirectSound player and this
@@ -900,7 +743,9 @@ async def _stream_tts_to_sse(text: str, voice: str = "frieren") -> Iterator[str]
     import httpx
     from pathlib import Path
 
-    player = _get_native_player()
+    # browser=True (Lucy Avatar is open): the PAGE plays the voice, so the avatar's mouth follows exactly what is heard
+    player = None if browser else _get_native_player()
+    hush0, hushed = _TTS_HUSH["seq"], False
     try:
         from lucy_player import ChunkLog
     except ImportError:
@@ -925,6 +770,8 @@ async def _stream_tts_to_sse(text: str, voice: str = "frieren") -> Iterator[str]
         "stream_format": "sse",
         "sample_rate": LUCY_AUDIO_SAMPLE_RATE,
     }
+    if _TTS_STREAM_OPTIONS:
+        request_body["options"] = dict(_TTS_STREAM_OPTIONS)
 
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
@@ -955,6 +802,10 @@ async def _stream_tts_to_sse(text: str, voice: str = "frieren") -> Iterator[str]
                                     ev = json.loads(payload)
                                 except json.JSONDecodeError:
                                     continue
+                                if _TTS_HUSH["seq"] != hush0:          # E1: you started talking
+                                    hushed = True
+                                    clog.error("hushed (barge-in)")
+                                    return
                                 if ev.get("type") == "speech.audio.delta":
                                     audio_b64 = ev.get("audio", "")
                                     if audio_b64:
@@ -976,15 +827,20 @@ async def _stream_tts_to_sse(text: str, voice: str = "frieren") -> Iterator[str]
                                     clog.error(str(err_msg))
                                     return
     except httpx.ConnectError:
-        logger.warning("Lucy Audio server not reachable on 8091 — is voice mode on?")
-        clog.error("connect error: Lucy Audio server not reachable on 8091")
+        logger.warning(f"Lucy Audio server not reachable on {_ports.AUDIO} — is voice mode on?")
+        clog.error(f"connect error: Lucy Audio server not reachable on {_ports.AUDIO}")
     except Exception as e:
         logger.error(f"Lucy Audio stream exception: {e}")
         clog.error(repr(e))
     finally:
         clog.done()                    # no-op if a summary/error was already written
         if player is not None:
-            player.end_of_stream()     # play out whatever is queued, even if short or truncated
+            if hushed or _TTS_HUSH["seq"] != hush0:
+                _hush_player(player)   # barge-in: drop the queue instead of playing it out
+                player.end_of_stream()
+            elif end:
+                player.end_of_stream() # play out whatever is queued, even if short or truncated
+            # end=False (voice pipeline): more pieces follow; _end_speech() ends it once, so no re-buffering
 
 
 # Which chat session the running reply belongs to (so search_conversations can skip it).
@@ -1020,7 +876,8 @@ def _run_memory_tool(tool_name: str, args: dict) -> str:
         rid = args.get("replaces_id")
         result = _memory_manager.save_memory(
             content, category=str(args.get("category") or "fact"), importance=args.get("importance", 3),
-            source="agent", replaces_id=rid if rid not in ("", None, 0) else None)
+            source="agent", replaces_id=rid if rid not in ("", None, 0) else None,
+            session_id=_current_session.get())                     # C1: the review queue links back to this chat
         if result.get("status") in ("saved", "updated"):
             sid = _current_session.get()
             if sid:
@@ -1141,181 +998,12 @@ async def health_check():
     return {"status": api_status, "llama_server": "online" if llama_online else "offline"}
 
 
-def _prompt_order() -> str:
-    order = os.environ.get("LUCY_PROMPT_ORDER", "static_first").strip().lower()
-    return order if order in ("static_first", "late", "legacy") else "static_first"
-
-
-def _build_messages(session_id: str, user_message: str, image_paths: List[str] = None) -> List[Dict[str, Any]]:
-    """Build the full message list for the llama-server request."""
-    persona = {"role": "system", "content": _persona_text()}
-    facts = digest = skills = None        # facts + skills change with every message: see the assembly below
-
-    # Inject long-term memory
-    try:
-        memory_context = _memory_manager.get_contextual_memory(user_message)
-        if memory_context:
-            facts = {"role": "system", "content": f"[USER FACTS]: {memory_context}"}
-    except Exception as e:
-        logger.warning(f"Failed to retrieve memory context: {e}")
-
-    memory_rules = {"role": "system", "content": (
-        "MEMORY: You have persistent memory that survives across conversations; [USER FACTS] (if shown) "
-        "is what you already remember. On your own initiative - never ask permission and keep any "
-        "mention of it to a few words - call `remember` when the user shares a lasting preference, a "
-        "fact about themselves or their setup, a project detail, a decision, a correction, or a standing "
-        "instruction ('from now on', 'always', 'never'). One short self-contained sentence per memory. "
-        "If something you remember changed, pass replaces_id (find it with `recall_memory`) instead of "
-        "adding a conflicting memory. Never store passwords, tokens or API keys, or temporary one-off "
-        "details. When the user refers to an earlier conversation ('last time', 'we talked about', "
-        "'what did I say about') or you lack background you need, call `search_conversations` (past "
-        "chats) or `recall_memory` BEFORE answering instead of guessing. Only say you saved or "
-        "remembered something if the tool call succeeded. SELF: when the user corrects how you talk or act, or you "
-        "notice a lasting pattern about yourself or them, call `update_self` (one short line plus the reason); it "
-        "shows up as [SELF] in your prompt and never changes your rules."
-    )}
-
-    try:                                   # accurate map of Lucy Core: paths, files, tools, stickers, how to edit
-        digest = {"role": "system", "content": build_harness_digest(TOOLS, _paths.ROOT, SAFE_ROOT)}
-    except Exception as e:
-        logger.warning(f"Failed to build harness digest: {e}")
-
-    # Inject relevant skills
-    try:
-        relevant_skills = _skills_manager.get_relevant_skills(user_message)
-        if relevant_skills:
-            skill_instructions = "\n".join([f"[{s['name']}]: {s['instructions']}" for s in relevant_skills])
-            skills = {"role": "system", "content": f"[ACTIVE SKILLS]: {skill_instructions}"}
-    except Exception as e:
-        logger.warning(f"Failed to retrieve skills: {e}")
-
-    # --- Tool usage guidance (Fix 2 reinforcement) ---
-    # Reinforce that edit/update/patch all map to edit_local_file,
-    # and edit should always be called (not just narrated) when the user
-    # asks to modify an existing file.
-    tool_rules = {"role": "system", "content": (
-        "TOOL USAGE RULES: (1) write_local_file — for creating NEW files only. "
-        "(2) edit_local_file — for modifying EXISTING files. "
-        "When the user says 'edit', 'update', 'patch', 'modify', or 'change' a file, "
-        "ALWAYS call edit_local_file. Do not narrate edits without calling the tool. "
-        "edit_local_file does partial string replacement — use it to change specific "
-        "sections without rewriting the whole file. "
-        "(3) read_local_file — for viewing file contents. "
-        "When you need to know what's in a file, call read_local_file first, "
-        "then use edit_local_file with the correct old_string. "
-        "(4) REMINDERS & FOLLOW-UPS: when the user asks to be reminded of something, or you say you will "
-        "remind them or check back later, CALL set_reminder (plain reminder) or schedule_task (you run a "
-        "read-only task later and report) - never just promise, and only say it is set after the tool "
-        "confirms. Messages you send on your own initiative (reminders, greetings, check-ins) appear in the "
-        "chat as your own earlier messages. If the user wants fewer of them, call proactive_control. "
-        "(5) FINISH WHAT YOU START: work on the user's request until it is completely done. Never end a reply by "
-        "saying what you are about to do ('I'll send the file', 'Now I will edit...') - do it, by calling the tool "
-        "in that same turn. If a step needs a file sent, send it with send_file; if it needs an edit, call "
-        "edit_local_file. If a tool fails or something blocks you, do not stop and do not give up: read the error, "
-        "and try another way (a corrected path, a smaller edit, write_local_file, run_shell_command, a different "
-        "search). Say you are blocked only after trying at least two different approaches, and then still finish "
-        "everything else. Never repeat a sentence you already wrote. Only give your final answer once the whole "
-        "task is done."
-    )}
-
-    # Prompt order = KV-cache reuse. llama-server only re-reads the part of the prompt that changed since the last
-    # request, counted from the START. So the parts that never change come first and what changes every message
-    # (recalled facts, matching skills) comes after them. LUCY_PROMPT_ORDER: static_first (default) | late (facts and
-    # skills ride on the last user message, so even the history stays cached) | legacy (the old order).
-    project_msg = None                     # P9: the chat's project (folder, instructions, files, notes) - stable per chat
-    try:
-        _proj = _desk_ctx.projects.project_of(session_id)
-        _pb = _desk_ctx.projects.prompt_block(_proj["id"]) if _proj else ""
-        if _pb:
-            project_msg = {"role": "system", "content": _pb}
-    except Exception as e:
-        logger.warning(f"Failed to build the project block: {e}")
-
-    order = _prompt_order()
-    if order == "legacy":
-        messages = [m for m in (persona, facts, memory_rules, digest, skills, tool_rules, project_msg) if m]
-    else:
-        messages = [m for m in (persona, memory_rules, digest, tool_rules, project_msg) if m]
-        if order != "late":
-            messages += [m for m in (facts, skills) if m]
-    late_context = [m["content"] for m in (facts, skills) if m] if order == "late" else []
-
-    # Session history (limit to last N messages to avoid context overflow)
-    # Lucy can now speak first, so stored history may hold two assistant messages in a row: repair for the template
-    _hist = _get_messages(session_id)
-    messages.extend(_proactive.normalize_history(_hist[-MAX_CONTEXT_MESSAGES:], truncated=len(_hist) > MAX_CONTEXT_MESSAGES))
-    # The clock goes on the LAST message only, and only when the message is about time (keeps the KV cache valid, avoids noise)
-    _note = _proactive.now_note() if _proactive.wants_clock(user_message) else ""
-    if _note:
-        user_message = f"{user_message}\n\n[Harness note - internal, do not mention or quote it] {_note}"
-
-    if late_context:
-        user_message = (f"{user_message}\n\n[Harness note - internal, do not mention or quote it] Context for this "
-                        "message:\n" + "\n".join(late_context))
-
-    # New user message — embed images as multimodal content if present
-    image_paths = image_paths or []
-    if image_paths:
-        content = [{"type": "text", "text": user_message}]
-        for img_path in image_paths:
-            img = Path(img_path)
-            if img.exists():
-                mime_map = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-                           ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp"}
-                mime = mime_map.get(img.suffix.lower(), "image/png")
-                img_b64 = base64.b64encode(img.read_bytes()).decode("utf-8")
-                data_url = f"data:{mime};base64,{img_b64}"
-                content.append({"type": "image_url", "image_url": {"url": data_url}})
-        messages.append({"role": "user", "content": content})
-    else:
-        messages.append({"role": "user", "content": user_message})
-    return messages
-
-
-async def _generate_once(messages: List[Dict[str, Any]], stream: bool) -> Any:
-    """Send one request to llama-server. Returns either a streaming response or full JSON.
-    
-    Retries once on 503 (llama-server busy starting up or handling another request).
-    """
-    payload = {
-        "model": llm.model_name,
-        "messages": messages,
-        "temperature": llm.temperature,
-        "max_tokens": 2048,
-        "tools": TOOLS,
-        "tool_choice": "auto",
-        **llm.request_extras(),
-    }
-    if stream:
-        payload["stream"] = True
-        payload["stream_options"] = {"include_usage": True}
-    else:
-        payload["stream"] = False
-
-    max_retries = 1
-    for attempt in range(max_retries + 1):
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            if stream:
-                resp = await client.stream("POST", f"{llm.api_url}/chat/completions", json=payload)
-                # Check if the stream response started with an error
-                # (client.stream returns 200, but the first SSE line may contain an error)
-                return resp
-            else:
-                resp = await client.post(f"{llm.api_url}/chat/completions", json=payload)
-                if resp.status_code == 503 and attempt < max_retries:
-                    logger.warning(f"llama-server returned 503 (busy), retrying... (attempt {attempt + 1}/{max_retries})")
-                    await asyncio.sleep(1.0)
-                    continue
-                return resp
-    return resp
-
-
-async def _collect_full_response(messages: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Non-streaming request that returns the full JSON response."""
-    resp = await _generate_once(messages, stream=False)
-    if resp.status_code != 200:
-        return {"error": "Failed to connect to brain", "status": resp.status_code}
-    return resp.json()
+# Chat engine (prompt building, model calls, tools per turn, streaming, research) lives in chat_engine.py (A4 slice 2).
+from lucy.server import chat_engine as _chat_engine  # noqa: E402  (reads api names at call time)
+from lucy.server.chat_engine import (  # noqa: E402,F401
+    _prompt_order, _build_messages, _generate_once, _collect_full_response, _tool_to_activity, _tool_names,
+    _clean_text_for_tts, _wait_for_previous_reply, _agent_trace, _sticky_tool_names, _note_added_tools,
+    _mcp_for_turn, _user_tools_for_turn, _tools_for_turn, _stream_response, _stream_research)
 
 
 # --- Activity Indicator Helpers ---
@@ -1333,73 +1021,6 @@ _OFFICE_ACTIVITY = {"docx_create": "write", "xlsx_create": "write", "pptx_create
                     "docx_edit": "edit", "xlsx_edit": "edit", "pptx_edit": "edit", "office_read": "read", "office_render": "analyze"}
 
 
-def _tool_to_activity(tool_name: str, args: dict) -> str:
-    """Map a tool name + its args to a 'prefix:detail' activity label for the
-    frontend (e.g. 'write:reset.py', 'search:latest iPhone'). The frontend
-    splits on the first ':' and looks up a human label for the prefix, so any
-    tool added here with a new prefix should get a matching entry added to
-    the `labels` map in chat.html."""
-    if tool_name == "edit_local_file" and args.get("file_path"):
-        return f"edit:{args['file_path']}"
-    if tool_name == "write_local_file" and args.get("file_path"):
-        return f"write:{args['file_path']}"
-    if tool_name == "read_local_file" and args.get("file_path"):
-        return f"read:{args['file_path']}"
-    if tool_name == "list_local_files" and args.get("dir_path"):
-        return f"list:{args['dir_path']}"
-    if tool_name == "find_file" and args.get("file_name"):
-        return f"search:{args['file_name']}"
-    if tool_name == "run_shell_command" and args.get("command"):
-        return f"run:{_truncate(args['command'])}"
-    if tool_name == "send_file" and args.get("file_path"):
-        return f"send:{args['file_path']}"
-    if tool_name in _OFFICE_ACTIVITY and args.get("path"):
-        return f"{_OFFICE_ACTIVITY[tool_name]}:{args['path']}"
-    if tool_name == "web_search" and args.get("query"):
-        return f"search:{_truncate(args['query'])}"
-    if tool_name == "web_extract" and args.get("urls"):
-        return f"read:{_truncate(', '.join(args['urls'][:2]))}"
-    if tool_name == "analyze_image" and args.get("image_path"):
-        return f"analyze:{args['image_path']}"
-    if tool_name == "send_tts" and args.get("text"):
-        return f"speak:{_truncate(args['text'], 40)}"
-    if tool_name == "send_sticker" and args.get("emotion"):
-        return f"send:{args['emotion']} sticker"
-    if tool_name == "remember" and args.get("content"):
-        return f"remember:{_truncate(args['content'], 40)}"
-    if tool_name == "recall_memory" and args.get("query"):
-        return f"recall:{_truncate(args['query'])}"
-    if tool_name == "search_conversations" and args.get("query"):
-        return f"history:{_truncate(args['query'])}"
-    if tool_name == "cua_cursor" and args.get("action"):
-        if args["action"] == "move":
-            return f"cursor:move({args.get('x','?')},{args.get('y','?')})"
-        return f"cursor:{args['action']}"
-    if tool_name == "cua_mouse" and args.get("action"):
-        if args["action"] == "click":
-            return f"mouse:click({args.get('x','?')},{args.get('y','?')})"
-        elif args["action"] == "drag":
-            return f"mouse:drag({args.get('x1','?')},{args.get('y1','?')}"
-        return f"mouse:{args['action']}"
-    if tool_name == "cua_keyboard" and args.get("action"):
-        if args["action"] == "hotkey":
-            return f"keys:{','.join(args.get('keys', []))}"
-        elif args["action"] == "type":
-            return f"type:{_truncate(args.get('text',''), 40)}"
-        return f"keys:{args['action']}"
-
-    if tool_name == "set_reminder" and args.get("message"):
-        return f"remember:reminder: {_truncate(args['message'], 32)}"
-    if tool_name == "schedule_task" and args.get("task"):
-        return f"remember:follow-up: {_truncate(args['task'], 32)}"
-
-    # No usable detail in args — fall back to a plain category label.
-    _reg_spec = _tool_registry.default.get(tool_name)
-    if _reg_spec is not None:
-        return _reg_spec.label
-    return tool_name  # last resort: raw tool name
-
-
 # --- Stop / queued-message support ---
 # The UI can abort a reply mid-stream and immediately send the next message.
 # This marks "the previous reply for this session is still running / cleaning
@@ -1408,25 +1029,6 @@ def _tool_to_activity(tool_name: str, args: dict) -> str:
 _session_inflight: Dict[str, asyncio.Event] = {}
 
 import re
-
-def _tool_names() -> tuple:
-    return tuple(t["function"]["name"] for t in TOOLS)
-
-
-def _clean_text_for_tts(text: str) -> str:
-    """Final cleanup of text before it is spoken: tool-call chatter ("Action: ..."), MEDIA: markers,
-    file paths, URLs, code blocks, markdown and emoji are removed. See lucy.server.tts_filter."""
-    return clean_for_speech(text, _tool_names())
-
-
-
-async def _wait_for_previous_reply(session_id: str, timeout: float = 5.0):
-    prev = _session_inflight.get(session_id)
-    if prev is not None and not prev.is_set():
-        try:
-            await asyncio.wait_for(prev.wait(), timeout=timeout)
-        except asyncio.TimeoutError:
-            logger.warning(f"Previous reply for session {session_id} did not finish within {timeout}s; continuing.")
 
 
 class _Brain:
@@ -1468,607 +1070,13 @@ _AGENT_TRACE_PATH = _paths.RUNTIME / "logs" / "agent_trace.jsonl"
 _trace_lock = threading.Lock()
 
 
-def _agent_trace(entry: dict) -> None:
-    """One JSON line per tool call / retry / turn summary: runtime/logs/agent_trace.jsonl."""
-    try:
-        _AGENT_TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with _trace_lock:
-            if _AGENT_TRACE_PATH.exists() and _AGENT_TRACE_PATH.stat().st_size > 5_000_000:
-                _AGENT_TRACE_PATH.replace(_AGENT_TRACE_PATH.with_suffix(".jsonl.1"))
-            with open(_AGENT_TRACE_PATH, "a", encoding="utf-8") as f:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except OSError:
-        pass
-
-
 # The tool list is part of the prompt (the chat template puts it at the very start), so a list that flips every turn throws
 # the whole KV cache away. Keep it stable: fixed order, and tools picked in the last 3 turns of a chat stay in the list.
 _RECENT_TOOLS: Dict[str, list] = {}
 _STICKY_TURNS = 3
 
 
-def _sticky_tool_names(session_id: str | None, names: list) -> set:
-    hist = _RECENT_TOOLS.setdefault(session_id or "_", [])
-    hist.append(list(names))
-    del hist[:-_STICKY_TURNS]
-    while len(_RECENT_TOOLS) > 200:
-        _RECENT_TOOLS.pop(next(iter(_RECENT_TOOLS)))
-    return set().union(*hist)
-
-
-def _note_added_tools(session_id: str | None, names: list) -> None:
-    """Tools the model pulled in mid-turn (tool_search / by name) stay available for the next turns."""
-    hist = _RECENT_TOOLS.setdefault(session_id or "_", [[]])
-    hist[-1] = sorted(set(hist[-1]) | set(names))
-
-
-def _mcp_for_turn():
-    """(schemas of the enabled MCP tools, search keywords, core names, more-hint fn, hint text). They only reach the
-    catalog (tool_search / auto-add); a tool enters the prompt when the model asked for it. Never breaks a chat."""
-    try:
-        m = _mcp.get()
-        tools = m.catalog_schemas()
-        return tools, m.keywords(), m.core_names(), m.more_hint, m.hint()
-    except Exception as e:                                   # noqa: BLE001
-        logger.warning(f"MCP tools unavailable this turn: {e}")
-        return [], {}, set(), None, ""
-
-
-def _user_tools_for_turn():
-    """(schemas, search keywords) of Lucy's own enabled tools (P7 Lane A). Catalog only, like MCP. Never breaks a chat."""
-    try:
-        from lucy import selfdev as _selfdev
-        m = _selfdev.get_tools()
-        return m.schemas(), m.keywords()
-    except Exception as e:                                   # noqa: BLE001
-        logger.warning(f"user tools unavailable this turn: {e}")
-        return [], {}
-
-
-def _tools_for_turn(messages: List[Dict[str, Any]], skill_list: list[dict] | None = None, session_id: str | None = None):
-    """(tools shown to the model this turn, catalog of every tool for tool_search / auto-add).
-
-    Small models get worse as the tool list grows, so only a few schemas are shown (see lucy.tools.routing); the rest are one
-    tool_search away. LUCY_TOOL_ROUTING=0 turns this off (all tools every turn, like before)."""
-    if os.environ.get("LUCY_TOOL_ROUTING", "1").strip().lower() in ("0", "false", "off", "no"):
-        return (_resolve_skills_to_tools(skill_list) if skill_list else TOOLS), None
-    last_user = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None)
-    text = _routing._text_of(messages[last_user].get("content")) if last_user is not None else ""
-    history = messages[:last_user] if last_user is not None else []
-    names = _routing.select_tools(text, history, available=TOOL_REGISTRY)
-    if skill_list:                                           # skills can still pull their tools in
-        names += [t["function"]["name"] for t in _resolve_skills_to_tools(skill_list) if t["function"]["name"] not in names]
-    keep = _sticky_tool_names(session_id, names)
-    mcp_tools, mcp_kw, mcp_core, mcp_more, mcp_hint = _mcp_for_turn()
-    user_tools, user_kw = _user_tools_for_turn()
-    names_in_tools = {t["function"]["name"] for t in TOOLS}
-    user_tools = [t for t in user_tools if t["function"]["name"] not in names_in_tools]
-    shown = ([t for t in TOOLS if t["function"]["name"] in keep]                 # TOOLS order = stable prompt
-             + [t for t in mcp_tools if t["function"]["name"] in keep]           # MCP tools the model pulled in recently
-             + [t for t in user_tools if t["function"]["name"] in keep]          # P7: Lucy's own tools, same rule
-             + [_routing.tool_search_schema(mcp_hint)])
-    return shown, _routing.ToolCatalog(TOOLS + mcp_tools + user_tools, keywords={**user_kw, **mcp_kw}, core=mcp_core,
-                                       more=mcp_more, live=lambda: _user_tools_for_turn()[0])
-
-
-async def _stream_response(messages: List[Dict[str, Any]], temperature: float | None = None, skill_list: list[dict] = None, voice_mode: bool = False, session_id: str | None = None, plan_mode: bool = False):
-    """Stream a response from llama-server, handling tool calls in a loop.
-
-    The loop itself lives in lucy.server.agent_loop (retries, tool validation, timeouts, loop and
-    empty-reply protection, context budget...). This wrapper turns its events into the SSE stream
-    and does the incremental voice (TTS) work.
-
-    Emits SSE lines: {content}, {activity}, {media}, {error}, and finally [METRICS]{json}.
-    """
-    import time as _time_mod
-    _start_time = _time_mod.time()
-    _full_response_text = ""
-    _tts_voice = "frieren"
-    _tts_buffer = ""  # accumulates sentence fragments during streaming
-    _stats: dict = {}
-
-    _current_session.set(session_id)          # lets search_conversations skip the live conversation
-    _refresh_sticker_tool()                   # new sticker files are picked up without a restart
-    if temperature is None:
-        temperature = llm.temperature          # Settings > Model value (preset per model)
-    _halt = _safety.get().halt_reason()       # constitution files changed without the user sealing them
-    if _halt:
-        yield f"data: {json.dumps({'error': _halt})}\n\n"
-        return
-    available_tools, _catalog = _tools_for_turn(messages, skill_list, session_id)
-    if _catalog is not None and _routing.coding_mode(t["function"]["name"] for t in available_tools):
-        messages = list(messages)             # coding turn: add the short work-method note after the stable system blocks
-        _at = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
-        messages.insert(_at, {"role": "system", "content": _routing.CODING_ADDENDUM})
-    if _catalog is not None and _routing.office_mode(t["function"]["name"] for t in available_tools):
-        messages = list(messages)             # Word / Excel / PowerPoint / PDF turn: add the office guidance (.core/skills/definitions/office/SKILL.md)
-        _at = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
-        messages.insert(_at, {"role": "system", "content": _routing.office_guidance()})
-    if plan_mode:                         # P9 plan mode: look things up and write a plan; nothing is changed until the user approves
-        _spec_tier = lambda n: getattr(_tool_registry.default.get(n), "tier", None)      # noqa: E731
-        available_tools = _desk.plan.filter_tools(available_tools, _spec_tier)
-        _catalog = None
-        messages = _desk.plan.with_note(messages)
-    _tts_filter = TTSStreamFilter(_tool_names())    # strips tool calls, paths, MEDIA: ... (all tools, not just the ones shown)
-    _sources = _desk.sources.SourceCollector()      # P9: pages this turn read -> numbered Sources list under the answer
-
-    async def _run_tool(name, args):
-        res = await execute_tool_call(name, args)   # looked up at call time
-        if name in ("web_search", "web_extract"):
-            try:
-                _sources.add(name, args, res if isinstance(res, str) else str(res))
-            except Exception:                       # noqa: BLE001  (citations must never break a turn)
-                pass
-        return res
-
-    agent = AgentLoop(
-        brain=_BRAIN, tools=available_tools,
-        execute=_run_tool,
-        activity_for=_tool_to_activity, count_tokens=_count_tokens, temperature=temperature,
-        cfg=LoopConfig(max_rounds=MAX_TOOL_ROUNDS, max_tokens=LUCY_MAX_TOKENS, tool_timeout=LUCY_TOOL_TIMEOUT,
-                       ctx_tokens=int(llm.cfg.get("context_length", 100000)), http_timeout=LUCY_TIMEOUT,
-                       plan_tool=not plan_mode),
-        trace=_agent_trace, session_id=session_id, tool_catalog=_catalog,
-        on_tools_added=lambda names: _note_added_tools(session_id, names),
-        gate=_safety.get().gate_for(session_id))    # may pause the turn to show an approval card
-
-    async def _speak(text: str):
-        """Yield SSE lines that speak `text` through Lucy Audio (voice mode)."""
-        clean = _clean_text_for_tts(text)
-        if clean:
-            yield f"data: {json.dumps({'activity': 'speak'})}\n\n"
-            async for media_event in _stream_tts_to_sse(clean, _tts_voice):
-                if media_event.startswith("MEDIA:"):
-                    media_path = media_event.split(" ", 1)[0].replace("MEDIA:", "")
-                    yield f"data: {json.dumps({'media': media_path})}\n\n"
-        yield f"data: {json.dumps({'activity': None})}\n\n"
-
-    async for ev in agent.run(messages):
-        if ev.kind == "content":
-            _full_response_text += ev.data
-            if voice_mode:
-                _tts_buffer += _tts_filter.feed(ev.data)      # the chat shows everything; the voice only speech
-            yield f"data: {json.dumps({'content': ev.data})}\n\n"
-            # Incremental TTS: speak each finished sentence while the model is still generating.
-            if voice_mode and re.search(r'[。．！？！？.!?…\n]\s*$', _tts_buffer):
-                chunk, _tts_buffer = _tts_buffer.strip(), ""
-                if chunk:
-                    async for line in _speak(chunk):
-                        yield line
-        elif ev.kind == "activity":
-            if voice_mode:                    # a round just ended (tools are about to run): speak what's pending
-                _tts_buffer += _tts_filter.flush()
-                if _tts_buffer.strip():
-                    chunk, _tts_buffer = _tts_buffer.strip(), ""
-                    async for line in _speak(chunk):
-                        yield line
-            yield f"data: {json.dumps({'activity': ev.data})}\n\n"
-        elif ev.kind == "media":
-            yield f"data: {json.dumps({'media': ev.data})}\n\n"
-        elif ev.kind in ("approval_request", "approval_resolved"):
-            yield f"data: {json.dumps({ev.kind: ev.data})}\n\n"
-        elif ev.kind == "error":
-            yield f"data: {json.dumps(ev.data)}\n\n"
-            return
-        elif ev.kind == "metrics":
-            _stats = ev.data
-
-    # --- Final TTS for any remaining buffered text (voice_mode) ---
-    # Catches the last sentence fragment that didn't end with punctuation.
-    if voice_mode:
-        _tts_buffer += _tts_filter.flush()
-    if voice_mode and _tts_buffer.strip():
-        async for line in _speak(_tts_buffer.strip()):
-            yield line
-
-    try:                                               # P9 citations (never spoken: added after the voice work)
-        _foot = _sources.footer(_full_response_text)
-    except Exception:                                  # noqa: BLE001
-        _foot = ""
-    if _foot:
-        yield f"data: {json.dumps({'content': _foot})}\n\n"
-
-    # Emit final metrics line per SSE protocol: [METRICS]{json}
-    _elapsed = max(_time_mod.time() - _start_time, 0.001)
-    _token_count = _count_tokens(_full_response_text)
-    _metrics_json = json.dumps({
-        'tokens_generated': _token_count,
-        'time_ms': int(_elapsed * 1000),
-        'tokens_per_second': round(_token_count / _elapsed, 1),
-        'tool_calls': _stats.get('tool_calls', 0),
-        'rounds': _stats.get('rounds', 0),
-        'tool_errors': _stats.get('tool_errors', 0),
-        'retries': _stats.get('retries', 0),
-    })
-    yield f"data: [METRICS]{_metrics_json}\n\n"
-
-
 _RESEARCH_PREFIX = re.compile(r"^\s*(?:/research|research)\s*:?\s*", re.IGNORECASE)
-
-
-async def _stream_research(topic: str, session_id: str | None):
-    """P9 deep research as a chat turn (see lucy/desk/research.py): activity labels, then a summary + the report file."""
-    _current_session.set(session_id)
-    _halt = _safety.get().halt_reason()
-    if _halt:
-        yield f"data: {json.dumps({'error': _halt})}\n\n"
-        return
-
-    async def _llm(msgs, max_tokens):
-        return await _proactive_llm_complete(msgs, {"temperature": 0.3, "max_tokens": max_tokens, "timeout": 300.0})
-
-    async def _search(q, limit):
-        return await execute_tool_call("web_search", {"query": q, "limit": limit})
-
-    async def _extract(urls, limit):
-        return await execute_tool_call("web_extract", {"urls": urls, "char_limit": limit})
-
-    out_dir = _paths.RUNTIME / "data" / "research"
-    async for ev in _desk.research.run(_RESEARCH_PREFIX.sub("", topic or "", count=1), llm=_llm, search=_search,
-                                       extract=_extract, out_dir=out_dir):
-        if "activity" in ev:
-            yield f"data: {json.dumps({'activity': ev['activity']})}\n\n"
-        elif "content" in ev:
-            yield f"data: {json.dumps({'content': ev['content']})}\n\n"
-        elif "file" in ev:
-            att = await asyncio.to_thread(_library.ingest_path, Path(ev["file"]), "assistant")
-            if att:
-                yield f"data: {json.dumps({'attachment': att})}\n\n"
-
-
-@app.post("/api/chat")
-async def chat_endpoint(
-    request: Request,
-    message: Optional[str] = Form(None),
-    session_id: Optional[str] = Form("default"),
-    stream: Optional[bool] = Form(True),
-    voice_mode: Optional[str] = Form(None),
-    mode: Optional[str] = Form(None),            # P9: "plan" | "research" | None
-    reuse_shas: Optional[str] = Form(None),      # P9: JSON [{sha, name}] - attachments of a message being edited / regenerated
-    files: Optional[List[UploadFile]] = File(None),
-    _: bool = Depends(verify_api_key),
-):
-    """Main chat endpoint — streams responses with tool-call support.
-
-    Accepts multipart/form-data for file uploads, or JSON for plain text.
-    """
-    # Try JSON first (backward compat with plain text requests)
-    file_paths: list[str] = []
-    if not files and not message:
-        try:
-            body = await request.json()
-            message = body.get("message", "")
-            session_id = body.get("session_id", "default")
-            stream = body.get("stream", True)
-            voice_mode = body.get("voice_mode", voice_mode)
-            # Accept file paths as strings (for Discord gateway relay)
-            file_paths = body.get("file_paths", []) or body.get("files", []) or []
-            if isinstance(file_paths, str):
-                file_paths = [file_paths]
-        except Exception:
-            pass
-
-    # If still no message, try reading from form data (already parsed by FastAPI)
-    if not message:
-        try:
-            form = await request.form()
-            message = form.get("message", "")
-            session_id = form.get("session_id") or session_id or "default"
-            stream_str = form.get("stream")
-            if stream_str is not None:
-                stream = stream_str == "true" or stream_str is True
-            # Re-extract files from form if not already parsed
-            if files is None:
-                files = form.getlist("files") if "files" in form else None
-            # Also accept file_paths as a form field (JSON string or comma-separated)
-            fp_field = form.get("file_paths")
-            if fp_field:
-                try:
-                    file_paths = json.loads(fp_field) if isinstance(fp_field, str) else fp_field
-                    if isinstance(file_paths, str):
-                        file_paths = [file_paths]
-                except Exception:
-                    file_paths = [fp_field]
-        except Exception:
-            pass
-
-    if message:
-        # Browsers encode line breaks in form data as CRLF (Shift+Enter in the chat box): store plain \n
-        message = message.replace("\r\n", "\n").replace("\r", "\n")
-
-    # Allow empty message when files are attached (the model can reason about the image)
-    if not message and not files and not file_paths:
-        raise HTTPException(status_code=400, detail="No message provided")
-
-    # Handle uploaded files — save them to a temp upload dir
-    uploaded_file_paths = []
-    image_paths = []
-    upload_records: list[tuple[bytes, str]] = []     # (bytes, name) of what the user attached -> Library
-    relay_paths: list[Path] = []                      # files passed by path (Discord relay) -> Library
-    if files:
-        upload_dir = _paths.RUNTIME / "tmp"
-        upload_dir.mkdir(parents=True, exist_ok=True)
-        for f in files:
-            # Robust path traversal protection: extract basename only,
-            # reject any path separators or parent-dir references
-            safe_name = os.path.basename(f.filename.replace("\\", "/").strip())
-            if not safe_name or safe_name in (".", ".."):
-                safe_name = "uploaded_file"
-            fpath = upload_dir / safe_name
-            content = await f.read()
-            fpath.write_bytes(content)
-            upload_records.append((content, safe_name))
-            uploaded_file_paths.append(str(fpath))
-            # If this is an image, pass it for multimodal embedding
-            if str(fpath).lower().endswith(('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp')):
-                image_paths.append(str(fpath))
-            await f.seek(0)
-
-    # Handle file paths passed as strings (e.g. from Discord gateway relay)
-    if file_paths:
-        for fp in file_paths:
-            if not isinstance(fp, str):
-                continue
-            target = _resolve_path(fp)
-            if target is None or not target.exists():
-                logger.warning(f"File path from relay not found or unsafe: {fp}")
-                continue
-            uploaded_file_paths.append(str(target))
-            relay_paths.append(target)
-            if str(target).lower().endswith(('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp')):
-                image_paths.append(str(target))
-
-    # P9: edit / regenerate re-send the files the original message had (they are still in the Library)
-    if reuse_shas:
-        try:
-            _reuse = json.loads(reuse_shas)
-        except ValueError:
-            _reuse = []
-        upload_dir = _paths.RUNTIME / "tmp"
-        for _r in (_reuse if isinstance(_reuse, list) else [])[:10]:
-            _it = _library.get(str((_r or {}).get("sha") or ""))
-            if not _it or not _it["path"].is_file():
-                continue
-            _nm = os.path.basename(str((_r or {}).get("name") or _it["name"]).replace("\\", "/")) or "file"
-            upload_dir.mkdir(parents=True, exist_ok=True)
-            fpath = upload_dir / _nm
-            _bytes = _it["path"].read_bytes()
-            fpath.write_bytes(_bytes)
-            upload_records.append((_bytes, _nm))
-            uploaded_file_paths.append(str(fpath))
-            if str(fpath).lower().endswith(('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp')):
-                image_paths.append(str(fpath))
-    _mode = (mode or "").strip().lower()
-    _mode = _mode if _mode in ("plan", "research") else ""
-
-    # If the user just stopped a reply in this session, let it finish saving first
-    await _wait_for_previous_reply(session_id)
-
-    # Build messages (includes system persona, memory, skills, history, and new user message)
-    # Image paths are embedded directly in the user message as multimodal content
-    await llm.wake()                 # unloaded for idle / games? start loading now, while the prompt is being built
-    # in a worker thread: the memory lookup may call the embed server and must never stall the event loop
-    messages = await asyncio.to_thread(_build_messages, session_id, message, image_paths=image_paths if image_paths else None)
-    # If non-image files were uploaded, add a system note about them
-    non_image_files = [p for p in uploaded_file_paths if p not in image_paths]
-    if non_image_files:
-        file_info = f"User uploaded {len(non_image_files)} file(s): " + ", ".join(non_image_files)
-        messages.append({"role": "system", "content": file_info})
-    elif image_paths:
-        # Let the model know images were received (redundant but harmless)
-        pass
-    if message and "@" in message:                       # P9: @file mentions -> the real paths (inside the allowed folders only)
-        try:
-            _mention_note = await asyncio.to_thread(_desk.commands.expand, message, _desk_ctx.roots_for(session_id))
-            if _mention_note:
-                messages.append({"role": "system", "content": _mention_note})
-        except Exception as _e:                          # noqa: BLE001
-            logger.warning(f"@mention expansion skipped: {_e}")
-    # Store user message in session, with its files/images cached so they survive a page refresh.
-    # (Stickers - "[sticker: N.png]" - are skipped: they already live in assets/stickers.)
-    user_atts: list[dict] = []
-    if not _STICKER_TEXT_RE.match(message or ""):
-        for _data, _nm in upload_records:
-            _a = await asyncio.to_thread(_library.ingest_bytes, _data, _nm, "user")
-            if _a:
-                user_atts.append(_a)
-        for _rp in relay_paths:
-            _a = await asyncio.to_thread(_library.ingest_path, _rp, "user")
-            if _a:
-                user_atts.append(_a)
-    _user_rowid = _append_message(session_id, "user", message or "", user_atts)
-    _cp_id = None
-    try:                                                 # P9: a rewind point for this turn (files + chat)
-        _cp_id = await asyncio.to_thread(_desk_ctx.checkpoints.begin, session_id, _user_rowid)
-    except Exception as _e:                              # noqa: BLE001
-        logger.warning(f"Checkpoint skipped: {_e}")
-    _proactive.touch(session_id)
-    # Check for memory-worthy fact in the user message
-    memory_fact = detect_memory_candidate(message)
-    _agent_saved_turn.discard(session_id)
-    # Generate session title from first message if it's still "New Session"
-    asyncio.create_task(_generate_session_title(session_id))
-    reply_done = asyncio.Event()
-    _session_inflight[session_id] = reply_done
-
-    async def event_stream():
-        full_response = ""
-        media_atts: list[dict] = []          # files Lucy delivered this turn (kept with her reply)
-        # Parse voice_mode from form field (string "true" or "false")
-        voice_mode_bool = voice_mode and voice_mode.lower() == "true"
-        try:
-            yield f"data: {json.dumps({'turn': {'user_id': _user_rowid, 'checkpoint': _cp_id}})}\n\n"
-            _gen = (_stream_research(message or "", session_id) if _mode == "research"
-                    else _stream_response(messages, voice_mode=voice_mode_bool, session_id=session_id, plan_mode=(_mode == "plan")))
-            async for event_data in _gen:
-                if event_data.startswith("data: "):
-                    chunk_data = event_data[6:]
-                    try:
-                        parsed = json.loads(chunk_data)
-                        if "content" in parsed:
-                            full_response += parsed["content"]
-                        elif parsed.get("attachment"):         # P9: a file already in the Library (the research report)
-                            media_atts.append(parsed["attachment"])
-                        elif parsed.get("media"):
-                            att = await asyncio.to_thread(_ingest_generated_media, parsed["media"], bool(voice_mode_bool))
-                            if att and not any((att.get("sha") and att.get("sha") == m.get("sha")) or
-                                               (att.get("path") and att.get("path") == m.get("path")) for m in media_atts):
-                                media_atts.append(att)
-                    except json.JSONDecodeError:
-                        pass
-                yield event_data
-
-            # Store assistant response in session history (including any media markers)
-            if full_response.strip() or media_atts:
-                _aid = _append_message(session_id, "assistant", full_response, media_atts)
-                yield f"data: {json.dumps({'turn_done': {'assistant_id': _aid}})}\n\n"
-                try:
-                    await asyncio.to_thread(_library.enforce_cap)      # P9: keep the cache under its cap
-                except Exception:                                      # noqa: BLE001
-                    pass
-                # Offer "Save to memory?" if a fact was detected. A data event, not HTML: the UI builds
-                # the Yes/No buttons itself (renderMemoryPrompt in chat.js) and saves with POST /api/memory/save.
-                if memory_fact and session_id not in _agent_saved_turn:
-                    yield f"data: {json.dumps({'memory_prompt': {'fact': memory_fact, 'session': session_id}})}\n\n"
-
-        except asyncio.CancelledError:
-            # Client disconnected (e.g. the user pressed Stop) — must re-raise;
-            # CancelledError is BaseException on 3.8+ and will NOT be caught by
-            # except Exception, causing uvicorn worker crash.
-            logger.info("Client disconnected (CancelledError in event_stream)")
-            # Save what was generated so far, marked as interrupted. Otherwise the
-            # history ends with a user message that has no reply, and the next
-            # message creates two user turns in a row, which some chat templates
-            # (e.g. Mistral-style) reject.
-            try:
-                partial = full_response.strip()
-                note = "[Response interrupted by the user.]"
-                _append_message(session_id, "assistant", f"{partial}\n\n{note}" if partial else note, media_atts)
-            except Exception as e:
-                logger.error(f"Failed to save interrupted reply: {e}")
-            raise
-        except Exception as e:
-            logger.error(f"Streaming error: {e}")
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
-        finally:
-            reply_done.set()
-            _proactive.touch(session_id)
-            if _session_inflight.get(session_id) is reply_done:
-                _session_inflight.pop(session_id, None)
-
-    if stream:
-        return StreamingResponse(event_stream(), media_type="text/event-stream")
-    # Non-streaming: collect the full response
-    full_response = ""
-    media_paths: list[str] = []
-    async for event in event_stream():
-        stripped = event.replace("data: ", "").strip()
-        try:
-            parsed = json.loads(stripped)
-            if "content" in parsed:
-                full_response += parsed["content"]
-            if "media" in parsed:
-                media_paths.append(parsed["media"])
-        except json.JSONDecodeError:
-            continue
-    result: dict = {"response": full_response, "session_id": session_id}
-    if media_paths:
-        result["media"] = media_paths[0] if len(media_paths) == 1 else media_paths
-    return result
-
-
-@app.post("/api/tts")
-async def tts_endpoint(
-    request: Request,
-    text: str = Form(None),
-    voice: str = Form("frieren"),
-    _: bool = Depends(verify_api_key),
-):
-    """Direct TTS endpoint — bypasses chat, goes straight to lucy audio server on 8091.
-
-    Accepts JSON or form data. Returns a MEDIA: path to the generated WAV file.
-    """
-    if not text:
-        try:
-            body = await request.json()
-            text = body.get("text", "")
-            voice = body.get("voice", "frieren")
-        except Exception:
-            pass
-    if not text:
-        raise HTTPException(status_code=400, detail="No text provided")
-    result = await execute_tool_call("send_tts", {"text": text, "voice": voice})
-    if result.startswith("MEDIA:"):
-        media_path = result.split(" ", 1)[0].replace("MEDIA:", "")
-        return {"media": media_path, "path": media_path}
-    return {"error": result}
-
-
-@app.post("/api/cua")
-async def cua_endpoint(
-    action: str = Form(..., description="Action to perform: cursor_get, cursor_move, mouse_click, mouse_drag, key_combo, type_text, minimize_all"),
-    x: Optional[int] = Form(None),
-    y: Optional[int] = Form(None),
-    x1: Optional[int] = Form(None),
-    y1: Optional[int] = Form(None),
-    x2: Optional[int] = Form(None),
-    y2: Optional[int] = Form(None),
-    button: str = Form("left"),
-    keys: Optional[str] = Form(None),
-    text: Optional[str] = Form(None),
-    _: bool = Depends(verify_api_key),
-):
-    """Direct CUA (Computer Use) endpoint — Win32 API backend.
-    
-    Controls the real OS cursor, mouse, and keyboard via direct Win32 API calls
-    (ctypes → user32.dll), bypassing cua-driver overlay/synthetic-event limitations.
-    
-    Available actions:
-    - cursor_get: Get current cursor position → {'x': X, 'y': Y}
-    - cursor_move: Requires x, y → Move real cursor to (x, y)
-    - mouse_click: Requires x, y, optional button → Click at (x, y)
-    - mouse_drag: Requires x1, y1, x2, y2 → Drag from (x1,y1) to (x2,y2)
-    - key_combo: Requires keys (comma-separated e.g. 'win,d') → Press key combination
-    - type_text: Requires text → Type a string
-    - minimize_all: Win+D → Minimize all windows
-    """
-    import json as _json
-    
-    try:
-        if action == "cursor_get":
-            result = get_cursor_pos()
-        elif action == "cursor_move":
-            if x is None or y is None:
-                raise HTTPException(status_code=400, detail="x and y required for cursor_move")
-            result = set_cursor_pos(x, y)
-        elif action == "mouse_click":
-            if x is None or y is None:
-                raise HTTPException(status_code=400, detail="x and y required for mouse_click")
-            result = mouse_click(x, y, button)
-        elif action == "mouse_drag":
-            if x1 is None or y1 is None or x2 is None or y2 is None:
-                raise HTTPException(status_code=400, detail="x1, y1, x2, y2 required for mouse_drag")
-            result = mouse_drag(x1, y1, x2, y2)
-        elif action == "key_combo":
-            if not keys:
-                raise HTTPException(status_code=400, detail="keys required for key_combo (comma-separated, e.g. 'win,d')")
-            key_list = keys.split(",")
-            result = key_combo(key_list)
-        elif action == "type_text":
-            if not text:
-                raise HTTPException(status_code=400, detail="text required for type_text")
-            result = type_text(text)
-        elif action == "minimize_all":
-            result = minimize_all()
-        else:
-            raise HTTPException(status_code=400, detail=f"Unknown action: {action}. Available: cursor_get, cursor_move, mouse_click, mouse_drag, key_combo, type_text, minimize_all")
-        
-        return {"action": action, "result": result}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"CUA error on action={action}: {e}")
-        return {"action": action, "error": str(e)}
 
 
 # --- Desktop app (Electron) supervision -------------------------------------------------------------------
@@ -2087,7 +1095,7 @@ def _shutdown_lucy_core_sequence(exit_code: int = 0):
       2. Lucy Core itself — this process, plus the uvicorn --reload supervisor
          that spawned it, if there is one.
 
-    It never touches other Python processes, llama-server (8080), or the
+    It never touches other Python processes, llama-server (47821/47822), or the
     batch file / terminal that launched Lucy Core.
     """
     import multiprocessing
@@ -2123,108 +1131,6 @@ def _shutdown_lucy_core_sequence(exit_code: int = 0):
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
     os._exit(exit_code)
-
-
-@app.post("/api/cli")
-async def cli_chat_endpoint(
-    request: Request,
-    message: str = Form(None),
-    session_id: str = Form("cli-dev"),
-    stream: bool = Form(True),
-    voice_mode: Optional[str] = Form(None),
-    _: bool = Depends(verify_api_key),
-):
-    """CLI-focused chat endpoint — coding mode (temp=0.3, technical tone).
-
-    Accepts JSON or form data. Mirrors /api/chat but with lower temperature
-    and a dedicated CLI session namespace.
-    """
-    # Try JSON first (backward compat with plain text requests)
-    if not message:
-        try:
-            body = await request.json()
-            message = body.get("message", "")
-            session_id = body.get("session_id", session_id)
-            stream = body.get("stream", stream)
-            voice_mode = body.get("voice_mode", voice_mode)
-        except Exception:
-            pass
-
-    # If still no message, try reading from form data (already parsed by FastAPI)
-    if not message:
-        try:
-            form = await request.form()
-            message = form.get("message", "")
-            session_id = form.get("session_id") or session_id
-            stream_str = form.get("stream")
-            if stream_str is not None:
-                stream = stream_str == "true" or stream_str is True
-            voice_mode = form.get("voice_mode", voice_mode)
-        except Exception:
-            pass
-
-    if not message:
-        raise HTTPException(status_code=400, detail="No message provided")
-
-    session_id = f"cli-{session_id}" if not session_id.startswith("cli-") else session_id
-    voice_mode_bool = voice_mode and voice_mode.lower() == "true"
-
-    # Build messages (CLI mode — same as chat but with coding tone)
-    await llm.wake()
-    messages = await asyncio.to_thread(_build_messages, session_id, message)
-
-    # Store user message in CLI session
-    _append_message(session_id, "user", message)
-    _proactive.touch(session_id)
-    memory_fact = detect_memory_candidate(message)
-    _agent_saved_turn.discard(session_id)
-    asyncio.create_task(_generate_session_title(session_id))
-
-    async def event_stream():
-        full_response = ""
-        try:
-            async for event_data in _stream_response(messages, temperature=0.3, voice_mode=voice_mode_bool, session_id=session_id):
-                if event_data.startswith("data: "):
-                    chunk_data = event_data[6:]
-                    try:
-                        parsed = json.loads(chunk_data)
-                        if "content" in parsed:
-                            full_response += parsed["content"]
-                    except json.JSONDecodeError:
-                        pass
-                # Pass through all SSE events (content, activity, media, [METRICS])
-                yield event_data
-
-            if full_response.strip():
-                _append_message(session_id, "assistant", full_response)
-                if memory_fact and session_id not in _agent_saved_turn:
-                    yield f"data: {json.dumps({'memory_prompt': {'fact': memory_fact, 'session': session_id}})}\n\n"
-
-        except asyncio.CancelledError:
-            logger.info("CLI client disconnected")
-            raise
-        except Exception as e:
-            logger.error(f"CLI streaming error: {e}")
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
-
-    if stream:
-        return StreamingResponse(event_stream(), media_type="text/event-stream")
-    full_response = ""
-    media_paths: list[str] = []
-    async for event in event_stream():
-        stripped = event.replace("data: ", "").strip()
-        try:
-            parsed = json.loads(stripped)
-            if "content" in parsed:
-                full_response += parsed["content"]
-            if "media" in parsed:
-                media_paths.append(parsed["media"])
-        except json.JSONDecodeError:
-            continue
-    result: dict = {"response": full_response, "session_id": session_id}
-    if media_paths:
-        result["media"] = media_paths[0] if len(media_paths) == 1 else media_paths
-    return result
 
 
 # === Pages and sign-in (docs/NETWORK_AND_LOGIN.md) ==================================================
@@ -2396,10 +1302,20 @@ async def _proactive_llm_ready() -> bool:
 
 
 async def _proactive_llm_complete(messages: list, opts: dict) -> str:
+    """One plain completion. opts: temperature, max_tokens, timeout, and json_schema (B3): a JSON schema the reply
+    must follow - llama.cpp turns it into a grammar, so a small model cannot return broken JSON. A server that refuses
+    response_format (HTTP 400/422) gets the same request without it (callers still parse defensively)."""
     payload = {"model": llm.model_name, "messages": messages, "temperature": opts.get("temperature", 0.7),
                "max_tokens": opts.get("max_tokens", 200), "stream": False, **llm.request_extras()}
+    if opts.get("json_schema"):
+        payload["response_format"] = {"type": "json_schema",
+                                      "json_schema": {"name": "reply", "schema": opts["json_schema"]}}
     async with httpx.AsyncClient(timeout=opts.get("timeout", 45.0)) as client:
         resp = await client.post(f"{llm.api_url}/chat/completions", json=payload)
+        if resp.status_code in (400, 422) and "response_format" in payload:
+            logger.info(f"model refused response_format (HTTP {resp.status_code}); retrying without it")
+            payload.pop("response_format")
+            resp = await client.post(f"{llm.api_url}/chat/completions", json=payload)
     if resp.status_code != 200:
         raise RuntimeError(f"model returned HTTP {resp.status_code}")
     return resp.json()["choices"][0]["message"].get("content") or ""
@@ -2610,7 +1526,8 @@ async def _persona_start():
             trace_path=_AGENT_TRACE_PATH)
         _reflect_sched = _reflect_mod.ReflectionScheduler(
             _reflector, paused=lambda: _safety.get().paused, busy=_proactive_is_busy, idle_for=_reflect_idle_for,
-            enabled=os.environ.get("LUCY_REFLECT", "1") != "0")
+            enabled=os.environ.get("LUCY_REFLECT", "1") != "0",
+            pc_busy=lambda: _pc_state.block_reason({}))           # E4 (own-loop mode; the queue checks it per job)
         global _JOBS_UPKEEP
         _JOBS_UPKEEP = _jobs_register_upkeep(_reflect_sched)
         if not _JOBS_UPKEEP:
@@ -2729,3 +1646,11 @@ from lucy.server.routes_skills import list_skills, get_connectors, create_connec
 from lucy.server import routes_extras as _routes_extras  # noqa: E402
 app.include_router(_routes_extras.router)
 from lucy.server.routes_extras import mcp_status, mcp_enabled, mcp_refresh, mcp_stop, persona_status, persona_changelog, persona_revert, persona_reflect, persona_notes, selfdev_status, selfdev_proposal, selfdev_decide, selfdev_rollback, selfdev_tool, selfdev_log, selfdev_mine  # noqa: E402,F401
+from lucy.server import routes_chat as _routes_chat  # noqa: E402  (A4 slice 3)
+app.include_router(_routes_chat.router)
+from lucy.server.routes_chat import chat_endpoint, tts_endpoint, cua_endpoint, cli_chat_endpoint  # noqa: E402,F401
+from lucy.server import routes_avatar as _routes_avatar  # noqa: E402  (V4: Lucy Avatar control + /avatar proxy)
+app.include_router(_routes_avatar.router)
+from lucy.server import avatar_control as _avatar_control  # noqa: E402
+_on_shutdown(_avatar_control.shutdown)                     # stop lucy_avatar with Lucy Core
+_on_startup(lambda: _purge_temp_sessions())               # V4: avatar mini-chat leftovers from a closed browser

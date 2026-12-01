@@ -502,7 +502,7 @@ def test_the_canary_runtime_cannot_reach_the_real_models(tmp_path):
     smoke.prepare_runtime(tmp_path, 45678)
     cfg = json.loads((tmp_path / "runtime/data/llm_models.json").read_text())
     assert cfg["autostart"] is False and [m["port"] for m in cfg["models"]] == [45678]
-    assert smoke.free_port() not in (8080, 8081, 8090, 8091)
+    assert smoke.free_port() not in (8080, 8081, 8090, 8091, 47820, 47821, 47822, 47823, 47824, 47825)
 
 
 STUB_UVICORN = r'''

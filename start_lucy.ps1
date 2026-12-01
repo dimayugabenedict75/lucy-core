@@ -39,7 +39,7 @@ if (-not $env:LUCY_API_KEY) { $env:LUCY_API_KEY = $key }
 
 # --- where and how to run
 if (-not $env:LUCY_HOST) { $env:LUCY_HOST = '0.0.0.0' }
-if (-not $env:LUCY_PORT) { $env:LUCY_PORT = '8090' }
+if (-not $env:LUCY_PORT) { $env:LUCY_PORT = '47820' }   # src\lucy\ports.py
 $env:LUCY_ROOT = $Root
 $env:PYTHONPATH = Join-Path $Root 'src'
 $env:LUCY_SUPERVISED = '1'            # Restart in Settings = exit code 75, this loop starts Lucy again

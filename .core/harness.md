@@ -8,17 +8,18 @@ Lucy Core root = the folder containing `src/`, `ui/`, `runtime/`, `assets/`, `.c
 
 | Path | What it is |
 |---|---|
-| `src/lucy/server/api.py` | FastAPI app on **port 8090**: chat endpoints, session storage, `execute_tool_call` (looks tools up in the registry), tool definitions (`TOOLS`), prompt building (`_build_messages`), voice/TTS streaming |
+| `src/lucy/server/api.py` | FastAPI app on **port 47820**: chat endpoints, session storage, `execute_tool_call` (looks tools up in the registry), tool definitions (`TOOLS`), prompt building (`_build_messages`), voice/TTS streaming |
 | `src/lucy/tools/` | One file per tool (schema + handler + tier + label), the registry that discovers them, and `routing.py` (which tools to show per turn, `tool_search`) |
 | `src/lucy/selfdev/`, `src/lucy/tools_user/` | P7: sandbox + Lane A (your own tools live in `tools_user/`) + Lane B (gated changes to Lucy Core); records in `runtime/selfdev/`, copies in `runtime/workspaces/` |
 | `src/lucy/server/agent_loop.py` | The tool-calling loop: calls the model, validates and runs tools, retries, nudges, context budget |
-| `src/lucy/server/llm_manager.py` | Starts/stops the llama-servers. **Lucy 12B on 8080, Lucy 4B on 8081**, one at a time. Settings tab > Model drives it |
+| `src/lucy/server/llm_manager.py` | Starts/stops the llama-servers. **Lucy 12B on 47821, Lucy 4B on 47822**, one at a time. Settings tab > Model drives it |
 | `src/lucy/server/tts_filter.py` | Removes tool calls, `Action:` lines, `MEDIA:` markers, file paths, URLs, markdown from what is spoken |
 | `src/lucy/server/stickers_tool.py` | The `send_sticker` tool and sticker emotion lookup |
 | `src/lucy/server/file_guard.py` | Path resolution, tolerant edits, syntax checks, backups for the file tools |
 | `src/lucy/memory/`, `src/lucy/rag/conductor.py` | Long-term memory store + search of past conversations |
 | `ui/` | `chat.html`, `chat.js`, `chat.css` - the web chat and Settings |
-| `lucy_audio/` | Lucy Audio TTS server (**port 8091**), `lucy_player.py` (DirectSound playback), `stream_lucy_audio.py` (CLI) |
+| `lucy_audio/` | Lucy Audio TTS server (**port 47824**), `lucy_player.py` (DirectSound playback), `stream_lucy_audio.py` (CLI) |
+| `lucy_avatar/` | Lucy Avatar: the Live2D Bridge (Rust) in embedded mode (**port 47825**), proxied at `/avatar/`; docs/AVATAR.md |
 | `.core/personas/lucy.md` | CORE persona (the user's; hash-locked, you cannot edit it). First part of the system prompt |
 | `.core/personas/lucy_self.md` | SELF persona: your own learned notes, second part of the system prompt. Change it ONLY with `update_self` |
 | `runtime/sessions.sqlite` | Every chat (tables: sessions, messages, skills, summaries) |

@@ -186,7 +186,7 @@ def shutil_which(name: str) -> Optional[str]:
 
 def start(p: dict, max_runtime: float = DEFAULT_MAX_RUNTIME) -> jobs.Job:
     env = {"PYTHONUNBUFFERED": "1", "CI": "true", "NO_COLOR": "1"}
-    return jobs.default.start(p["argv"], str(p["cwd"]), env, p["label"], max_runtime)
+    return jobs.default.start(p["argv"], str(p["cwd"]), env, p["label"], max_runtime, kind="tests")
 
 
 def finish(p: dict, job: jobs.Job) -> str:

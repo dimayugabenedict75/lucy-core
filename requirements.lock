@@ -79,4 +79,5 @@ tzdata==2026.5
 uritemplate==4.2.0
 urllib3==2.8.0
 uvicorn==0.54.0
+websockets==15.0.1
 xlsxwriter==3.2.9

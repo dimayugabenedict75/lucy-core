@@ -13,6 +13,7 @@ THE LIST (this file is on it, so the list protects itself):
   * .core/personas/lucy.md                  CORE persona (P6): identity, voice and safety rules, human-owned. Lucy's own
                                             writable persona is the SEPARATE file lucy_self.md (not locked, but capped,
                                             guarded and logged by lucy.persona)
+  * .core/sandbox.yaml                      limits for programs Lucy's code tools start (lucy/winbox.py, docs/SANDBOX.md)
   * .core/constitution.lock                 the hashes (written only by `python -m lucy.safety seal` or the Settings UI)
 
 At startup the hashes are compared with the lock. A mismatch means something changed these files without the user
@@ -47,7 +48,7 @@ def code_files() -> List[Path]:
 
 def config_files(root: Path) -> List[Path]:
     return [Path(root) / ".core" / "permissions.yaml", Path(root) / ".core" / "mcp.json",
-            Path(root) / ".core" / "personas" / "lucy.md"]
+            Path(root) / ".core" / "personas" / "lucy.md", Path(root) / ".core" / "sandbox.yaml"]
 
 
 def lock_path(root: Path) -> Path:

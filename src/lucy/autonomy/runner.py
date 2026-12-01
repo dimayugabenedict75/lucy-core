@@ -108,6 +108,8 @@ class JobRunner:
         self._why: dict = {}
         self._force: set[int] = set()
         self.counters = {"runs": 0, "errors": 0}
+        from lucy import pc_state as _pc_state
+        self.pc_busy: Callable[[dict], str] = _pc_state.block_reason      # tests replace this
 
     # ================================================================== config / helpers
     @property
@@ -388,6 +390,10 @@ class JobRunner:
                 return "rest_day"
         if self.busy():
             return "busy"
+        if not forced:                                   # E4: on battery / a full-screen game: background work waits
+            pc = self.pc_busy(self.cfg)
+            if pc:
+                return "pc_busy: " + pc
         b = self._builtins.get(job.get("handler") or "") if job["kind"] == "builtin" else None
         needs_llm = job["kind"] == "goal" or bool(b and b["needs_llm"])
         if job["kind"] == "builtin" and b is None:

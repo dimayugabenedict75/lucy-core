@@ -49,7 +49,7 @@ Changing the key signs every browser out (their cookies stop working).
 | `127.0.0.1` / `localhost` | this PC only | this PC only |
 | any other address | that address | **refuses to start, exit code 2** |
 
-`LUCY_PORT` changes the port (default 8090). Even if Lucy is started some other way (for example
+`LUCY_PORT` changes the port (default 47820). Even if Lucy is started some other way (for example
 `uvicorn ... --host 0.0.0.0` in `launch_server.bat`), it still serves only this PC while the key is weak.
 
 ## What the server checks on every request
@@ -126,7 +126,7 @@ Use either this or the desktop app, not both (the script will not start a second
 
 ## Desktop app (desktop/)
 
-It loads `http://127.0.0.1:8090`, so it is signed in automatically. Its Stop/Restart calls send the key in the
+It loads `http://127.0.0.1:47820`, so it is signed in automatically. Its Stop/Restart calls send the key in the
 `X-API-Key` header (read from `DEV_API_KEY`). It starts `python -m lucy.server.server` with `LUCY_SUPERVISED=1`, so the
 table above applies: with a strong key the phone can reach the same server.
 

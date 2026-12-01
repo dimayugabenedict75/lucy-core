@@ -191,10 +191,28 @@ let _audioCtx = null;
 
 // Gapless scheduling state (browser fallback; the default path is server-side DirectSound).
 // Frames are counted as integers so chunk N+1 starts on exactly the sample chunk N ends on.
-const PCM_PREBUFFER_SEC = 0.30;   // lead before the first chunk of an utterance / after a stall
+const PCM_PREBUFFER_SEC = 0.80;   // lead before the first chunk of an utterance / after a stall (0.30 made a
+                                  // chop at every join on this PC: the voice is only ~1.4x faster than real time)
 let _pcmBaseTime = 0;             // AudioContext time of scheduled frame 0
 let _pcmFrames = 0;               // frames scheduled since _pcmBaseTime
 let _pcmChain = Promise.resolve(); // chunks are scheduled strictly in arrival order
+let _pcmSources = [];             // scheduled/playing chunks, so a barge-in can stop them (E1)
+let _voiceAudios = new Set();     // WAV replies playing
+let _hushSeq = 0;                 // bumped by hushSpeech(): chunks fetched before it are dropped
+
+// E1 barge-in: you pressed the mic while Lucy was talking. Stop her voice here AND on the PC speakers
+// (DirectSound plays server-side), and the server stays silent for the rest of that reply.
+function hushSpeech() {
+    const playing = _pcmSources.length > 0 || _voiceAudios.size > 0 || isStreaming;
+    _hushSeq++;
+    _pcmSources.forEach(src => { try { src.stop(); } catch (e) { /* already ended */ } });
+    _pcmSources = [];
+    _pcmFrames = 0;
+    _voiceAudios.forEach(a => { try { a.pause(); } catch (e) { /* ignore */ } });
+    _voiceAudios.clear();
+    if (playing) fetch('/api/tts/hush', {method: 'POST', headers: authHeaders()}).catch(() => {});
+    return playing;
+}
 
 function _getAudioContext() {
     if (!_audioCtx) {
@@ -210,12 +228,13 @@ function _getAudioContext() {
 // Fetches start immediately (in parallel) but are SCHEDULED through a promise chain, so a small
 // chunk that downloads faster can never jump ahead of an earlier one.
 function playPcmChunk(fileUrl, sampleRate, channels) {
+    const seq = _hushSeq;
     const fetched = fetch(fileUrl)
         .then(r => (r.ok ? r.arrayBuffer() : (console.warn(`PCM fetch failed: ${r.status}`), null)))
         .catch(e => (console.warn('PCM fetch error:', e), null));
     _pcmChain = _pcmChain.then(async () => {
         const ab = await fetched;
-        if (ab) _schedulePcm(ab, sampleRate || 24000);
+        if (ab && seq === _hushSeq) _schedulePcm(ab, sampleRate || 24000);
     }).catch(e => console.warn('PCM playback error:', e));
     return _pcmChain;
 }
@@ -242,9 +261,48 @@ function _schedulePcm(arrayBuffer, sampleRate) {
     }
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(ctx.destination);
+    src.connect(_voiceBus(ctx));                     // -> speakers, and tapped for Lucy Avatar's mouth (V4)
+    src.onended = () => { _pcmSources = _pcmSources.filter(x => x !== src); };
+    _pcmSources.push(src);
     src.start(start);
+    avatarAudioAt(Math.max(0, (start - ctx.currentTime) * 1000));   // V4: face actions start with this chunk
     _pcmFrames += f32.length;
+}
+
+// V4 lip sync: every voice chunk goes through one bus; an AnalyserNode on it measures what is being HEARD right now,
+// and while Lucy Avatar is open that level drives her mouth (same-origin iframe, window.lucyAvatar.mouth).
+let _voiceBusNode = null, _voiceAnalyser = null, _voiceBuf = null, _mouthRaf = 0;
+const LIP = {gate: 0.01, gain: 7.0};                 // the bridge's [lipsync] defaults
+function _voiceBus(ctx) {
+    if (!_voiceBusNode) {
+        _voiceBusNode = ctx.createGain();
+        _voiceAnalyser = ctx.createAnalyser();
+        _voiceAnalyser.fftSize = 1024;
+        _voiceBuf = new Float32Array(_voiceAnalyser.fftSize);
+        _voiceBusNode.connect(ctx.destination);
+        _voiceBusNode.connect(_voiceAnalyser);
+    }
+    return _voiceBusNode;
+}
+
+function voiceLevel() {
+    if (!_voiceAnalyser) return 0;
+    _voiceAnalyser.getFloatTimeDomainData(_voiceBuf);
+    let sum = 0;
+    for (let i = 0; i < _voiceBuf.length; i++) sum += _voiceBuf[i] * _voiceBuf[i];
+    const rms = Math.sqrt(sum / _voiceBuf.length);
+    return Math.min(1, Math.max(0, (rms - LIP.gate) * LIP.gain));
+}
+
+function _mouthLoop() {
+    _mouthRaf = 0;
+    if (!avatarIsOpen()) return;
+    const frame = document.getElementById('avatarFrame');
+    const api = frame && frame.contentWindow && frame.contentWindow.lucyAvatar;
+    if (api) {
+        try { api.mouth(voiceLevel()); } catch (e) { /* the page is (re)loading */ }
+    }
+    _mouthRaf = requestAnimationFrame(_mouthLoop);
 }
 
 function parseMediaMarkers(text) {
@@ -436,6 +494,7 @@ async function renderHistory() {
         if (!window.deskShowSession || deskShowSession(id)) allSessions.push({id, ...session});
     }
     allSessions.sort((a, b) => {
+        if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;     // D1: pinned chats first
         const ta = a.updated_at || '';
         const tb = b.updated_at || '';
         if (!ta && !tb) return 0;
@@ -446,7 +505,7 @@ async function renderHistory() {
     chatHistoryEl.innerHTML = '';
     allSessions.forEach(session => {
         const item = document.createElement('div');
-        item.className = 'history-item' + (session.id === currentSessionId ? ' active' : '');
+        item.className = 'history-item' + (session.id === currentSessionId ? ' active' : '') + (session.pinned ? ' pinned' : '');
         item.onclick = () => switchSession(session.id);
         item.tabIndex = 0;
         item.setAttribute('role', 'button');
@@ -465,6 +524,12 @@ async function renderHistory() {
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
             </button>
             <div class="session-menu" role="menu">
+                <button type="button" class="session-menu-item rename" role="menuitem">
+                    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4"/></svg>Rename
+                </button>
+                <button type="button" class="session-menu-item pin" role="menuitem">
+                    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.6 5.6 6.1.6-4.6 4.1 1.3 6L12 16.3 6.6 19.3l1.3-6L3.3 9.2l6.1-.6z"/></svg>${session.pinned ? 'Unpin' : 'Pin to top'}
+                </button>
                 <button type="button" class="session-menu-item danger" role="menuitem">
                     <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete session
                 </button>
@@ -472,6 +537,8 @@ async function renderHistory() {
         `;
         item.querySelector('.session-menu-btn').addEventListener('click', toggleSessionMenu);
         item.querySelector('.session-menu-item.danger').addEventListener('click', (e) => deleteSession(session.id, e));
+        item.querySelector('.session-menu-item.rename').addEventListener('click', (e) => renameSession(session.id, e));
+        item.querySelector('.session-menu-item.pin').addEventListener('click', (e) => togglePinSession(session.id, e));
         if (window.deskDecorateSession) deskDecorateSession(item, session.id);
         chatHistoryEl.appendChild(item);
     });
@@ -537,6 +604,198 @@ async function switchSession(id, force) {
     renderHistory();
     if (window.deskOnSwitch) deskOnSwitch();
     if (mobileQuery.matches) closeMobileSidebar();
+}
+
+// ---- D1: rename, pin, import ----------------------------------------------------------------------------
+async function patchSession(id, body) {
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+        method: 'PATCH', headers: authHeaders({'Content-Type': 'application/json'}), body: JSON.stringify(body)});
+    if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || resp.statusText);
+}
+
+async function renameSession(id, event) {
+    event.stopPropagation();
+    closeSessionMenus();
+    const old = (sessions[id] && sessions[id].title) || '';
+    const title = await lucyPrompt('New name for this chat:', {value: old});
+    if (title === null || !title.trim() || title.trim() === old) return;
+    try {
+        await patchSession(id, {title: title.trim()});
+        if (sessions[id]) sessions[id].title = title.trim();
+        renderHistory();
+    } catch (e) { alert('Rename failed: ' + e.message); }
+}
+
+async function togglePinSession(id, event) {
+    event.stopPropagation();
+    closeSessionMenus();
+    const pinned = !(sessions[id] && sessions[id].pinned);
+    try {
+        await patchSession(id, {pinned});
+        if (sessions[id]) sessions[id].pinned = pinned;
+        renderHistory();
+    } catch (e) { alert('Pin failed: ' + e.message); }
+}
+
+async function importChatFile(ev) {
+    const input = ev.target;
+    const file = input.files && input.files[0];
+    const status = document.getElementById('chatImportStatus');
+    input.value = '';
+    if (!file) return;
+    status.textContent = 'Importing...';
+    try {
+        const resp = await fetch('/api/sessions/import', {method: 'POST',
+            headers: authHeaders({'Content-Type': 'application/json'}), body: await file.text()});
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || resp.statusText);
+        status.textContent = `Imported "${data.title}" (${data.count} messages).`;
+        await loadSessions();
+        closeSettings();
+        switchSession(data.session_id, true);
+    } catch (e) {
+        status.textContent = 'Import failed: ' + e.message;
+    }
+}
+
+// ---- D3: tool rules (Settings > Safety) --------------------------------------------------------------------
+let toolRulesData = null;
+const TOOL_RULE_LABELS = {default: 'Default', auto: 'Auto', ask: 'Ask', deny: 'Off'};
+
+async function loadToolRules() {
+    const body = document.getElementById('toolRulesBody');
+    if (!body) return;
+    try {
+        const resp = await fetch('/api/safety/tools', {headers: authHeaders()});
+        if (!resp.ok) throw new Error(resp.statusText);
+        toolRulesData = await resp.json();
+        renderToolRules();
+    } catch (e) {
+        body.replaceChildren(settingsEmptyRow(4, 'Could not load the tools: ' + e.message));
+    }
+}
+
+function settingsEmptyRow(cols, text) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = cols;
+    td.className = 'settings-table-empty';
+    td.textContent = text;
+    tr.appendChild(td);
+    return tr;
+}
+
+function renderToolRules() {
+    const body = document.getElementById('toolRulesBody');
+    if (!body || !toolRulesData) return;
+    const f = (document.getElementById('toolRulesFilter').value || '').trim().toLowerCase();
+    const rows = toolRulesData.tools.filter(t => !f || t.name.toLowerCase().includes(f) || (t.label || '').toLowerCase().includes(f));
+    body.replaceChildren();
+    if (!rows.length) { body.appendChild(settingsEmptyRow(4, 'No tool matches.')); return; }
+    rows.forEach(t => {
+        const tr = document.createElement('tr');
+        const name = document.createElement('td');
+        name.textContent = t.name;
+        name.title = `${t.label || ''} (built-in: ${t.tier})`;
+        const ruleTd = document.createElement('td');
+        const sel = document.createElement('select');
+        sel.className = 'tool-rule-select';
+        sel.setAttribute('aria-label', 'Rule for ' + t.name);
+        (toolRulesData.rules || ['default', 'auto', 'ask', 'deny']).forEach(r => {
+            const o = document.createElement('option');
+            o.value = r;
+            o.textContent = TOOL_RULE_LABELS[r] || r;
+            sel.appendChild(o);
+        });
+        sel.value = t.rule;
+        sel.addEventListener('change', () => setToolRule(t, sel));
+        ruleTd.appendChild(sel);
+        const calls = document.createElement('td');
+        calls.textContent = String(t.calls || 0);
+        const ok = document.createElement('td');
+        ok.textContent = t.success_rate == null ? '-' : Math.round(t.success_rate * 100) + '%';
+        if (t.last_error) ok.title = t.last_error;
+        tr.append(name, ruleTd, calls, ok);
+        body.appendChild(tr);
+    });
+}
+
+async function setToolRule(tool, sel) {
+    const before = tool.rule;
+    sel.disabled = true;
+    try {
+        const resp = await fetchWithPin('/api/safety/tools', {method: 'POST',
+            headers: authHeaders({'Content-Type': 'application/json'}), body: JSON.stringify({tool: tool.name, rule: sel.value})});
+        if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || resp.statusText);
+        tool.rule = sel.value;
+        loadAuditLog();
+    } catch (e) {
+        sel.value = before;
+        alert('Could not change the rule: ' + e.message);
+    } finally {
+        sel.disabled = false;
+    }
+}
+
+// ---- D4: audit log viewer (Settings > Safety) --------------------------------------------------------------
+let auditTimer = null;
+
+function queueAuditLoad() {
+    clearTimeout(auditTimer);
+    auditTimer = setTimeout(loadAuditLog, 300);
+}
+
+async function loadAuditLog() {
+    const body = document.getElementById('auditBody');
+    if (!body) return;
+    const q = document.getElementById('auditSearch').value.trim();
+    const sel = document.getElementById('auditEvent');
+    const params = new URLSearchParams({n: 200, q, event: sel.value});
+    try {
+        const resp = await fetch('/api/safety/audit?' + params, {headers: authHeaders()});
+        if (!resp.ok) throw new Error(resp.statusText);
+        const data = await resp.json();
+        const keep = sel.value;
+        sel.replaceChildren();
+        [''].concat(data.events || []).forEach(ev => {
+            const o = document.createElement('option');
+            o.value = ev;
+            o.textContent = ev || 'All events';
+            sel.appendChild(o);
+        });
+        sel.value = keep;
+        const c = data.chain || {};
+        document.getElementById('auditChain').textContent = c.ok
+            ? `Tamper check: OK (${c.chained || 0} chained entries${c.legacy ? `, ${c.legacy} older unchained` : ''}).`
+            : `Tamper check FAILED${c.line ? ' at line ' + c.line : ''}: ${c.problem || 'unknown problem'}`;
+        body.replaceChildren();
+        const rows = (data.entries || []).slice().reverse();
+        if (!rows.length) { body.appendChild(settingsEmptyRow(3, q || keep ? 'Nothing matches.' : 'The log is empty.')); return; }
+        rows.forEach(r => {
+            const tr = document.createElement('tr');
+            const when = document.createElement('td');
+            when.textContent = r.ts || r.time || '';
+            const ev = document.createElement('td');
+            ev.textContent = r.event || (r.tool ? `${r.tool} (${r.decision || 'call'})` : '');
+            const det = document.createElement('td');
+            det.className = 'audit-detail';
+            const rest = Object.fromEntries(Object.entries(r).filter(([k]) => !['ts', 'time', 'event', 'h', 'prev'].includes(k)));
+            det.textContent = JSON.stringify(rest);
+            tr.append(when, ev, det);
+            body.appendChild(tr);
+        });
+    } catch (e) {
+        body.replaceChildren(settingsEmptyRow(3, 'Could not load the audit log: ' + e.message));
+    }
+}
+
+function exportAuditLog() {
+    const a = document.createElement('a');
+    a.href = '/api/safety/audit/export';
+    a.download = 'lucy-audit.jsonl';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
 }
 
 async function deleteSession(id, event) {
@@ -932,6 +1191,7 @@ function scrollToBottom() {
 
 function setSending(sending) {
     isStreaming = sending;
+    avatarOnSending(sending);                        // V4: "thinking" face while she works
     // The input stays usable while a reply is running so the next message
     // can be prepared, queued, or used to interrupt.
     messageInput.disabled = false;
@@ -1041,6 +1301,8 @@ formData.append('message', message);
 formData.append('session_id', sendSid);
 formData.append('stream', 'true');
 formData.append('voice_mode', voiceMode ? 'true' : 'false');
+if (voiceMode && avatarIsOpen()) formData.append('voice_playback', 'browser');   // V4: her voice plays here, for lip sync
+if (avatarIsOpen()) formData.append('avatar_open', 'true');                        // V4: face tags + avatar_act tool
 if (deskOpts.mode) formData.append('mode', deskOpts.mode);
 if (deskOpts.reuse && deskOpts.reuse.length) formData.append('reuse_shas', JSON.stringify(deskOpts.reuse));
 filesToSend.forEach(f => formData.append('files', f));
@@ -1113,6 +1375,8 @@ filesToSend.forEach(f => formData.append('files', f));
                             scrollToBottom();
                         } else if (data.error) {
                             streamingBubble.textContent = `Error: ${data.error}`;
+                        } else if (data.avatar_act) {
+                            queueAvatarAct(data.avatar_act);       // V4: fires when that part of the reply is heard
                         } else if (data.media) {
                             const mediaPath = data.media;
                             const relativePath = pathToRelative(mediaPath);
@@ -1152,6 +1416,8 @@ filesToSend.forEach(f => formData.append('files', f));
                             // Auto-play WAV audio — do NOT render a download link in the bubble
                             if (fileName.toLowerCase().endsWith('.wav')) {
                                 const audio = new Audio(fileUrl);
+                                _voiceAudios.add(audio);
+                                audio.onended = () => _voiceAudios.delete(audio);
                                 audio.play().catch(e => console.warn('Voice autoplay failed:', e));
                             }
                             if (thinkingIndicator.classList.contains('active')) {
@@ -1456,6 +1722,7 @@ function closeSettings() {
 // ---- Settings Tabs ----
 function switchSettingsTab(tab) {
     if (tab === 'general') loadAuthSessions();
+    if (tab === 'safety') { loadToolRules(); loadAuditLog(); }
     if (tab === 'persona') loadPersona();
     if (tab === 'evolve') loadEvolve();
     if (tab === 'overview') deskLoadOverview();
@@ -2697,10 +2964,412 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSessi
         recentToggle.addEventListener('click', () => {
             const open = recentToggle.getAttribute('aria-expanded') !== 'true';
             recentToggle.setAttribute('aria-expanded', String(open));
-            chatHistoryEl.hidden = !open;
+            if (!chatSearchActive()) chatHistoryEl.hidden = !open;
         });
     }
+    initChatSearch();
 })();
+
+// ---- V4: Lucy Avatar modal -----------------------------------------------------------------------------------
+// The Video button opens it: lucy_avatar starts (Lucy's server), voice mode switches on, the model shows in an
+// iframe at /avatar/ and her mouth follows her voice. Closing it (X, Esc, outside) stops the avatar AND voice mode.
+var _avatarOpen = false, _avatarReadyTimer = 0;   // var: read by early code (no TDZ)
+function avatarIsOpen() { return _avatarOpen; }
+
+function setAvatarStatus(text, isError) {
+    const el = document.getElementById('avatarStatus');
+    if (!el) return;
+    el.textContent = text || '';
+    el.classList.toggle('error', !!isError);
+}
+
+async function openAvatar() {
+    if (_avatarOpen) return;
+    _avatarOpen = true;
+    const modal = document.getElementById('avatarModal');
+    const btn = document.getElementById('modeVideo');
+    modal.style.display = 'flex';
+    if (btn) btn.setAttribute('aria-pressed', 'true');
+    setAvatarStatus('Starting Lucy Avatar...');
+    try { _getAudioContext(); } catch (e) { /* no Web Audio: no lip sync, she still shows */ }
+    const voiceOn = (voiceToggle && voiceToggle.checked) ? Promise.resolve() : toggleVoice(true);
+    let res;
+    try {
+        const r = await fetch('/api/avatar/start', {method: 'POST', headers: authHeaders()});
+        res = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(res.detail || r.statusText);
+    } catch (e) {
+        res = {running: false, error: e.message};
+    }
+    if (!_avatarOpen) return;                                 // closed while starting
+    if (!res.running) {
+        setAvatarStatus(res.error || 'Lucy Avatar did not start.', true);
+        return;
+    }
+    setAvatarStatus('Loading her model...');
+    document.getElementById('avatarFrame').src = '/avatar/';
+    clearInterval(_avatarReadyTimer);
+    _avatarReadyTimer = setInterval(() => {
+        const f = document.getElementById('avatarFrame');
+        const api = f && f.contentWindow && f.contentWindow.lucyAvatar;
+        if (api && api.ready && api.ready()) { setAvatarStatus(''); clearInterval(_avatarReadyTimer); avatarHookFrame(); loadAvatarIdle(); }
+    }, 400);
+    if (!_mouthRaf) _mouthRaf = requestAnimationFrame(_mouthLoop);
+    await voiceOn;
+}
+
+// ---- V4 phase 2: her face follows the reply ---------------------------------------------------------------
+// Tags in the reply arrive as {avatar_act} events right before the audio of the words they belong to. They wait
+// here until that audio is scheduled, then fire at the moment it starts playing. Without audio (voice off, TTS
+// down) they fire after a short wait anyway.
+var _pendingActs = [], _actFallback = 0, _avatarThinking = false;
+function sendAvatarAct(act) {
+    if (!avatarIsOpen() || !act) return;
+    fetch('/api/avatar/act', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+                              body: JSON.stringify(act)}).catch(() => {});
+}
+
+function queueAvatarAct(act) {
+    if (!avatarIsOpen()) return;
+    _pendingActs.push(act);
+    clearTimeout(_actFallback);
+    _actFallback = setTimeout(() => avatarAudioAt(0), 2500);
+}
+
+function avatarAudioAt(delayMs) {
+    if (_avatarThinking && avatarIsOpen()) {                 // her first words: the thinking face ends
+        _avatarThinking = false;
+        if (!_pendingActs.length) setTimeout(() => sendAvatarAct({emotion: 'neutral', seconds: 0}), delayMs);
+    }
+    if (!_pendingActs.length) return;
+    clearTimeout(_actFallback);
+    const acts = _pendingActs;
+    _pendingActs = [];
+    setTimeout(() => acts.forEach(sendAvatarAct), delayMs);
+}
+
+function avatarOnSending(sending) {
+    if (!avatarIsOpen()) return;
+    if (sending) {
+        _avatarThinking = true;
+        sendAvatarAct({emotion: 'thinking', seconds: 20, intensity: 0.7});
+    } else {
+        // The text is done, but her last words may still be on their way (audio is fetched and queued after the
+        // text). Pending face actions keep waiting for that audio (or the fallback timer); the thinking face ends
+        // with her first sound, or here if no sound comes at all.
+        setTimeout(() => {
+            if (_avatarThinking && !_pcmSources.length) { _avatarThinking = false; sendAvatarAct({emotion: 'neutral', seconds: 0}); }
+        }, 2500);
+    }
+}
+
+// Little reactions of her own: patting her head, poking her body, looking at you while you talk to her.
+const _HEAD_REACT = [{emotion: 'shy', seconds: 3}, {emotion: 'happy', seconds: 3, gesture: 'tilt'}, {emotion: 'love', seconds: 3}];
+const _BODY_REACT = [{emotion: 'surprised', seconds: 2}, {emotion: 'pout', seconds: 3}, {emotion: 'playful', seconds: 3, gesture: 'bounce'}];
+var _reactN = 0;
+function avatarClicked(info) {
+    const list = info && info.region === 'head' ? _HEAD_REACT : _BODY_REACT;
+    sendAvatarAct(list[_reactN++ % list.length]);
+}
+
+// Her idle options (bottom of the modal): read from the avatar when she is ready, written on change.
+async function loadAvatarIdle() {
+    try {
+        const r = await fetch('/api/avatar/idle', {headers: authHeaders()});
+        const d = await r.json();
+        const idle = d.idle || d;
+        document.querySelectorAll('#avatarOptions input[data-idle]').forEach(cb => {
+            if (typeof idle[cb.dataset.idle] === 'boolean') cb.checked = idle[cb.dataset.idle];
+        });
+    } catch (e) { /* keep the defaults shown */ }
+}
+
+document.querySelectorAll('#avatarOptions input[data-idle]').forEach(cb => {
+    cb.addEventListener('change', () => {
+        fetch('/api/avatar/idle', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+                                   body: JSON.stringify({[cb.dataset.idle]: cb.checked})}).catch(() => {});
+    });
+});
+
+function avatarHookFrame() {
+    const f = document.getElementById('avatarFrame');
+    const api = f && f.contentWindow && f.contentWindow.lucyAvatar;
+    if (api) api.onClick = avatarClicked;
+}
+
+// ---- V4: the Avatar window's mini chat (temporary) -------------------------------------------------------------
+// A session of its own ("avatar-tmp-..."): the server never lists or titles it, and it is deleted when the window
+// closes (and at Lucy's start, if a browser closed with it open). Replies speak, move her face, and can still ask
+// for approval like any chat.
+var _avatarChatSid = null, _avatarChatBusy = false, _avatarChatAbort = null;
+const AVATAR_TEMP_PREFIX = 'avatar-tmp-';
+
+function avatarChatLine(role, text) {
+    const log = document.getElementById('avatarChatLog');
+    const div = document.createElement('div');
+    div.className = 'avatar-msg ' + role;
+    div.textContent = text || '';
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+}
+
+function avatarChatReset() {
+    const log = document.getElementById('avatarChatLog');
+    if (log) log.querySelectorAll('.avatar-msg, .approval-card').forEach(e => e.remove());
+    const input = document.getElementById('avatarChatInput');
+    if (input) input.value = '';
+}
+
+function avatarPlayMedia(path) {
+    const name = String(path).split(/[\\/]/).pop();
+    const url = `/api/file/${encodeURIComponent(pathToRelative(path))}`;
+    if (/\.pcm$/i.test(name)) playPcmChunk(url, 24000, 1);
+    else if (/\.wav$/i.test(name)) {
+        const a = new Audio(url);
+        _voiceAudios.add(a);
+        a.onended = () => _voiceAudios.delete(a);
+        a.play().catch(() => {});
+    }
+}
+
+async function avatarChatSend() {
+    const input = document.getElementById('avatarChatInput');
+    const text = (input.value || '').trim();
+    if (!text || _avatarChatBusy || !avatarIsOpen()) return;
+    if (!_avatarChatSid) _avatarChatSid = AVATAR_TEMP_PREFIX + Math.random().toString(36).slice(2, 12);
+    input.value = '';
+    avatarChatLine('user', text);
+    const bubble = avatarChatLine('lucy', '...');
+    _avatarChatBusy = true;
+    document.getElementById('avatarChatSend').disabled = true;
+    avatarOnSending(true);
+    let shown = '';
+    try {
+        const fd = new FormData();
+        fd.append('message', text);
+        fd.append('session_id', _avatarChatSid);
+        fd.append('stream', 'true');
+        fd.append('voice_mode', (voiceToggle && voiceToggle.checked) ? 'true' : 'false');
+        fd.append('voice_playback', 'browser');
+        fd.append('avatar_open', 'true');
+        _avatarChatAbort = new AbortController();
+        const resp = await fetch('/api/chat', {method: 'POST', headers: authHeaders(), body: fd, signal: _avatarChatAbort.signal});
+        if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        for (;;) {
+            const {value, done} = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, {stream: true});
+            let cut;
+            while ((cut = buf.indexOf('\n\n')) >= 0) {
+                const block = buf.slice(0, cut);
+                buf = buf.slice(cut + 2);
+                for (const line of block.split('\n')) {
+                    if (!line.startsWith('data: ')) continue;
+                    const payload = line.slice(6);
+                    if (payload === '[DONE]' || payload.startsWith('[METRICS]')) continue;
+                    let data;
+                    try { data = JSON.parse(payload); } catch (e) { continue; }
+                    if (typeof data.content === 'string') {
+                        shown += data.content;
+                        bubble.textContent = shown.replace(/^MEDIA:\S+.*$/gm, '').trim() || '...';
+                    } else if (data.avatar_act) {
+                        queueAvatarAct(data.avatar_act);
+                    } else if (data.media) {
+                        avatarPlayMedia(data.media);
+                    } else if (data.approval_request) {
+                        document.getElementById('avatarChatLog').appendChild(renderApprovalCard(data.approval_request, _avatarChatSid));
+                    } else if (data.approval_resolved) {
+                        markApprovalResolved(data.approval_resolved.id, data.approval_resolved.decision);
+                    } else if (data.error) {
+                        bubble.classList.add('error');
+                        bubble.textContent = 'Error: ' + data.error;
+                    }
+                    const log = document.getElementById('avatarChatLog');
+                    log.scrollTop = log.scrollHeight;
+                }
+            }
+        }
+        if (!shown.trim() && !bubble.classList.contains('error')) bubble.textContent = '(no reply)';
+    } catch (e) {
+        if (e.name !== 'AbortError') { bubble.classList.add('error'); bubble.textContent = 'Error: ' + e.message; }
+    } finally {
+        _avatarChatBusy = false;
+        _avatarChatAbort = null;
+        const btn = document.getElementById('avatarChatSend');
+        if (btn) btn.disabled = false;
+        avatarOnSending(false);
+    }
+}
+
+(function initAvatarChat() {
+    const input = document.getElementById('avatarChatInput');
+    if (!input) return;
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); avatarChatSend(); }
+    });
+    const frame = document.getElementById('avatarFrame');
+    if (frame) frame.addEventListener('load', avatarPaintFrame);
+})();
+
+// The avatar page is transparent; paint it the Settings window's blue (and the page's colour scheme, so the
+// browser does not lay an opaque white canvas behind it).
+function avatarPaintFrame() {
+    const f = document.getElementById('avatarFrame');
+    let doc = null;
+    try { doc = f && f.contentDocument; } catch (e) { return; }
+    if (!doc || !doc.documentElement) return;
+    const ref = document.querySelector('.settings-modal') || document.body;
+    const bg = getComputedStyle(ref).backgroundColor;
+    const scheme = getComputedStyle(document.documentElement).colorScheme || 'normal';
+    doc.documentElement.style.colorScheme = scheme;
+    doc.documentElement.style.background = bg;
+    if (doc.body) doc.body.style.background = bg;
+}
+
+async function closeAvatar() {
+    if (!_avatarOpen) return;
+    _avatarOpen = false;
+    if (_avatarChatAbort) { try { _avatarChatAbort.abort(); } catch (e) { /* done already */ } }
+    if (_avatarChatSid) {                                     // the temporary mini chat goes away with the window
+        const sid = _avatarChatSid;
+        _avatarChatSid = null;
+        fetch(`/api/sessions/${encodeURIComponent(sid)}`, {method: 'DELETE', headers: authHeaders()}).catch(() => {});
+    }
+    avatarChatReset();
+    clearInterval(_avatarReadyTimer);
+    clearTimeout(_actFallback);
+    _pendingActs = [];
+    _avatarThinking = false;
+    if (_mouthRaf) { cancelAnimationFrame(_mouthRaf); _mouthRaf = 0; }
+    document.getElementById('avatarModal').style.display = 'none';
+    const btn = document.getElementById('modeVideo');
+    if (btn) btn.setAttribute('aria-pressed', 'false');
+    document.getElementById('avatarFrame').src = 'about:blank';
+    setAvatarStatus('');
+    hushSpeech();                                              // she stops talking with the modal
+    fetch('/api/avatar/stop', {method: 'POST', headers: authHeaders()}).catch(() => {});
+    if (voiceToggle && voiceToggle.checked) await toggleVoice(false);
+}
+
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && _avatarOpen) { e.preventDefault(); closeAvatar(); }
+});
+
+// ---- C3: search every chat (sidebar box) and jump to a message --------------------------------------------
+// Typing in the box replaces the Recent list with matching messages (exact words, full-text index on the server);
+// clicking one opens that chat at that message. Empty box or Escape brings the Recent list back.
+// (looked up on use: initChatSearch() runs from the start-up block above, before these lines are reached)
+var chatSearchSeq = 0, chatSearchTimer = null;
+function chatSearchBox() { return document.getElementById('chatSearch'); }
+function chatSearchOut() { return document.getElementById('chatSearchResults'); }
+
+function chatSearchActive() {
+    return !!(chatSearchBox() && chatSearchBox().value.trim().length >= 2);
+}
+
+function snippetNode(text) {
+    // the server marks hits as [[word]]; built from text nodes, never innerHTML
+    const div = document.createElement('div');
+    div.className = 'search-snippet';
+    String(text || '').split(/(\[\[.*?\]\])/).forEach(part => {
+        if (part.startsWith('[[') && part.endsWith(']]')) {
+            const m = document.createElement('mark');
+            m.textContent = part.slice(2, -2);
+            div.appendChild(m);
+        } else if (part) {
+            div.appendChild(document.createTextNode(part));
+        }
+    });
+    return div;
+}
+
+function showChatSearch(on) {
+    if (!chatSearchOut()) return;
+    chatSearchOut().hidden = !on;
+    const recentOpen = !recentToggleCollapsed();
+    chatHistoryEl.hidden = on || !recentOpen;
+}
+
+function recentToggleCollapsed() {
+    const t = document.getElementById('recentToggle');
+    return !!(t && t.getAttribute('aria-expanded') === 'false');
+}
+
+async function runChatSearch() {
+    const q = chatSearchBox().value.trim();
+    if (q.length < 2) { showChatSearch(false); chatSearchOut().replaceChildren(); return; }
+    const mySeq = ++chatSearchSeq;
+    let data;
+    try {
+        const resp = await fetch('/api/search/chats?' + new URLSearchParams({q, limit: 30}), {headers: authHeaders()});
+        data = resp.ok ? await resp.json() : {results: []};
+    } catch (e) {
+        data = {results: [], error: true};
+    }
+    if (mySeq !== chatSearchSeq) return;                  // a newer search is on its way
+    chatSearchOut().replaceChildren();
+    showChatSearch(true);
+    const results = data.results || [];
+    if (!results.length) {
+        const empty = document.createElement('div');
+        empty.className = 'search-empty';
+        empty.textContent = data.error ? 'Search failed.' : 'No chat contains that.';
+        chatSearchOut().appendChild(empty);
+        return;
+    }
+    results.forEach(r => {
+        const item = document.createElement('div');
+        item.className = 'history-item search-hit';
+        item.tabIndex = 0;
+        item.setAttribute('role', 'button');
+        const body = document.createElement('div');
+        body.className = 'history-body';
+        const title = document.createElement('div');
+        title.className = 'history-title';
+        title.textContent = r.title || 'Session';
+        const meta = document.createElement('div');
+        meta.className = 'history-meta';
+        const time = document.createElement('span');
+        time.className = 'history-time';
+        time.textContent = `${formatTimestamp(r.date) || ''} · ${r.role === 'user' ? 'you' : 'Lucy'}`;
+        meta.appendChild(time);
+        body.append(title, snippetNode(r.snippet), meta);
+        item.appendChild(body);
+        const go = () => openChatAt(r.session_id, r.mid);
+        item.addEventListener('click', go);
+        item.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+        chatSearchOut().appendChild(item);
+    });
+}
+
+function initChatSearch() {
+    if (!chatSearchBox() || !chatSearchOut()) return;
+    chatSearchBox().addEventListener('input', () => {
+        clearTimeout(chatSearchTimer);
+        chatSearchTimer = setTimeout(runChatSearch, 300);
+    });
+    chatSearchBox().addEventListener('keydown', e => {
+        if (e.key === 'Escape') { chatSearchBox().value = ''; runChatSearch(); }
+        if (e.key === 'Enter') { e.preventDefault(); clearTimeout(chatSearchTimer); runChatSearch(); }
+    });
+}
+
+// Open a chat and bring one message into view (search results, the Memory page's "open" links: /?open=ID&msg=N).
+async function openChatAt(sessionId, messageId) {
+    if (!sessionId) return;
+    await switchSession(sessionId, true);
+    if (!messageId) return;
+    const row = chatContainer.querySelector(`.message-row[data-mid="${CSS.escape(String(messageId))}"]`);
+    if (!row) return;
+    row.scrollIntoView({block: 'center'});
+    row.classList.remove('jump-target');
+    void row.offsetWidth;                                 // restart the highlight animation
+    row.classList.add('jump-target');
+}
 
 // ---- Voice input (mic button) ----
 // Tap the mic and talk. Tap again (or just stop talking) and the recording is turned into text by Lucy's
@@ -2810,6 +3479,8 @@ async function attachPcmTap(ctx, source) {
 
 async function startMic() {
     if (mic.state !== 'idle') return;
+    hushSpeech();                                     // E1: talking over Lucy stops her voice
+    if (avatarIsOpen()) sendAvatarAct({look: 'user'});   // V4: she looks at you while you talk
     const why = micUnavailableReason();
     if (why) { showMicToast(why, 'error'); return; }
 
@@ -2872,6 +3543,7 @@ function micTick() {
 
 function stopMic(cancel) {
     if (mic.state !== 'recording') return;
+    if (avatarIsOpen()) sendAvatarAct({look: 'cursor'});
     mic.cancelled = !!cancel;
     const heldMs = performance.now() - mic.startedAt;
     const chunks = mic.pcm, rate = mic.rate;
@@ -3965,6 +4637,7 @@ async function deskProjectModal(pid) {
             r.appendChild(rm); notes.appendChild(r);
         });
         body.append(deskEl('h4', 'desk-sub', 'Project notes (its own memory)'), notes);
+        if (p.folder) body.append(deskEl('h4', 'desk-sub', 'Changes not committed yet (git)'), deskChangesBox(pid, close));
         const del = deskEl('button', 'settings-row-btn danger', 'Delete project (chats are kept)');
         del.onclick = async () => {
             if (!confirm('Delete this project? Its chats stay, without a project.')) return;
@@ -3972,6 +4645,33 @@ async function deskProjectModal(pid) {
         };
         body.appendChild(del);
     }
+}
+// D2: the project's uncommitted git changes, and a button that sends them to Lucy for a review in a new chat.
+function deskChangesBox(pid, closeModal) {
+    const box = deskEl('div', 'desk-list desk-changes');
+    box.appendChild(deskEl('div', 'desk-hint', 'Checking git...'));
+    deskApi('GET', `/api/projects/${pid}/changes`).then(ch => {
+        box.replaceChildren();
+        if (!ch.repo) { box.appendChild(deskEl('div', 'desk-hint', ch.error || 'Not a git repository.')); return; }
+        if (ch.clean) { box.appendChild(deskEl('div', 'desk-hint', `Branch ${ch.branch}: nothing to commit.`)); return; }
+        box.appendChild(deskEl('div', 'desk-hint', `Branch ${ch.branch}: ${ch.files.length} changed, ${ch.untracked.length} new`));
+        ch.files.concat(ch.untracked.map(u => ({status: 'new', path: u}))).slice(0, 40).forEach(f => {
+            const r = deskEl('div', 'desk-list-row');
+            r.append(deskEl('span', 'desk-change-status', f.status), deskEl('span', '', f.path));
+            box.appendChild(r);
+        });
+        const review = deskEl('button', 'settings-row-btn', 'Ask Lucy to review these changes');
+        review.onclick = () => {
+            if (!ch.review_message) return;
+            closeModal();
+            desk.active = pid;
+            deskRenderProjects();
+            newSession();
+            setTimeout(() => deskSend(ch.review_message), 50);
+        };
+        box.appendChild(review);
+    }).catch(e => { box.replaceChildren(deskEl('div', 'desk-hint', 'Could not read the changes: ' + e.message)); });
+    return box;
 }
 function deskPickProject(sid) {
     const {body, close} = deskOverlay('Move chat to a project');
@@ -4421,7 +5121,14 @@ async function deskLoadOverview() {
     loadLlmStatus();
     deskRefreshMeter();
 
-    const q = new URLSearchParams(location.search).get('q');           // quick entry (Ctrl+Alt+Space) opens /?q=text
+    const params = new URLSearchParams(location.search);
+    const q = params.get('q');                                          // quick entry (Ctrl+Alt+Space) opens /?q=text
+    const openId = params.get('open');                                  // C3: /?open=<session>&msg=<message id>
+    if (openId && !q) {
+        const msgId = params.get('msg');
+        history.replaceState(null, '', location.pathname);
+        setTimeout(() => openChatAt(openId, msgId), 300);
+    }
     if (q) {
         history.replaceState(null, '', location.pathname);
         setTimeout(() => { newSession(); messageInput.value = q; autosizeInput(); updateSendButton(); sendMessage(); }, 500);
@@ -4491,6 +5198,8 @@ const UI_ACTIONS = {
     loadEvolve, fetchLogs, closeLibrary, addTask, addSkill, addConnector,
     toggleVoice, setSafetyPaused, setSafetyMode, handleFileSelect,
     loadAuthSessions, signOutOtherSessions,
+    importChatFile, renderToolRules, queueAuditLoad, loadAuditLog, exportAuditLog,
+    openAvatar, closeAvatar, avatarChatSend,
 };
 
 function runUiAction(name, el, ev) {

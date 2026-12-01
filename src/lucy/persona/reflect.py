@@ -59,6 +59,30 @@ SYSTEM_PROMPT = (
 
 
 # ---------------------------------------------------------------------------------------------- parsing
+# B3: the same shape as a JSON schema. Passed to the model call as opts["json_schema"]: llama.cpp turns it into a
+# grammar, so even the 4B can only answer with a valid object. Kept to what its schema->grammar converter supports.
+REFLECT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "self": {"type": "array", "maxItems": 5, "items": {
+            "type": "object",
+            "properties": {"section": {"type": "string", "enum": ["traits", "speaking", "preferences", "in_jokes",
+                                                                  "mistakes", "opinions"]},
+                           "op": {"type": "string", "enum": ["add", "revise", "remove"]},
+                           "text": {"type": "string"}, "old_text": {"type": "string"}, "reason": {"type": "string"}},
+            "required": ["section", "op", "text"]}},
+        "memories": {"type": "array", "maxItems": 5, "items": {
+            "type": "object",
+            "properties": {"text": {"type": "string"},
+                           "category": {"type": "string", "enum": ["preference", "fact", "person", "project", "other"]},
+                           "importance": {"type": "integer", "minimum": 1, "maximum": 5}},
+            "required": ["text"]}},
+        "learned": {"type": "string"},
+    },
+    "required": ["self", "memories", "learned"],
+}
+
+
 def extract_json(text: str) -> Optional[dict]:
     """The first JSON object in a model reply (tolerates ```json fences, chatter around it, trailing commas)."""
     t = re.sub(r"```(?:json)?", "", str(text or ""))
@@ -266,7 +290,8 @@ class Reflector:
                 if attempt:
                     msgs_for_model.append({"role": "user", "content": "That was not valid JSON. Reply with the JSON object only."})
                 try:
-                    reply = await self.llm_complete(msgs_for_model, {"temperature": 0.2, "max_tokens": 900, "timeout": 240.0})
+                    reply = await self.llm_complete(msgs_for_model, {"temperature": 0.2, "max_tokens": 900, "timeout": 240.0,
+                                                                     "json_schema": REFLECT_SCHEMA})
                 except Exception as e:                           # noqa: BLE001 - model down/timeouts: try again later
                     logger.warning(f"Reflection model call failed: {e}")
                     out.update(status="error", why=f"model call failed: {e}")
@@ -344,15 +369,17 @@ class ReflectionScheduler:
     def __init__(self, reflector: Reflector, *, paused: Callable[[], bool], busy: Callable[[], bool],
                  idle_for: Callable[[], Optional[float]], clock: Callable[[], float] = time.time,
                  enabled: bool = True, poll_seconds: float = 60.0, idle_seconds: float = IDLE_SECONDS,
-                 night_hour: int = NIGHT_HOUR, min_new: int = MIN_NEW_MESSAGES, min_gap: float = MIN_GAP_SECONDS):
+                 night_hour: int = NIGHT_HOUR, min_new: int = MIN_NEW_MESSAGES, min_gap: float = MIN_GAP_SECONDS,
+                 pc_busy: Optional[Callable[[], str]] = None):
         self.r, self.paused, self.busy, self.idle_for, self.clock = reflector, paused, busy, idle_for, clock
+        self.pc_busy = pc_busy or (lambda: "")          # E4: battery / full-screen game -> wait (own-loop mode only)
         self.enabled, self.poll = enabled, poll_seconds
         self.idle_seconds, self.night_hour, self.min_new, self.min_gap = idle_seconds, night_hour, min_new, min_gap
         self._task: Optional[asyncio.Task] = None
 
     def due(self) -> Optional[str]:
         """'nightly' | 'idle' | None. Pure decision (no model, no I/O except the state file and the message count)."""
-        if not self.enabled or self.paused() or self.busy() or self.r.running:
+        if not self.enabled or self.paused() or self.busy() or self.r.running or self.pc_busy():
             return None
         now = self.clock()
         quiet = self.idle_for()

@@ -29,7 +29,7 @@ async def server_restart(
     Restart = a clean stop with exit code 75. Whoever started Lucy with LUCY_SUPERVISED=1 starts her again:
     the desktop app (desktop/main.js) or start_lucy.ps1. Started any other way (old .bat files, plain uvicorn),
     nothing would bring her back, so the request is refused with 409 and a hint instead of silently doing nothing.
-    It does NOT restart the llama servers (8080/8081) or the audio server (8091).
+    It does NOT restart the llama servers (47821/47822) or the audio server (47824).
     """
     if not _api.SUPERVISED:
         raise HTTPException(status_code=409, detail="Restart needs a supervisor: start Lucy with the desktop app or "
@@ -47,7 +47,7 @@ async def server_stop(
     """Stops Lucy Core, and the Lucy Audio Server if it is running.
 
     Does NOT kill other python.exe processes and does NOT touch llama-server
-    (port 8080). Responds immediately, then shuts down ~1 second later.
+    (port 47821). Responds immediately, then shuts down ~1 second later.
     """
     import threading
     try:

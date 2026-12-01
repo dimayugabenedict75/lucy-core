@@ -66,7 +66,7 @@ class EmbeddingEngine:
         return cosine_similarity(matrix)
 
 
-# ---------------------------------------------------------------- neural (Stella via llama-server :8092)
+# ---------------------------------------------------------------- neural (Stella via llama-server :47823)
 QUERY = "task: search result | query: "
 DOC = "title: none | text: "
 SYM = "task: sentence similarity | query: "

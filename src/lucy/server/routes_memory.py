@@ -89,6 +89,45 @@ async def search_semantic(q: str, limit: int = 8, kinds: str = "msg,file,image",
     res = await asyncio.to_thread(_api._semantic.search, q, kinds=ks, limit=max(1, min(limit, 20)))
     return {"results": res, "indexed": _api._semantic.counts(), "stella": _api._semantic.neural is not None}
 
+@router.get("/api/search/chats")
+async def search_chats(q: str, limit: int = 20, _ = Depends(_api.verify_api_key)):
+    """C3: exact words in any past chat (full-text index), newest first; each hit can be opened at that message."""
+    return await asyncio.to_thread(_api._search_messages, q, limit)
+
+
+# --- C1 review queue + C4 health (Memory page, "Review" tab) -------------------------------------------------------
+class MemoryReviewRequest(BaseModel):
+    action: str                                  # accept | edit | reject | merge
+    text: str | None = None
+    category: str | None = None
+    importance: int | None = None
+    merge_into: int | None = None
+
+
+@router.get("/api/memory/review")
+async def memory_review_queue(_ = Depends(_api.verify_api_key)):
+    """Memories Lucy saved herself that you have not looked at yet (they are already in use)."""
+    items = await asyncio.to_thread(_api._memory_manager.conductor.review_queue)
+    return {"items": items, "count": len(items)}
+
+
+@router.post("/api/memory/{memory_id}/review")
+async def memory_review(memory_id: int, req: MemoryReviewRequest, _ = Depends(_api.verify_api_key)):
+    if req.text is not None and _api._SECRET_RE.search(req.text):
+        raise HTTPException(status_code=422, detail="That looks like a password/token/API key. Secrets are never stored.")
+    res = await asyncio.to_thread(_api._memory_manager.conductor.review, memory_id, req.action, req.text,
+                                  req.category, req.importance, req.merge_into)
+    if res["status"] != "ok":
+        raise HTTPException(status_code=400, detail=res.get("error", "could not review"))
+    return res
+
+
+@router.get("/api/memory/health")
+async def memory_health(_ = Depends(_api.verify_api_key)):
+    """C4: what needs a look (pending reviews, conflicts, stale memories) and what tonight's tidy-up would do."""
+    return await asyncio.to_thread(_api._memory_manager.conductor.health)
+
+
 @router.get("/api/memory")
 async def list_memories(_ = Depends(_api.verify_api_key)):
     """Everything in persistent memory (agent-written and user-confirmed)."""

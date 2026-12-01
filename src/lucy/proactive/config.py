@@ -106,6 +106,8 @@ DEFAULTS: dict[str, Any] = {
         "report_max_chars": 1200,
         "keep_days": 60,
         "system_jobs": True,               # reflection + weekly trace review run on the queue (false = their own loops)
+        "pause_on_battery": True,          # E4: background jobs wait while on battery ...
+        "pause_on_fullscreen": True,       # ... and while a full-screen game / video / presentation runs
     },
     "llm": {"timeout_seconds": 45, "max_tokens": 200, "temperature": 0.7, "idle_before_llm_seconds": 20},
 }

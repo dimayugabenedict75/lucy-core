@@ -13,10 +13,10 @@ from lucy.server.stickers_tool import StickerLibrary
 
 # file -> what it does. Only files that exist are listed.
 KEY_FILES = [
-    ("src/lucy/server/api.py", "HTTP API on port 8090, every tool's implementation, prompt building, session storage"),
+    ("src/lucy/server/api.py", "HTTP API on port 47820, every tool's implementation, prompt building, session storage"),
     ("src/lucy/server/agent_loop.py", "the tool-calling loop (retries, tool validation, timeouts, nudges)"),
-    ("src/lucy/server/llm_manager.py", "starts/stops the Lucy 12B (8080) and Lucy 4B (8081) llama-servers; temperature, reasoning, KV cache; unloads when idle, loads on your next message"),
-    ("src/lucy/server/embed_manager.py + supervisor.py + health.py", "Stella embed server (8092, starts on demand, stops when idle), crash restart, /health-panel; memory screen at /memory-panel"),
+    ("src/lucy/server/llm_manager.py", "starts/stops the Lucy 12B (47821) and Lucy 4B (47822) llama-servers; temperature, reasoning, KV cache; unloads when idle, loads on your next message"),
+    ("src/lucy/server/embed_manager.py + supervisor.py + health.py", "Stella embed server (47823, starts on demand, stops when idle), crash restart, /health-panel; memory screen at /memory-panel"),
     ("src/lucy/server/tts_filter.py", "keeps tool calls, paths and markup out of the voice"),
     ("src/lucy/server/stickers_tool.py", "send_sticker: emotion -> sticker file"),
     ("src/lucy/server/file_guard.py", "path resolution, safe edits, syntax checks and backups for the file tools"),
@@ -24,7 +24,8 @@ KEY_FILES = [
     (".core/proactive.yaml", "settings of the proactive system (quiet hours, rest days, limits); edit and restart"),
     ("src/lucy/memory/ + src/lucy/rag/conductor.py", "long-term memory (runtime/data/knowledge.sqlite) and past-chat/file search (keywords + by meaning)"),
     ("ui/chat.html, chat.js, chat.css", "the web chat UI and Settings"),
-    ("lucy_audio/", "Lucy Audio text-to-speech server (port 8091), DirectSound player"),
+    ("lucy_audio/", "Lucy Audio text-to-speech server (port 47824), DirectSound player"),
+    ("lucy_avatar/", "Lucy Avatar: the Live2D Bridge (Rust, Cubism 5) in embedded mode on port 47825; shown at /avatar/"),
     (".core/personas/lucy.md", "your CORE persona (the user's; locked: you cannot edit it)"),
     (".core/personas/lucy_self.md", "your SELF notes: change them only with the update_self tool (re-read every message)"),
     (".core/harness.md", "longer reference about this harness"),

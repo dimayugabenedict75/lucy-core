@@ -86,6 +86,7 @@ _MIRROR_FILES = ("config.yaml", "requirements.txt", "requirements-dev.txt")
 _DB_SUFFIXES = (".sqlite", ".sqlite3", ".db")
 
 os.environ.setdefault("LUCY_EMBED", "0")
+os.environ.setdefault("LUCY_PC_STATE", "off")     # E4: a laptop on battery / a full-screen app must not hold back test jobs
 os.environ["DEV_API_KEY"] = "lucy-test-key-0123456789abcdef0123456789abcdef"
 os.environ.pop("LUCY_ALLOWED_HOSTS", None)
 os.environ.pop("LUCY_SECRET_BACKEND", None)
@@ -140,7 +141,7 @@ if USE_MIRROR:
 def _lucy_is_running() -> bool:
     import socket
     try:
-        with socket.create_connection(("127.0.0.1", int(os.environ.get("LUCY_PORT", "8090"))), timeout=0.3):
+        with socket.create_connection(("127.0.0.1", int(os.environ.get("LUCY_PORT", "47820"))), timeout=0.3):
             return True
     except OSError:
         return False

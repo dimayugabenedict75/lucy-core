@@ -211,6 +211,9 @@ class Projects:
         lines = [f"PROJECT: \"{p['name']}\". This chat belongs to a project; stay within its context."]
         if p["folder"]:
             lines.append(f"Project folder (work here by default; relative paths mean this folder): {p['folder']}")
+            from lucy.desk import devspace                      # D2: git repo -> dev workspace rules
+            if devspace.is_repo_cached(p["folder"]):
+                lines.append(devspace.DEV_RULES)
         if p["instructions"]:
             lines.append("Project instructions (follow them):\n" + p["instructions"])
         used = 0

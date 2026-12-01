@@ -72,7 +72,7 @@ def compare():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--url", default="http://127.0.0.1:8090")
+    ap.add_argument("--url", default="http://127.0.0.1:47820")
     ap.add_argument("--key", default=os.environ.get("DEV_API_KEY", "dev-harness"))
     ap.add_argument("--label", default="run")
     ap.add_argument("--turns", type=int, default=3)

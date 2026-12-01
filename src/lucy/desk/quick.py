@@ -3,7 +3,7 @@
 Press Ctrl+Alt+Space anywhere: a tiny always-on-top box appears; Enter opens Lucy's chat with that text as a NEW message
 (the chat page reads ?q=). Esc closes the box. Uses only ctypes + tkinter (no extra packages). If `pystray` and `Pillow`
 are installed a tray icon (Open Lucy / Quick entry / Quit) is added too. Settings via env: LUCY_URL (default
-http://127.0.0.1:8090), LUCY_QUICK_KEY (default ctrl+alt+space).
+http://127.0.0.1:47820), LUCY_QUICK_KEY (default ctrl+alt+space).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ VK = {"space": 0x20, "enter": 0x0D, "tab": 0x09}
 
 
 def base_url() -> str:
-    return os.environ.get("LUCY_URL", "http://127.0.0.1:8090").rstrip("/")
+    return os.environ.get("LUCY_URL", "http://127.0.0.1:47820").rstrip("/")
 
 
 def quick_url(text: str, base: str | None = None) -> str:

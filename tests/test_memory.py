@@ -322,7 +322,7 @@ def test_backfill(tmp_path):
 def test_build_argv(tmp_path):
     s = EmbedServer(runtime=tmp_path)
     a = s.build_argv()
-    assert a[a.index("--port") + 1] == "8092" and "--mmproj" not in a
+    assert a[a.index("--port") + 1] == "47823" and "--mmproj" not in a
     assert a[a.index("-c") + 1] == a[a.index("-b") + 1] == a[a.index("-ub") + 1]
     s.cfg["use_mmproj"], s.cfg["image_tokens"] = True, 560
     a = s.build_argv()
@@ -332,7 +332,8 @@ def test_build_argv(tmp_path):
 def test_isolated_from_chat_models():
     from lucy.server.llm_manager import llm
     assert DEFAULT_EMBED_CFG["port"] not in (m["port"] for m in llm.models.values())
-    assert DEFAULT_EMBED_CFG["port"] not in (8080, 8081, 8090, 8091)
+    from lucy import ports
+    assert DEFAULT_EMBED_CFG["port"] == ports.STELLA and len(set(ports.ALL.values())) == len(ports.ALL)
     assert "winget" in llm.cfg["llama_server"].lower() or llm.models_path.exists()
 
 

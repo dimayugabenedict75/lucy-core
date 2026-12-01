@@ -74,6 +74,11 @@ def maintain(path: Path, vacuum_ratio: float = VACUUM_RATIO) -> dict:
             if before.get("wasted", 0) >= vacuum_ratio and before["bytes"] >= MIN_VACUUM_BYTES:
                 c.execute("VACUUM")
                 done["vacuumed"] = True
+                # VACUUM may renumber rowids of tables without an INTEGER PRIMARY KEY (messages): rebuild the chat
+                # search index from the table so it points at the right rows again (C3)
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name = 'messages_fts'").fetchone():
+                    c.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')")
+                    c.commit()
         finally:
             c.close()
     except sqlite3.OperationalError as e:

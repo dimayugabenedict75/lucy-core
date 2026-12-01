@@ -292,8 +292,13 @@ def test_python_repl_is_confined_by_the_users_permissions(monkeypatch):
     py = lambda code: asyncio.run(reg.run("python", {"code": code}, ctx))
     root = env.root.as_posix()
     try:
-        assert py(f"open(r'{root}/work/ok.txt', 'w').write('x')").endswith("1")                     # inside folders.write
-        assert "writing outside the allowed folders" in py(f"open(r'{root}/outside.txt', 'w').write('x')")
+        from lucy import winbox
+        if winbox.wants_low("python"):          # Windows sandbox (A2 step 2): only TEMP is writable, said clearly
+            assert "low-rights sandbox" in py(f"open(r'{root}/work/ok.txt', 'w').write('x')")
+            assert "low-rights sandbox" in py(f"open(r'{root}/outside.txt', 'w').write('x')")
+        else:
+            assert py(f"open(r'{root}/work/ok.txt', 'w').write('x')").endswith("1")                 # inside folders.write
+            assert "writing outside the allowed folders" in py(f"open(r'{root}/outside.txt', 'w').write('x')")
         assert "blocked location" in py(f"open(r'{root}/secrets/k.txt').read()")
         assert "may not change this location" in py(f"open(r'{root}/src/x.py', 'w').write('x')")
         assert "starting programs" in py("import subprocess\nsubprocess.run(['echo', 'hi'])")

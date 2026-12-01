@@ -1,0 +1,55 @@
+# Live2D Bridge config. Lives next to the exe or in %APPDATA%\Live2DBridge\bridge.toml.
+# Restart the widget after editing.
+
+# A model folder, a .model3.json or a VTube Studio .vtube.json file.
+model_path = ""
+# Optional: folder whose sub-folders are models (for GET /api/models and VTS AvailableModels).
+models_dir = ""
+
+# REST API + renderer. Loopback only unless you also set a 24+ char api_token.
+bind = "127.0.0.1"
+port = 8092
+# VTube Studio compatible WebSocket API (VTS uses 8001). 0 = off.
+# If real VTube Studio is running on the same port this part is skipped.
+vts_port = 8001
+# Optional. If set, REST calls need the header  X-API-Key: <token>  (or Authorization: Bearer).
+api_token = ""
+# true = VTS plugins get a token without the Yes/No popup.
+vts_auto_approve = false
+
+[window]
+width = 450            # first-run size (logical px); later the last size is remembered
+height = 750
+always_on_top = true
+click_through = "smart"  # off | smart (clicks pass through empty areas) | full
+show_in_taskbar = false
+devtools = false         # true = tray menu "Open devtools" works in release builds
+
+[idle]
+auto_blink = true
+breathing = true
+sway = 0.3               # gentle idle head movement, 0 = off
+follow_cursor = true     # eyes/head follow the mouse anywhere on screen
+look_around = true       # random glances when the mouse is idle
+play_idle_motion = true  # the model's idle motion (drives tail wag, waving arm etc. on 2wintails)
+
+[lipsync]
+# Which input parameters audio drives, with a weight. Try [["JawOpen", 1.0]] for ARKit-rigged models.
+inputs = [["MouthOpen", 1.0]]
+gain = 7.0       # loudness -> mouth open
+gate = 0.01      # ignore very quiet audio
+attack = 0.6     # 0..1, how fast the mouth opens
+release = 0.25   # 0..1, how fast it closes
+volume = 1.0     # default playback volume
+
+# Neutral value of an input parameter. If not listed, it is computed so the mapped
+# Live2D parameter sits at its default.
+[input_defaults]
+# MouthSmile = 0.45
+
+# Emotions: expressions (matched loosely by name), input values, direct Live2D params,
+# an optional gesture. These are merged over the built-in set
+# (neutral happy joy laugh sad cry angry surprised shy love dizzy playful pout smug thinking).
+# [emotions.sleepy]
+# inputs = { EyeOpenLeft = 0.25, EyeOpenRight = 0.25 }
+# gesture = "tilt"

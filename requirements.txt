@@ -2,6 +2,7 @@
 fastapi
 uvicorn
 httpx
+websockets
 pydantic
 python-multipart  # needed by FastAPI for file uploads / form data (not imported directly)
 pyyaml

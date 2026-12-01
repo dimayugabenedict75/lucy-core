@@ -88,8 +88,8 @@ async def _probe(port: int, paths=("/health", "/")) -> dict:
     return {"up": False, "status": None}
 
 
-async def snapshot(*, llm, embed, supervisor, memory, semantic, started_at: float, audio_port: int = 8091,
-                   db: dict | None = None, self_port: int = 8090) -> dict:
+async def snapshot(*, llm, embed, supervisor, memory, semantic, started_at: float, audio_port: int = 47824,
+                   db: dict | None = None, self_port: int = 47820) -> dict:
     exe = llm.cfg["llama_server"]
     probes = await asyncio.gather(*(_probe(m["port"], ("/health",)) for m in llm.models.values()),
                                   _probe(embed.cfg["port"], ("/health",)), _probe(audio_port))

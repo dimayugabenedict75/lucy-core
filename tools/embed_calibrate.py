@@ -1,5 +1,5 @@
 r"""Picks a cosine threshold from YOUR data. Run with Lucy Core's venv while the embed server is up:
-    .\.venv\Scripts\python.exe tools\embed_calibrate.py related.txt unrelated.txt [--port 8092]
+    .\.venv\Scripts\python.exe tools\embed_calibrate.py related.txt unrelated.txt [--port 47823]
 Each file has one pair per line:  first text ||| second text
   related.txt   pairs that SHOULD match (a memory and a question that needs it)
   unrelated.txt pairs that should NOT match (same topic area, wrong answer is the useful kind)
@@ -32,7 +32,7 @@ def cosines(port, pairs):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("related"); ap.add_argument("unrelated")
-    ap.add_argument("--port", type=int, default=8092)
+    ap.add_argument("--port", type=int, default=47823)
     a = ap.parse_args()
     rel, unr = cosines(a.port, read_pairs(a.related)), cosines(a.port, read_pairs(a.unrelated))
     if not rel or not unr:

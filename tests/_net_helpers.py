@@ -1,13 +1,13 @@
 """TestClients that look like a browser on this PC, or like a phone over the network (docs/NETWORK_AND_LOGIN.md).
 
-local_client: loopback source address and Host (127.0.0.1:8090) -> signed in automatically on pages.
+local_client: loopback source address and Host (127.0.0.1:47820) -> signed in automatically on pages.
 remote_client: a Tailscale-style address and host name -> must sign in with /login (or send the key).
 Both do NOT follow redirects, so tests can see 303s to /login.
 """
 from fastapi.testclient import TestClient
 
-LOCAL_BASE = "http://127.0.0.1:8090"
-REMOTE_BASE = "http://lucy-pc:8090"
+LOCAL_BASE = "http://127.0.0.1:47820"
+REMOTE_BASE = "http://lucy-pc:47820"
 
 
 def local_client(app, **kw):

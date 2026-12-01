@@ -5,6 +5,9 @@
                   status ('active' | 'archived'), flag (e.g. 'may conflict with #12'), merged_into, decayed_at
     memories_fts  FTS5 index over memories.text (kept in step by triggers)
     meta          key/value (e.g. json_migrated)
+    memory_review the review queue (plan V3 C1): memory_id, state ('new' | 'ok' | 'rejected' | 'merged'),
+                  session_id (the chat it came from), created. Memories Lucy saves herself are used right away;
+                  the queue only lets the user look them over later (accept, edit, reject, merge).
 
 Nothing is lost silently: consolidation ARCHIVES (status='archived', merged_into=...) instead of deleting; only an
 explicit `forget` deletes. The old JSON file is never modified or deleted: it is imported once (and copied to
@@ -45,6 +48,12 @@ CREATE TABLE IF NOT EXISTS memories (
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS memories_status ON memories(status);
+CREATE TABLE IF NOT EXISTS memory_review (
+    memory_id  INTEGER PRIMARY KEY,
+    state      TEXT NOT NULL DEFAULT 'new',
+    session_id TEXT,
+    created    TEXT
+);
 CREATE TABLE IF NOT EXISTS memory_vectors (
     memory_id INTEGER NOT NULL,
     kind      TEXT NOT NULL DEFAULT 'text',
@@ -234,6 +243,40 @@ class MemoryStore:
                 "UPDATE memories SET status = 'active', merged_into = NULL, flag = NULL "
                 "WHERE id = ? AND status = 'archived'", (memory_id,))
             return cur.rowcount > 0
+
+    # ------------------------------------------------------------------ review queue (side table, C1)
+    REVIEW_STATES = ("new", "ok", "rejected", "merged")
+
+    def review_add(self, memory_id: int, session_id: Optional[str], created: str) -> None:
+        """(Re)queue a memory Lucy wrote: a new save or an update of an existing one both need a look."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO memory_review(memory_id, state, session_id, created) VALUES (?, 'new', ?, ?) "
+                "ON CONFLICT(memory_id) DO UPDATE SET state='new', created=excluded.created, "
+                "session_id=COALESCE(excluded.session_id, memory_review.session_id)",
+                (int(memory_id), session_id, created))
+
+    def review_set(self, memory_id: int, state: str) -> bool:
+        if state not in self.REVIEW_STATES:
+            raise ValueError(f"unknown review state {state!r}")
+        with self._lock, self._conn:
+            return self._conn.execute("UPDATE memory_review SET state = ? WHERE memory_id = ?",
+                                      (state, int(memory_id))).rowcount > 0
+
+    def review_rows(self, state: Optional[str] = "new", limit: int = 200) -> List[dict]:
+        with self._lock:
+            if state is None:
+                rows = self._conn.execute("SELECT * FROM memory_review ORDER BY created DESC, memory_id DESC LIMIT ?", (limit,))
+            else:
+                rows = self._conn.execute("SELECT * FROM memory_review WHERE state = ? ORDER BY created DESC, memory_id DESC "
+                                          "LIMIT ?",
+                                          (state, limit))
+            return [dict(r) for r in rows.fetchall()]
+
+    def review_info(self, memory_id: int) -> Optional[dict]:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM memory_review WHERE memory_id = ?", (int(memory_id),)).fetchone()
+            return dict(r) if r else None
 
     # ------------------------------------------------------------------ neural vectors (side table, never touches `memories`)
     @staticmethod

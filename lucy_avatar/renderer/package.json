@@ -1,0 +1,11 @@
+{
+  "name": "live2d-bridge-renderer",
+  "private": true,
+  "description": "Bundles the official Live2D Cubism 5 Web Framework + engine.ts into web/vendor/live2d-engine.js",
+  "scripts": {
+    "build": "esbuild src/engine.ts --bundle --format=iife --target=es2020 --minify --sourcemap=inline --outfile=../web/vendor/live2d-engine.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.0"
+  }
+}

@@ -37,9 +37,35 @@ def _m2_messages_created_index(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at)")
 
 
+def _m3_messages_fts(conn: sqlite3.Connection) -> None:
+    """C3: full-text search over every chat message (FTS5, kept in step by triggers). If this SQLite has no FTS5 the
+    migration fails, is rolled back, and chat search falls back to a slower LIKE scan."""
+    if "content" not in [r[1] for r in conn.execute("PRAGMA table_info(messages)")]:
+        return                                              # not a chat database (tests use a bare table)
+    conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(content, content='messages', "
+                 "content_rowid='rowid', tokenize='unicode61 remove_diacritics 2')")
+    conn.execute("CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN "
+                 "INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content); END")
+    conn.execute("CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN "
+                 "INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content); END")
+    conn.execute("CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF content ON messages BEGIN "
+                 "INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content); "
+                 "INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content); END")
+    conn.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')")
+
+
+def _m4_sessions_pinned(conn: sqlite3.Connection) -> None:
+    """D1: pinned chats stay at the top of the sidebar."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(sessions)")]
+    if cols and "pinned" not in cols:
+        conn.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline", _m1_baseline),
     (2, "index messages(created_at)", _m2_messages_created_index),
+    (3, "full-text index over messages (chat search)", _m3_messages_fts),
+    (4, "sessions.pinned (pin a chat to the top)", _m4_sessions_pinned),
 ]
 
 

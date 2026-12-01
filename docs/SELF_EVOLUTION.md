@@ -55,7 +55,7 @@ Settings > Evolve, and acting on one is a normal Lane A / Lane B change.
 ## Known gaps
 
 - Lane B tests and the canary run agent-written code without a sandbox (in the copy, as the user). The approval card on `submit` is the gate.
-- The user-only API routes are protected like the P1 ones (API key; a shell command naming `localhost:8090` always asks).
+- The user-only API routes are protected like the P1 ones (API key; a shell command naming `localhost:47820` always asks).
 - Windows process trees: a timed-out user tool with `needs=programs` may leave its child processes running.
 - Edits in `runtime/workspaces/` ask on an `ask` drive (C:). To let Lucy edit copies freely, add `"{RUNTIME}/workspaces"` to
   `folders.write` in permissions.yaml (your choice; reseal after).

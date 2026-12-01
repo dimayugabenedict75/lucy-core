@@ -85,7 +85,8 @@ BUILTIN_ASK = [
 SAFETY_MARKERS = ["permissions.yaml", "constitution.lock", "lucy/safety", "lucy\\safety", "lucy.safety", "file_guard",
                   "audit.jsonl", "safety_state.json", "tools/registry.py", "tools\\registry.py", "tools/_common.py",
                   "tools\\_common.py", "/api/safety", "runtime/backups", "runtime\\backups", "dev_api_key",
-                  "localhost:8090", "127.0.0.1:8090", ":8090/api"]
+                  "localhost:8090", "127.0.0.1:8090", ":8090/api",
+                  "localhost:47820", "127.0.0.1:47820", ":47820/api"]       # Lucy Core's port since 2026-12-01
 
 _WIN_ABS = re.compile(r"(?i)(?<![\w])[a-z]:[\\/][^\s\"'|;&<>`]*")
 _POSIX_ABS = re.compile(r"(?<![\w:./\\-])/(?:[^\s/\"'|;&<>`]+/)+[^\s\"'|;&<>`]*")

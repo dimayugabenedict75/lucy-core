@@ -49,7 +49,7 @@ automatically.
 ```
 
 Restore:
-1. Stop Lucy Core first (it refuses while something answers on port 8090).
+1. Stop Lucy Core first (it refuses while something answers on port 47820).
 2. It first makes a `pre-restore` backup of how things are now, so a restore can be undone the same way.
 3. It puts back the files that are in the backup. Files not in the backup (secrets, logs, caches) are left alone,
    and your **current** connector tokens are kept.

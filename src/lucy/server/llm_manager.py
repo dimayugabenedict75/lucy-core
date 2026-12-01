@@ -1,8 +1,9 @@
-"""LLM manager: Lucy 12B (port 8080) / Lucy 4B (port 8081) llama-server lifecycle + settings.
+"""LLM manager: Lucy 12B (port 47821) / Lucy 4B (port 47822) llama-server lifecycle + settings (lucy/ports.py).
 
 Responsibilities
   * keep ONE model loaded: choosing a model stops the other llama-server, then starts the chosen one
-  * per-model temperature preset (12B = 0.7, 4B = 0.5); the value stays editable afterwards
+  * per-model temperature preset (12B = 0.7, 4B = 0.5); the value stays editable afterwards, and each model
+    REMEMBERS its own temperature and reasoning setting (state "per_model", plan V3 B4): switching back restores them
   * reasoning ON/OFF   -> launch flags (--reasoning off --reasoning-budget 0 / --reasoning on ...),
                           exactly like start-llm.bat, so the active model is restarted
   * KV cache Q4 / Q8   -> launch flags --cache-type-k/v, so the active model is restarted
@@ -31,6 +32,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+
+from lucy import ports as _ports
 import logging
 import os
 import shutil
@@ -67,13 +70,13 @@ DEFAULT_MODELS_CFG: dict[str, Any] = {
     "vram_plan": True,         # check free GPU memory before loading (needs llama-server --list-devices)
     "vram_margin_mib": 700,    # keep this much free after loading
     "auto_fallback": True,     # model does not fit -> load the other (smaller) one instead of failing
-    "autostart": True,      # load the Settings > Model selection when Lucy Core (8090) starts
+    "autostart": True,      # load the Settings > Model selection when Lucy Core (47820) starts
     "models": [
-        {"id": "lucy-12b", "label": "Lucy 12B", "port": 8080, "temperature": 0.7,
+        {"id": "lucy-12b", "label": "Lucy 12B", "port": _ports.LLM_12B, "temperature": 0.7,
          "gguf": f"{_LLM_DIR}/Lucy-12b/Lux-Plus-M12B.i1-QAT_Q4_K.gguf",
          "mmproj": f"{_LLM_DIR}/Lucy-12b/Lux-Plus-M12B.mmproj-bf16.gguf",
          "extra_args": []},
-        {"id": "lucy-4b", "label": "Lucy 4B", "port": 8081, "temperature": 0.5,
+        {"id": "lucy-4b", "label": "Lucy 4B", "port": _ports.LLM_4B, "temperature": 0.5,
          "gguf": f"{_LLM_DIR}/Lucy-4b/Lucy-4B-it-qat-q4_0.i1-Q4_K_M.gguf",
          "mmproj": f"{_LLM_DIR}/Lucy-4b/Lucy-4B-it-qat-q4_0.mmproj-Q8_0.gguf",
          "extra_args": ["--reasoning", "off"]},
@@ -81,7 +84,7 @@ DEFAULT_MODELS_CFG: dict[str, Any] = {
 }
 
 DEFAULT_STATE: dict[str, Any] = {"active": "lucy-12b", "temperature": 0.7, "reasoning": False,
-                                 "kv_cache": "q8_0", "idle_unload_min": 15, "vram_learned": {}}
+                                 "kv_cache": "q8_0", "idle_unload_min": 15, "vram_learned": {}, "per_model": {}}
 
 
 def _runtime_dir() -> Path:
@@ -298,6 +301,9 @@ class LLMManager:
         if ov:
             self.cfg["llama_server"] = ov
             self.exe_source = "pinned override (runtime/data/llama_exe.json)"
+        for m in self.cfg["models"]:                       # settings saved before the port move (lucy/ports.py)
+            if "port" in m:
+                m["port"] = _ports.migrate(m["port"])
         self.models: dict[str, dict] = {m["id"]: m for m in self.cfg["models"]}
         st = _read_json(self.state_path, DEFAULT_STATE)
         if st["active"] not in self.models:
@@ -310,6 +316,8 @@ class LLMManager:
             st["idle_unload_min"] = 15
         if not isinstance(st.get("vram_learned"), dict):
             st["vram_learned"] = {}
+        pm = st.get("per_model") if isinstance(st.get("per_model"), dict) else {}
+        st["per_model"] = {k: v for k, v in pm.items() if k in self.models and isinstance(v, dict)}
         self.state = st
         self.preferred = st["active"]                      # what the user chose; state["active"] may differ while a fallback runs
         if not self.state_path.exists():
@@ -385,8 +393,12 @@ class LLMManager:
             if "model" in body and body["model"] != self.state["active"]:
                 if body["model"] not in self.models:
                     raise ValueError(f"unknown model '{body['model']}'")
+                self._remember_model_settings()                              # B4: keep the old model's choices
                 self.state["active"] = self.preferred = body["model"]
-                self.state["temperature"] = self.models[body["model"]]["temperature"]   # preset
+                saved = self.state["per_model"].get(body["model"], {})
+                self.state["temperature"] = float(saved.get("temperature", self.models[body["model"]]["temperature"]))
+                if isinstance(saved.get("reasoning"), bool):
+                    self.state["reasoning"] = saved["reasoning"]
                 todo.append("switch")
             if "temperature" in body and "switch" not in todo:
                 t = float(body["temperature"])
@@ -417,8 +429,14 @@ class LLMManager:
                     self.state["kv_cache"] = kv
                     if "switch" not in todo:
                         todo.append("restart")
+            self._remember_model_settings()
             self._save()
         return todo
+
+    def _remember_model_settings(self) -> None:
+        """Store the active model's temperature and reasoning under state["per_model"][<model id>] (B4)."""
+        self.state.setdefault("per_model", {})[self.state["active"]] = {
+            "temperature": float(self.state["temperature"]), "reasoning": bool(self.state["reasoning"])}
 
     def schedule(self, todo: list[str]) -> None:
         if not todo:

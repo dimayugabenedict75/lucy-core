@@ -3,6 +3,9 @@
 Uses subprocess.Popen + reader threads (not asyncio subprocesses) so it behaves the same on every event loop,
 including Windows ones, and can never block the server: callers wait on a threading.Event via a worker thread.
 Not a tool module (no SCHEMA/TOOLS), so registry discovery ignores it.
+
+On Windows every job runs inside a Job Object (lucy/winbox.py, plan A2): Stop/timeout kill the whole box, and the
+`kind` ("shell", "tests", "python") picks its limits.
 """
 from __future__ import annotations
 
@@ -16,6 +19,8 @@ import threading
 import time
 from typing import Dict, List, Optional, Tuple
 
+from lucy import winbox
+
 MAX_BUFFER = 2_000_000          # characters of output kept per job (the newest ones)
 KEEP_FINISHED = 30              # finished jobs remembered for poll/list
 FINISHED_TTL = 3600.0           # ...for at most this long (seconds)
@@ -28,7 +33,14 @@ class JobError(RuntimeError):
 
 
 def kill_tree(proc: subprocess.Popen) -> None:
-    """Stop the process and everything it started."""
+    """Stop the process and everything it started (its Job Object first, if it has one)."""
+    box = winbox.box_of(proc)
+    if box is not None and box.kill():
+        try:
+            proc.kill()
+        except Exception:                                # noqa: BLE001
+            pass
+        return
     try:
         if _WIN:
             subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=15)
@@ -44,8 +56,8 @@ def kill_tree(proc: subprocess.Popen) -> None:
 
 class Job:
     def __init__(self, jid: int, argv: List[str], cwd: Optional[str], env: Optional[Dict[str, str]],
-                 label: str, max_runtime: Optional[float]):
-        self.id, self.label, self.argv = jid, label, argv
+                 label: str, max_runtime: Optional[float], kind: str = "shell"):
+        self.id, self.label, self.argv, self.kind = jid, label, argv, kind
         self.started = time.time()
         self.ended: Optional[float] = None
         self.returncode: Optional[int] = None
@@ -67,8 +79,8 @@ class Job:
         else:
             kwargs["start_new_session"] = True           # own process group, so kill_tree gets the children too
         try:
-            self.proc = subprocess.Popen(argv, cwd=cwd, env=full_env, stdin=subprocess.DEVNULL,   # never wait for input
-                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kwargs)
+            self.proc = winbox.popen(argv, kind, cwd=cwd, env=full_env, stdin=subprocess.DEVNULL,   # never wait for input
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kwargs)
         except (OSError, ValueError) as e:
             raise JobError(str(e)) from e
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
@@ -104,6 +116,9 @@ class Job:
 
     def _wait_loop(self) -> None:
         self.returncode = self.proc.wait()
+        box = winbox.box_of(self.proc)
+        if box is not None:
+            box.close()                                  # leftovers=kill (tests): Windows kills what is still running
         self._reader.join(timeout=3)
         self.ended = time.time()
         if self._timer:
@@ -159,11 +174,11 @@ class JobManager:
         self._lock = threading.Lock()
 
     def start(self, argv: List[str], cwd: Optional[str] = None, env: Optional[Dict[str, str]] = None,
-              label: str = "", max_runtime: Optional[float] = None) -> Job:
+              label: str = "", max_runtime: Optional[float] = None, kind: str = "shell") -> Job:
         self.prune()
         with self._lock:
             jid = next(self._ids)
-        job = Job(jid, argv, cwd, env, label or " ".join(argv), max_runtime)
+        job = Job(jid, argv, cwd, env, label or " ".join(argv), max_runtime, kind)
         with self._lock:
             self._jobs[jid] = job
         return job

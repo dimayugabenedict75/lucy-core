@@ -9,7 +9,7 @@ Usage:
     lucy <message>                         # if installed via pyproject entry-point
 
 Environment:
-    LUCY_CORE_URL  — API base URL (default: http://localhost:8090)
+    LUCY_CORE_URL  — API base URL (default: http://localhost:47820)
     LUCY_API_KEY   — API key for auth (default: dev-harness)
 """
 
@@ -20,7 +20,7 @@ import argparse
 import httpx
 from typing import Optional
 
-API_BASE = os.environ.get("LUCY_CORE_URL", "http://localhost:8090").rstrip("/")
+API_BASE = os.environ.get("LUCY_CORE_URL", "http://localhost:47820").rstrip("/")
 API_KEY = os.environ.get("LUCY_API_KEY") or os.environ.get("DEV_API_KEY") or "dev-harness"
 DEFAULT_SESSION = "cli-dev"
 

@@ -15,6 +15,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from lucy import safety as _safety
 from lucy.server import api as _api      # import lucy.server.api first (it includes this router), never this module alone
 from lucy.server import netguard as _netguard
+from lucy.server import tool_rules as _tool_rules
+import json as _json
 
 router = APIRouter()
 
@@ -133,5 +135,76 @@ async def safety_restore(backup_id: str, request: Request, _ = Depends(_api.veri
 
 
 @router.get("/api/safety/audit")
-async def safety_audit(n: int = 50, _ = Depends(_api.verify_api_key)):
-    return {"entries": _safety.get().audit.tail(max(1, min(n, 500)))}
+async def safety_audit(n: int = 50, q: str = "", event: str = "", _ = Depends(_api.verify_api_key)):
+    """D4: the newest audit entries (n up to 2000), optionally only those whose text contains q and/or whose event is
+    `event`; plus the hash-chain check (an edited or deleted line breaks the chain)."""
+    from lucy.safety import audit as _audit_mod
+    layer = _safety.get()
+
+    def build():
+        rows = layer.audit.tail(5000 if (q or event) else max(1, min(n, 2000)))
+        kind = lambda r: str(r.get("event") or ("tool_call" if r.get("tool") else ""))   # noqa: E731
+        if event:
+            rows = [r for r in rows if kind(r) == event]
+        if q:
+            needle = q.lower()
+            rows = [r for r in rows if needle in _json.dumps(r, ensure_ascii=False).lower()]
+        rows = rows[-max(1, min(n, 2000)):]
+        events = sorted({kind(r) for r in layer.audit.tail(2000)} - {""})
+        return {"entries": rows, "events": events, "chain": _audit_mod.verify(layer.audit.path)}
+    return await asyncio.to_thread(build)
+
+
+@router.get("/api/safety/audit/export")
+async def safety_audit_export(_ = Depends(_api.verify_api_key)):
+    """D4: the whole audit log as a download (JSON lines, exactly as stored, so the hash chain can be checked)."""
+    from fastapi.responses import Response
+    layer = _safety.get()
+    try:
+        body = await asyncio.to_thread(layer.audit.path.read_bytes)
+    except OSError:
+        body = b""
+    return Response(content=body, media_type="application/x-ndjson",
+                    headers={"Content-Disposition": 'attachment; filename="lucy-audit.jsonl"'})
+
+
+# --- D3: per-tool rules (Settings > Safety > Tools) ------------------------------------------------------------
+@router.get("/api/safety/tools")
+async def safety_tools(_ = Depends(_api.verify_api_key)):
+    """Every built-in and self-written tool: its built-in tier, your rule (auto | ask | deny | default) and how it
+    has done since Lucy started (calls, success rate)."""
+    from lucy.server import usage_stats as _usage
+    from lucy.tools import registry as _reg
+    layer = _safety.get()
+    layer._reload()
+    overrides = dict(layer.cfg.tool_overrides)
+    usage = {t["tool"]: t for t in (_usage.STATS.summary(top=1000).get("tools") or [])}
+    rows = []
+    for spec in sorted(_reg.default.all_specs(), key=lambda s: s.name):
+        u = usage.get(spec.name, {})
+        rows.append({"name": spec.name, "label": spec.label if isinstance(spec.label, str) else "",
+                     "tier": spec.tier if isinstance(spec.tier, str) else "varies",
+                     "rule": overrides.get(spec.name, "default"), "calls": u.get("calls", 0),
+                     "success_rate": u.get("success_rate"), "last_error": u.get("last_error", "")})
+    return {"tools": rows, "rules": list(_tool_rules.RULES)}
+
+
+@router.post("/api/safety/tools")
+async def safety_tool_rule(request: Request, _ = Depends(_api.verify_api_key)):
+    """{tool, rule}: set one tool's rule in .core/permissions.yaml and re-seal that file (approval PIN)."""
+    await _api._require_pin(request)
+    body = await request.json()
+    tool, rule = str(body.get("tool", "")), str(body.get("rule", ""))
+    if rule not in _tool_rules.RULES or not _tool_rules.valid_name(tool):
+        raise HTTPException(status_code=400, detail=f"rule must be one of {_tool_rules.RULES}")
+    layer = _safety.get()
+    if layer.enforce and not layer.constitution.recheck():
+        raise HTTPException(status_code=409, detail="the safety files have unsealed changes; seal or restore them first")
+    try:
+        _tool_rules.write_rule(layer.config_path, tool, rule)
+    except (ValueError, OSError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    layer.constitution.seal(only=[layer.config_path], by="user (settings: tool rule)")
+    layer._reload(force=True)
+    layer.audit.write(event="tool_rule", tool=tool, rule=rule, by="user (settings)")
+    return {"ok": True, "tool": tool, "rule": rule}

@@ -46,6 +46,42 @@ async def create_session(_: bool = Depends(_api.verify_api_key)):
     return {"session_id": session_id, "title": "New Session", "message_count": 0, "updated_at": now}
 
 
+IMPORT_MAX_BYTES = 20 * 1024 * 1024
+
+
+@router.post("/api/sessions/import")
+async def import_session(request: Request, _: bool = Depends(_api.verify_api_key)):
+    """D1: upload a chat exported as JSON (Export -> JSON); it becomes a new chat."""
+    import json as _json
+    raw = await request.body()
+    if len(raw) > IMPORT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="file is larger than 20 MB")
+    try:
+        data = _json.loads(raw.decode("utf-8-sig"))
+        return _api._import_session(data)
+    except (ValueError, UnicodeDecodeError) as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.patch("/api/sessions/{session_id}")
+async def update_session(session_id: str, request: Request, _: bool = Depends(_api.verify_api_key)):
+    """D1: {title?, pinned?} - rename and pin/unpin a chat."""
+    body = await request.json()
+    title = body.get("title")
+    pinned = body.get("pinned")
+    if title is not None and not isinstance(title, str):
+        raise HTTPException(status_code=422, detail="title must be text")
+    if pinned is not None and not isinstance(pinned, bool):
+        raise HTTPException(status_code=422, detail="pinned must be true or false")
+    try:
+        ok = _api._update_session(session_id, title=title, pinned=pinned)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if not ok:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"ok": True, "session_id": session_id}
+
+
 @router.get("/api/sessions/{session_id}")
 async def get_session(session_id: str, request: Request, _: bool = Depends(_api.verify_api_key)):
     """Full message history (with attachments) of one session.

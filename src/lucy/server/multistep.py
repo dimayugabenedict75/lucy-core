@@ -137,13 +137,15 @@ _ACTION = (r"search|look(?:\s+\w+){0,2}?\s+up|look\s+for|take\s+a\s+look|have\s+
            r"pull|load|retrieve|reading|checking|running|executing|opening|writing|editing|pulling|loading|searching")
 _LEAD = (r"let me|let['’]s|i['’]ll|i will|i['’]m going to|i am going to|allow me to|going to|i['’]m about to|"
          r"i['’]m gonna|i shall|time to|now i|next,? i|first,? i|then i|i['’]ll now|i['’]m now|"
-         r"i am currently|i['’]m currently|i['’]m in the process of")
+         r"i am currently|i['’]m currently|i['’]m in the process of|"
+         r"i need to|i have to|i must|i['’]ll need to|i['’]ll have to")      # A3: "I need to dig deeper ..." (4B eval)
 _PROMISE = re.compile(rf"\b(?:{_LEAD})\b[^.!?\n]{{0,80}}?\b(?:{_ACTION})\b", re.IGNORECASE)
 # In-progress narration is the same broken promise in a different tense: "I'm searching for X" / "I'm executing
 # find_file" / "Checking the directory now." - said, with no tool call behind it.
 _GERUND = (r"(?:search|look|check|read|open|runn|execut|list|writ|edit|updat|send|fetch|pull|find|scann|pars|patch|"
            r"creat|generat|analyz|analys|review|grabb|download|install|fix|appl|call|invok|test|verif|locat|load|gather|"
-           r"retriev|sav|delet|renam|copy|mov|zipp|compil|build|navigat|inspect|dig|diggs)(?:ing|ying)")
+           r"retriev|sav|delet|renam|copy|mov|zipp|compil|build|navigat|inspect|dig|diggs|"
+           r"sett|schedul|remind)(?:ing|ying)")           # A3: "Setting reminder for you ..." with no tool call (4B eval)
 _PROGRESSIVE = re.compile(
     rf"\b(?:i['’]m|i am)\s+(?:(?:now|just|currently|also|still|actually|first|next|then|already)\s+)*{_GERUND}\b"
     rf"(?!\s+(?:forward|in\s+on|good|great))|"

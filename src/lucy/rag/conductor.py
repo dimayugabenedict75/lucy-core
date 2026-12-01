@@ -92,13 +92,27 @@ class Conductor:
         return max([d["id"] for d in self.knowledge_store] + [self.store.max_id(), 0]) + 1
 
     # -- writing -------------------------------------------------------------------
+    REVIEW_SOURCES = ("agent", "reflection")         # memories Lucy wrote herself go to the review queue (C1)
+    REVIEW_SIMILAR = 0.3                             # review queue: show "merge into #N" at/above this similarity
+
     def add_to_knowledge(self, text: str, category: str = "fact", importance: int = 3,
-                         source: str | None = None, replaces_id: int | None = None) -> dict:
+                         source: str | None = None, replaces_id: int | None = None,
+                         session_id: str | None = None) -> dict:
         """Store a memory. Returns {"status": "saved"|"updated"|"duplicate"|"error", "id", "text"}.
 
         - replaces_id: overwrite that memory (the way to correct something that changed)
         - a near-identical existing memory is updated in place instead of adding a duplicate
+        - source "agent" / "reflection": also queued for the user's review (session_id = the chat it came from)
         """
+        res = self._add_to_knowledge(text, category, importance, source, replaces_id)
+        if source in self.REVIEW_SOURCES and res.get("status") in ("saved", "updated") and res.get("id"):
+            try:
+                self.store.review_add(res["id"], session_id, _now())
+            except Exception:                                # noqa: BLE001 - the queue must never block a save
+                pass
+        return res
+
+    def _add_to_knowledge(self, text, category, importance, source, replaces_id) -> dict:
         text = " ".join(str(text).split())
         if not text:
             return {"status": "error", "error": "empty memory"}
@@ -394,3 +408,79 @@ class Conductor:
 
     def archived(self, limit: int = 200) -> list[dict]:
         return self.store.archived(limit)
+
+    # -- review queue (C1) ---------------------------------------------------------
+    def review_queue(self, limit: int = 100) -> list[dict]:
+        """Memories Lucy saved that the user has not looked at yet, newest first, each with the chat it came from
+        and the most similar OTHER active memory (a hint for "merge")."""
+        with self._lock:
+            by_id = {d["id"]: d for d in self.knowledge_store}
+            out = []
+            for r in self.store.review_rows("new", limit):
+                doc = by_id.get(r["memory_id"])
+                if doc is None:                              # forgotten / archived meanwhile: nothing to review
+                    continue
+                item = dict(doc, queued=r["created"], session_id=r["session_id"], similar=None)
+                others = [d for d in self.knowledge_store if d["id"] != doc["id"]]
+                if others:
+                    # TF-IDF is weak on a handful of short sentences, so the word overlap counts too
+                    from lucy.memory.consolidate import overlap
+                    tf = {i: float(sc) for sc, i in self.embedding_engine.rank(doc["text"], [d["text"] for d in others])}
+                    best = max(range(len(others)), key=lambda i: max(tf.get(i, 0.0), overlap(doc["text"], others[i]["text"])))
+                    score = max(tf.get(best, 0.0), overlap(doc["text"], others[best]["text"]))
+                    if score >= self.REVIEW_SIMILAR:
+                        item["similar"] = {"id": others[best]["id"], "text": others[best]["text"],
+                                           "score": round(score, 2)}
+                out.append(item)
+            return out
+
+    def review(self, memory_id, action: str, text=None, category=None, importance=None,
+               merge_into: int | None = None) -> dict:
+        """accept | edit (text/category/importance, then accepted) | reject (archived) | merge (archived into
+        merge_into, which keeps the higher importance). Returns {"status": "ok"|"error", ...}."""
+        memory_id = int(memory_id)
+        with self._lock:
+            if self._get(memory_id) is None:
+                return {"status": "error", "error": f"no active memory with id {memory_id}"}
+            if action == "accept":
+                self.store.review_set(memory_id, "ok")
+            elif action == "edit":
+                res = self.edit(memory_id, text=text, category=category, importance=importance)
+                if res.get("status") != "updated":
+                    return {"status": "error", "error": res.get("error", "edit failed")}
+                self.store.review_set(memory_id, "ok")
+            elif action == "reject":
+                self.archive(memory_id)
+                self.store.review_set(memory_id, "rejected")
+            elif action == "merge":
+                target = self._get(int(merge_into)) if merge_into not in (None, "") else None
+                if target is None or target["id"] == memory_id:
+                    return {"status": "error", "error": "merge_into must be another active memory"}
+                target["importance"] = max(target["importance"], self._get(memory_id)["importance"])
+                target["updated"] = _now()
+                self.archive(memory_id, merged_into=target["id"])
+                self.store.review_set(memory_id, "merged")
+            else:
+                return {"status": "error", "error": f"unknown action {action!r} (accept, edit, reject, merge)"}
+            return {"status": "ok", "id": memory_id, "action": action}
+
+    # -- health report (C4) --------------------------------------------------------
+    STALE_UNUSED_DAYS = 90
+
+    def health(self, now: float | None = None) -> dict:
+        """What needs a look: pending reviews, possible conflicts, what tonight's tidy-up WOULD merge, decay or
+        archive (a dry run: nothing changes), and memories nobody used for STALE_UNUSED_DAYS."""
+        from lucy.memory import consolidate as _c
+        now = time.time() if now is None else now
+        dry = _c.consolidate(self, now=now, dry_run=True)
+        cutoff = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - self.STALE_UNUSED_DAYS * 86400))
+        with self._lock:
+            stale = [d["id"] for d in self.knowledge_store
+                     if (d.get("last_used") or d.get("updated") or d.get("created") or "9999") < cutoff]
+            total = len(self.knowledge_store)
+        pending = len(self.review_queue(limit=500))
+        lines = _c.summarize(dry, self)
+        return {"total": total, "pending_review": pending, "flagged": len(self.flagged()),
+                "would_merge": len(dry.get("merged", [])), "would_decay": len(dry.get("decayed", [])),
+                "would_archive": len(dry.get("archived", [])), "stale_unused": len(stale),
+                "stale_days": self.STALE_UNUSED_DAYS, "stale_ids": stale[:50], "tonight": lines[:30]}

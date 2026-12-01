@@ -3,6 +3,10 @@
 User code is NEVER imported into Lucy's own process. Each call / test run gets: a fresh temp folder as working
 directory, a small environment without API keys or tokens, a time limit, an output cap and the audit hook of
 _runner.py (see there for what it blocks). Constitution file (src/lucy/selfdev/ is hash-locked).
+On Windows the child also runs in a Job Object at LOW integrity (lucy/winbox.py, kind "tools", plan A2): Windows itself
+refuses writes outside its temp folder, it cannot start programs (unless it needs "programs"), memory is capped and
+anything it leaves running is killed. A tool that needs "files" or "system" runs at normal integrity (its writes go to
+paths the call named, and its tier already asks the user).
 """
 from __future__ import annotations
 
@@ -16,6 +20,8 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Optional
+
+from lucy import winbox
 
 RUNNER = Path(__file__).resolve().parent / "_runner.py"
 MARK = "\x1eLUCY_RESULT "
@@ -154,19 +160,24 @@ def run_job(module: Path, *, mode: str = "call", args: Optional[dict] = None, te
     """Run module's run(args) (mode='call') or the tests against it (mode='test') in a child process."""
     import time
     caps = [c for c in caps if c in NEEDS] if mode == "call" else []        # tests never get extra powers
-    tmp = tempfile.mkdtemp(prefix="lucy_tool_")
+    integrity = "medium" if {"files", "system"} & set(caps) else None       # None = the "tools" setting (low)
+    overrides = {"max_processes": 32} if "programs" in caps else None
+    parent = winbox.temp_parent("tools", integrity)
+    tmp = tempfile.mkdtemp(prefix="lucy_tool_", dir=str(parent) if parent else None)
     job = {"module": str(Path(module).resolve()), "mode": mode, "args": args or {}, "tests": tests, "caps": caps,
            "tmp": tmp, "write_paths": list(write_paths) if mode == "call" else [], "deny_read": list(deny_read)}
     flags = 0x08000000 if sys.platform == "win32" else 0                    # CREATE_NO_WINDOW
     t0 = time.monotonic()
     try:
         try:
-            p = subprocess.run([python or sys.executable, "-I", "-B", str(RUNNER)], input=json.dumps(job),
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                               cwd=tmp, env=_env(tmp, caps), creationflags=flags)
+            p = winbox.run([python or sys.executable, "-I", "-B", str(RUNNER)], "tools", input=json.dumps(job),
+                           text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=tmp,
+                           env=_env(tmp, caps), creationflags=flags, integrity=integrity, overrides=overrides)
         except subprocess.TimeoutExpired:
             return Outcome(False, error=f"timed out after {int(timeout)} s (make it faster, or it loops forever)",
                            timed_out=True, ms=int((time.monotonic() - t0) * 1000))
+        except OSError as e:                                                  # incl. the sandbox refusing to start it
+            return Outcome(False, error=f"could not start the tool process: {e}", ms=int((time.monotonic() - t0) * 1000))
         ms = int((time.monotonic() - t0) * 1000)
         out = p.stdout or ""
         i = out.rfind(MARK)

@@ -114,7 +114,7 @@ _SCHEMA_SEND_TTS = {
     "type": "function",
     "function": {
         "name": "send_tts",
-        "description": "Synthesize speech from text using the CielVox 2.6 TTS model (via the Lucy Audio server on port 8091). Returns a MEDIA: path to a WAV file that the client plays automatically.",
+        "description": "Synthesize speech from text using the CielVox 2.6 TTS model (via the Lucy Audio server (port 47824)). Returns a MEDIA: path to a WAV file that the client plays automatically.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -147,7 +147,7 @@ async def _h_send_tts(args, ctx):
     input_file = _paths.HERMES_HOME / "cache" / "scratch" / f"tts_input_{_uuid.uuid4().hex[:8]}.txt"
     input_file.parent.mkdir(parents=True, exist_ok=True)
     input_file.write_text(text, encoding="utf-8")
-    # Call the wrapper which proxies to lucy audio server on 8091
+    # Call the wrapper which proxies to lucy audio server (47824)
     # Use the baked-in wrapper inside Lucy_Core/lucy_audio/ first;
     # fall back to the Hermes scripts dir for backwards compat.
     baked_wrapper = _paths.ROOT / "lucy_audio" / "build" / "windows-vulkan-release" / "bin" / "tts-wrapper-lucy-cielvox26.bat"

@@ -1,0 +1,57 @@
+"""The Avatar window's mini chat is temporary (V4): its "avatar-tmp-..." session is never listed in the sidebar,
+never gets a generated title (no extra model call), and is removed at Lucy's start if a browser left it behind."""
+import asyncio
+
+import pytest
+
+
+@pytest.fixture
+def api():
+    pytest.importorskip("fastapi")
+    from lucy.server import api as _api
+    return _api
+
+
+def test_temp_sessions_are_hidden_and_purged(api):
+    sid = api.TEMP_PREFIX + "testhidden"
+    api._append_message(sid, "user", "hi Lucy")
+    api._append_message("normal-session-mini", "user", "hello")
+    try:
+        listed = api._list_sessions_db()
+        assert sid not in listed and "normal-session-mini" in listed
+        assert api._is_temp_session(sid) and not api._is_temp_session("normal-session-mini")
+        assert api._purge_temp_sessions() >= 1
+        assert not api._session_exists(sid) and api._session_exists("normal-session-mini")
+    finally:
+        api._delete_session_db(sid)
+        api._delete_session_db("normal-session-mini")
+
+
+def test_no_title_is_generated_for_the_mini_chat(api, monkeypatch):
+    from fastapi.testclient import TestClient
+    from _loop_helpers import ANS, Brain, start_server
+    srv = start_server()
+    monkeypatch.setattr(api, "_BRAIN", Brain(srv.server_address[1]))
+    called = []
+
+    async def fake_title(session_id):
+        called.append(session_id)
+    monkeypatch.setattr(api, "_generate_session_title", fake_title)
+    sid = api.TEMP_PREFIX + "notitle"
+    try:
+        srv.script = [ANS("Hi!"), ANS("spare")]
+        with TestClient(api.app).stream("POST", "/api/chat", headers={"X-API-Key": api.DEV_API_KEY},
+                                        json={"message": "hello", "session_id": sid, "stream": True}) as r:
+            for _ in r.iter_lines():
+                pass
+        assert sid not in called
+        srv.script = [ANS("Hi again!"), ANS("spare")]
+        with TestClient(api.app).stream("POST", "/api/chat", headers={"X-API-Key": api.DEV_API_KEY},
+                                        json={"message": "hello", "session_id": "titled-session", "stream": True}) as r:
+            for _ in r.iter_lines():
+                pass
+        assert "titled-session" in called                                  # normal chats still get a title
+    finally:
+        srv.shutdown()
+        api._delete_session_db(sid)
+        api._delete_session_db("titled-session")

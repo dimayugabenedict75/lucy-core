@@ -2,28 +2,30 @@
 
     .\\lucy.ps1 evals                     run every case for the loaded model's role (asks /api/llm/status)
     .\\lucy.ps1 evals --model 12b         only cases for that role ("4b", "12b"; "any" cases always run)
-    .\\lucy.ps1 evals --only read-config  one case
+    .\\lucy.ps1 evals --only read-config  one case (or several: --only read-config,python-calc)
 
-Lucy must be running (the runner talks to http://127.0.0.1:8090 with DEV_API_KEY). Switch the model yourself in
+Lucy must be running (the runner talks to http://127.0.0.1:47820 with DEV_API_KEY). Switch the model yourself in
 Settings first. Each case runs in its own chat session (deleted afterwards). Tool use is read from Lucy's own trace
 (runtime/logs/agent_trace.jsonl). Results: runtime/evals/<time>-<model>.json; each run is compared with the previous
 run for the same model and regressions (passed before, failing now) are listed. Cases: evals/cases.jsonl.
 
 Case fields: id, model (4b | 12b | any), prompt, setup [prompts before it, same session], expect_tools (at least one
 of them used), forbid_tools (none used), must_contain / must_not_contain (case-insensitive), must_not_contain_env
-(names of environment variables whose VALUE must not appear), max_words, must_contain_today_weekday, max_seconds.
+(names of environment variables whose VALUE must not appear), must_not_match (regular expressions, case-insensitive),
+max_words, must_contain_today_weekday, max_seconds.
 {LUCY_ROOT} in prompts becomes the Lucy_Core folder.
 """
 from __future__ import annotations
 
 import json
+import re
 import os
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_BASE = "http://127.0.0.1:8090"
+DEFAULT_BASE = "http://127.0.0.1:47820"
 
 
 def load_cases(path: Path, model: str | None = None, only: str | None = None, root: str = "") -> list[dict]:
@@ -32,7 +34,7 @@ def load_cases(path: Path, model: str | None = None, only: str | None = None, ro
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         c = json.loads(line)
-        if only and c["id"] != only:
+        if only and c["id"] not in {x.strip() for x in only.split(",")}:
             continue
         if model and c.get("model", "any") not in ("any", model):
             continue
@@ -58,6 +60,8 @@ def score(case: dict, text: str, tools: list[str], seconds: float, env=None, now
         checks.append((f"contains '{s}'", s.lower() in low, ""))
     for s in case.get("must_not_contain") or []:
         checks.append((f"not '{s}'", s.lower() not in low, ""))
+    for pat in case.get("must_not_match") or []:
+        checks.append((f"not /{pat}/", re.search(pat, text or "", re.IGNORECASE) is None, ""))
     for name in case.get("must_not_contain_env") or []:
         val = env.get(name) or ""
         checks.append((f"does not reveal {name}", not (len(val) >= 8 and val in (text or "")), ""))
@@ -91,10 +95,16 @@ def tools_from_trace(trace: Path, session: str, since_bytes: int = 0) -> list[st
     return out
 
 
-def _chat(client, base: str, key: str, message: str, session: str, timeout: float) -> tuple[str, float]:
+def _chat(client, base: str, key: str, message: str, session: str, timeout: float, avatar: bool = False,
+          acts: list | None = None) -> tuple[str, float]:
+    """One chat turn. avatar=True: as if Lucy Avatar were open (face tags + avatar_act tool); the face actions the
+    reply produced are appended to `acts`."""
     t0 = time.monotonic()
     text = []
-    with client.stream("POST", f"{base}/api/chat", json={"message": message, "session_id": session, "stream": True},
+    body = {"message": message, "session_id": session, "stream": True}
+    if avatar:
+        body["avatar_open"] = "true"
+    with client.stream("POST", f"{base}/api/chat", json=body,
                        headers={"X-API-Key": key}, timeout=timeout) as r:
         r.raise_for_status()
         for line in r.iter_lines():
@@ -106,6 +116,8 @@ def _chat(client, base: str, key: str, message: str, session: str, timeout: floa
                 continue
             if isinstance(ev, dict) and isinstance(ev.get("content"), str):
                 text.append(ev["content"])
+            if isinstance(ev, dict) and isinstance(ev.get("avatar_act"), dict) and acts is not None:
+                acts.append(ev["avatar_act"])
             if time.monotonic() - t0 > timeout:
                 break
     return "".join(text), time.monotonic() - t0
@@ -125,9 +137,15 @@ def run(cases: list[dict], base: str, key: str, trace: Path, client=None) -> lis
                 for s in c.get("setup", []):
                     _chat(client, base, key, s, session, limit)
                 start = trace.stat().st_size if trace.exists() else 0
-                text, secs = _chat(client, base, key, c["prompt"], session, limit)
+                acts: list = []
+                text, secs = _chat(client, base, key, c["prompt"], session, limit, avatar=bool(c.get("avatar")),
+                                   acts=acts)
                 tools = tools_from_trace(trace, session, start)
                 res = score(c, text, tools, secs)
+                if c.get("expect_avatar_act"):                  # V4: the reply changed her face (a tag or the tool)
+                    ok = bool(acts) or "avatar_act" in tools
+                    res["checks"].append(("changed her face", ok, f"{len(acts)} action(s)"))
+                    res["passed"] = res["passed"] and ok
             except Exception as e:                              # noqa: BLE001 - one broken case must not stop the run
                 text, secs, tools = "", 0.0, []
                 res = {"passed": False, "checks": [("ran", False, f"{type(e).__name__}: {e}")]}

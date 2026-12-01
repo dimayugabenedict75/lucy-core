@@ -119,7 +119,7 @@ H1  Rotate the Google credentials (they were in shared zips):
     3. Delete runtime\google_token.json, run google_auth.bat, sign in again.
 
 L3  Browser checks (start Lucy first: desktop app, or start_lucy.ps1):
-    - PC: http://localhost:8090 opens with no sign-in. F12 > Console: no red "Content Security Policy" errors.
+    - PC: http://localhost:47820 opens with no sign-in. F12 > Console: no red "Content Security Policy" errors.
     - Phone over Tailscale: sign-in page once, paste the key, stays signed in after closing the browser.
     - Chat: streaming, a code block (colours + Copy), a table, a link (opens a new tab), an image from Lucy,
       a sticker, the Library, voice + mic (phone needs https via Tailscale Serve).

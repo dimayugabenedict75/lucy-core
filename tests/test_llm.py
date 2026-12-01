@@ -568,7 +568,8 @@ def test_embed_default_exe_follows_the_pinned_override(tmp_path):
 
 def test_api_wiring_is_in_place():
     from _source import server_source
-    src = server_source()                                  # api.py + routes_*.py (C1 split)
+    # api.py + routes_*.py + split chat modules; moved code says `_api.llm`, so compare without the prefix (A4)
+    src = server_source().replace("_api.", "")
     for needle in ('await llm.wake()', '"/api/health/full"', '"/health-panel"', '"/memory-panel"', "/api/memory/explain",
                    "/api/search/semantic", "Supervisor(llm, embed_server", "_db_migrate.run(", "_semantic.search("):
         assert needle in src, needle

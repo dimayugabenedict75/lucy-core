@@ -1,7 +1,7 @@
 """Lane B canary: start the CHANGED copy of Lucy Core on another port and check that it still works. Stdlib only.
 
 The canary never touches the real models: it gets its own runtime/ inside the copy with an llm_models.json that points
-at a scripted fake LLM on a free port (autostart off, so it cannot stop the real llama-servers on 8080/8081), a temp
+at a scripted fake LLM on a free port (autostart off, so it cannot stop the real llama-servers on 47821/47822), a temp
 LUCY_SAFE_ROOT, its own API key, LUCY_REFLECT=0 and LUCY_CANARY=1.
 
 Smoke script (all must pass):
@@ -33,7 +33,7 @@ from typing import Callable, List, Optional, Tuple
 ANSWER = "Smoke check passed."
 
 
-def free_port(avoid=(8080, 8081, 8090, 8091)) -> int:
+def free_port(avoid=(8080, 8081, 8090, 8091, 8092, 47820, 47821, 47822, 47823, 47824, 47825)) -> int:
     for _ in range(50):
         s = socket.socket()
         s.bind(("127.0.0.1", 0))

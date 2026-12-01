@@ -1,7 +1,7 @@
 # GitHub / Hugging Face tokens are NOT kept here: paste them in Settings > Connectors (rows "github" and "huggingface").
 # They are read fresh on every tool call, so a replacement token works immediately.
 model:
-  base_url: http://localhost:8080/v1
+  base_url: http://localhost:47821/v1
   default_model: D:/AI/lucy/LLM/Lux-Plus-M12B.i1-QAT_Q4_K.gguf
   context_length: 100096
   request_timeout: 600
@@ -38,7 +38,7 @@ lucy_audio:
   model: cielvox26
   reference_text: "The journey continues, one quiet step at a time."
   voice_ref: C:/Users/dimay/Lucy/Lucy_Core/lucy_audio/models/TTS/frieren/frieren.wav
-  port: 8091
+  port: 47824
   sample_rate: 24000
   bits_per_sample: 16
   stream_mode: sse

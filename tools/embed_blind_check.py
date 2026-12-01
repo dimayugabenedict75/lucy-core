@@ -1,6 +1,6 @@
 r"""Proves the sensor really embeds pictures and sound (red vs blue image, low vs high tone).
 Run with Lucy Core's venv, from the Lucy_Core folder, while the embed server is up:
-    .\.venv\Scripts\python.exe tools\embed_blind_check.py [--port 8092]
+    .\.venv\Scripts\python.exe tools\embed_blind_check.py [--port 47823]
 Exit code 0 = pass, 1 = fail. Stdlib + httpx only."""
 import argparse, base64, io, math, struct, sys, wave, zlib
 import httpx
@@ -47,7 +47,7 @@ def embed(port, inputs):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=8092)
+    ap.add_argument("--port", type=int, default=47823)
     ap.add_argument("--no-audio", action="store_true")
     a = ap.parse_args()
     ok = True

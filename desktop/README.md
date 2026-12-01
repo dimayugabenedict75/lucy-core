@@ -4,7 +4,7 @@ Setup once: run `setup_desktop.bat` (needs Node 18+). Then use the **Lucy** shor
 Manual launch without the shortcut: `start_lucy_desktop.bat`.
 
 Behaviour
-- Launch starts Lucy Core (port 8090 and everything it starts). Browser / Tailscale access is unchanged.
+- Launch starts Lucy Core (port 47820 and everything it starts). Browser / Tailscale access is unchanged.
 - If Lucy Core is already running, the app attaches to it instead of starting a second one.
 - Closing the window only closes the window. Tray icon (Windows "hidden icons") reopens it.
 - Stop: chat UI Stop button, or tray > "Stop Lucy Core (exit)". Closes window, ports, processes, and the app.

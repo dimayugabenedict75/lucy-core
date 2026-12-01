@@ -1,0 +1,29 @@
+[package]
+name = "lucy_avatar"
+version = "0.1.0"
+edition = "2021"
+description = "Lucy Avatar: the Live2D Bridge built into Lucy Core (embedded mode: no window, Lucy's page renders)"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.7", features = ["ws"] }
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+mime_guess = "2"
+rand = "0.8"
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tao = "0.30"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs"] }
+toml = "0.8"
+tray-icon = "0.19"
+wry = { version = "0.47", features = ["devtools"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

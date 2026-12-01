@@ -12,12 +12,13 @@ input,select,textarea{background:var(--bg);color:var(--fg);border:1px solid var(
 .item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px}.item.flag{border-color:var(--warn)}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px}.meta{color:var(--mut);font-size:12px}.pill{padding:1px 8px;border-radius:99px;font-size:12px;background:var(--line)}
 .ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+mark{background:var(--warn);color:var(--bg);border-radius:3px;padding:0 2px}.health{display:flex;gap:14px;flex-wrap:wrap;margin:4px 0 12px}.health b{font-size:16px}
 #toast{position:fixed;bottom:16px;right:16px;background:var(--fg);color:var(--bg);padding:8px 14px;border-radius:8px;display:none}
 </style></head><body>
 <h1>Memory</h1>
 <div class="sub" id="status">loading...</div>
 <div class="sub"><a href="/">chat</a> &middot; <a href="/health-panel">health</a></div>
-<div class="tabs"><button data-t="active" class="on">Memories</button><button data-t="archived">Archived</button><button data-t="why">Why recalled?</button><button data-t="search">Search chats and files</button></div>
+<div class="tabs"><button data-t="active" class="on">Memories</button><button data-t="review">Review<span id="revn"></span></button><button data-t="archived">Archived</button><button data-t="why">Why recalled?</button><button data-t="search">Search chats and files</button></div>
 <div id="view"></div><div id="toast"></div>
 <script nonce="__CSP_NONCE__">
 // No API key in the page: requests use the lucy_session cookie (see docs/NETWORK_AND_LOGIN.md).
@@ -26,15 +27,45 @@ const $=id=>document.getElementById(id);
 function el(t,x,c){const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e}
 function toast(t){const x=$('toast');x.textContent=t;x.style.display='block';setTimeout(()=>x.style.display='none',3000)}
 async function api(p,m='GET',b){const r=await fetch(p,{method:m,headers:H,body:b?JSON.stringify(b):undefined});if(!r.ok){let d='';try{d=(await r.json()).detail}catch(e){}throw new Error(d||r.status)}return r.json()}
-let tab='active',data=null;
+let tab='active',data=null,review=null,health=null;
 async function load(){try{data=await api('/api/memory/all');const v=data.vectors;
+  try{review=await api('/api/memory/review');$('revn').textContent=review.count?` (${review.count})`:''}catch(e){review=null}
   $('status').textContent=`${data.active.length} active, ${data.archived.length} archived - search is ${v.mode==='neural'?'by meaning (Stella)':'by keywords (Stella off, loading, or '+v.have+'/'+v.total+' have vectors)'}`;
   draw()}catch(e){$('status').textContent='Cannot reach Lucy Core: '+e.message}}
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));draw()});
 function draw(){const v=$('view');v.replaceChildren();if(!data)return;
   if(tab==='active')data.active.slice().sort((a,b)=>b.id-a.id).forEach(m=>v.append(card(m,false)));
   else if(tab==='archived'){if(!data.archived.length)v.append(el('div','Nothing archived.','sub'));data.archived.forEach(m=>v.append(card(m,true)))}
+  else if(tab==='review')reviewTab(v);
   else if(tab==='why')why(v);else search(v)}
+// C1 + C4: memories Lucy saved herself wait here for a look (they are already in use); health summary on top.
+function chatLink(sid,mid,label){const a=el('a',label||'open the chat');a.href='/?open='+encodeURIComponent(sid)+(mid?'&msg='+encodeURIComponent(mid):'');return a}
+async function reviewTab(v){const hb=el('div','checking memory health...','sub');v.append(hb);
+  try{health=await api('/api/memory/health');hb.replaceChildren();hb.className='health';
+    [[health.total,'memories'],[health.pending_review,'to review'],[health.flagged,'possible conflicts'],[health.stale_unused,`unused for ${health.stale_days}+ days`],[health.would_merge,'duplicates tonight'],[health.would_archive,'to archive tonight']]
+      .forEach(([n,l])=>{const s=el('span');s.append(el('b',String(n)),document.createTextNode(' '+l));hb.append(s)});
+    if(health.tonight&&health.tonight.length){const d=el('details');d.append(el('summary','What tonight\'s tidy-up would do'));health.tonight.forEach(t=>d.append(el('div',t,'meta')));v.append(d)}
+  }catch(e){hb.textContent='Health check failed: '+e.message}
+  if(!review){v.append(el('div','Could not load the review list.','bad'));return}
+  if(!review.items.length){v.append(el('div','Nothing to review: every memory Lucy saved has been looked at.','sub'));return}
+  v.append(el('div','Lucy saved these herself. Keep, fix, drop or merge each one; until then they are already in use.','sub'));
+  review.items.forEach(m=>v.append(reviewCard(m)))}
+function reviewCard(m){const c=el('div',null,'item'+(m.flag?' flag':''));
+  const meta=el('div',`#${m.id} - ${m.category||'fact'} - importance ${m.importance??3} - by ${m.source||'?'} - ${m.queued||m.updated||''} `,'meta');
+  if(m.session_id)meta.append(chatLink(m.session_id,null));c.append(meta);
+  if(m.flag)c.append(el('div','Possible conflict: '+m.flag,'warn'));
+  const ta=el('textarea');ta.value=m.text;const cat=el('select');CATS.forEach(x=>{const o=el('option',x);o.value=x;cat.append(o)});cat.value=m.category||'fact';
+  const r=el('div',null,'row'),ok=el('button','Keep'),fix=el('button','Save edit','alt'),no=el('button','Drop','del');
+  const post=(b,l)=>act(l,()=>api(`/api/memory/${m.id}/review`,'POST',b));
+  ok.onclick=()=>post({action:'accept'},'Kept');
+  fix.onclick=()=>post({action:'edit',text:ta.value,category:cat.value},'Saved');
+  no.onclick=()=>post({action:'reject'},'Dropped (in Archived, can be restored)');
+  r.append(ok,fix,no,cat);c.append(ta,r);
+  if(m.similar){const s=el('div',null,'row');s.append(el('span',`Similar to #${m.similar.id}: "${m.similar.text}"`,'meta'));
+    const mg=el('button','Merge into #'+m.similar.id,'alt');mg.onclick=()=>post({action:'merge',merge_into:m.similar.id},'Merged');s.append(mg);c.append(s)}
+  return c}
+function marked(text){const d=el('div');String(text||'').split(/(\[\[.*?\]\])/).forEach(p=>{
+  if(p.startsWith('[[')&&p.endsWith(']]'))d.append(el('mark',p.slice(2,-2)));else if(p)d.append(document.createTextNode(p))});return d}
 function card(m,arch){const c=el('div',null,'item'+(m.flag?' flag':''));
   const meta=el('div',`#${m.id} - ${m.category||'fact'} - importance ${m.importance??3} - used ${m.uses||0}x - ${m.updated||m.created||''}${m.source?' - by '+m.source:''}`,'meta');
   c.append(meta);
@@ -55,12 +86,19 @@ function why(v){v.append(el('div','Type a message to see which memories Lucy wou
     const t=el('table');t.append(Object.assign(el('tr'),{innerHTML:'<th>#</th><th>Memory</th><th>Score</th><th>In prompt?</th>'}));
     r.rows.forEach(x=>{const tr=el('tr');tr.append(el('td',x.id),el('td',x.text),el('td',x.score==null?'pinned':x.score+(x.above_floor?'':' (below cutoff)')),el('td',x.in_prompt?(x.pinned?'yes (pinned)':'yes'):'no',x.in_prompt?'ok':''));t.append(tr)});out.append(t)}catch(e){out.replaceChildren(el('div',e.message,'bad'))}};
   go.onclick=run;q.onkeydown=e=>{if(e.key==='Enter')run()}}
-function search(v){v.append(el('div','Finds past chat messages, files you shared and (if the image sensor is on) pictures by meaning, not just exact words. Results appear once Stella has indexed them.','sub'));
-  const q=el('input');q.style.width='70%';q.placeholder='e.g. that argument about the GPU drivers';const go=el('button','Search');const out=el('div');v.append(q,go,out);
-  const run=async()=>{if(!q.value.trim())return;out.replaceChildren(el('div','searching...','sub'));try{const r=await api('/api/search/semantic?q='+encodeURIComponent(q.value));out.replaceChildren();
+function search(v){v.append(el('div','Exact words: every chat message that contains them (use "quotes" for a phrase). By meaning: past chat messages, files you shared and (if the image sensor is on) pictures, once Stella has indexed them.','sub'));
+  const q=el('input');q.style.width='60%';q.placeholder='e.g. that argument about the GPU drivers';const mode=el('select');[['words','exact words'],['meaning','by meaning']].forEach(([k,l])=>{const o=el('option',l);o.value=k;mode.append(o)});
+  const go=el('button','Search');const out=el('div');v.append(q,mode,go,out);
+  const run=async()=>{if(!q.value.trim())return;out.replaceChildren(el('div','searching...','sub'));try{
+    if(mode.value==='words'){const r=await api('/api/search/chats?q='+encodeURIComponent(q.value));out.replaceChildren();
+      if(r.mode==='like')out.append(el('div','(slow search: the full-text index is not ready)','sub'));
+      if(!r.results.length)out.append(el('div','No matches.'));
+      r.results.forEach(x=>{const c=el('div',null,'item');const m=el('div',`${x.date||''} - "${x.title||'session'}" - ${x.role} - `,'meta');m.append(chatLink(x.session_id,x.mid,'open'));c.append(m,marked(x.snippet));out.append(c)});return}
+    const r=await api('/api/search/semantic?q='+encodeURIComponent(q.value));out.replaceChildren();
     out.append(el('div',`Indexed: ${r.indexed.msg||0} messages, ${r.indexed.file||0} file chunks, ${r.indexed.image||0} pictures${r.stella?'':' - Stella is off'}`,'sub'));
     if(!r.results.length)out.append(el('div','No matches.'));
-    r.results.forEach(x=>{const c=el('div',null,'item');c.append(el('div',`${x.date||''} - "${x.title||'session'}" - ${x.kind==='msg'?x.role:x.kind+(x.name?' '+x.name:'')} - score ${x.score}`,'meta'),el('div',x.snippet));out.append(c)})}catch(e){out.replaceChildren(el('div',e.message,'bad'))}};
+    r.results.forEach(x=>{const c=el('div',null,'item');const m=el('div',`${x.date||''} - "${x.title||'session'}" - ${x.kind==='msg'?x.role:x.kind+(x.name?' '+x.name:'')} - score ${x.score} `,'meta');
+      if(x.session_id)m.append(chatLink(x.session_id,x.kind==='msg'?x.id:null,'open'));c.append(m,el('div',x.snippet));out.append(c)})}catch(e){out.replaceChildren(el('div',e.message,'bad'))}};
   go.onclick=run;q.onkeydown=e=>{if(e.key==='Enter')run()}}
 load();
 </script></body></html>

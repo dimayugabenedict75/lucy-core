@@ -246,7 +246,7 @@ def find(dest: Path, name: str) -> Path:
 # ---------------------------------------------------------------------------------------------- restore
 def lucy_is_running(port: int | None = None) -> bool:
     try:
-        with socket.create_connection(("127.0.0.1", port or int(os.environ.get("LUCY_PORT", "8090"))), timeout=0.5):
+        with socket.create_connection(("127.0.0.1", port or int(os.environ.get("LUCY_PORT", "47820"))), timeout=0.5):
             return True
     except OSError:
         return False

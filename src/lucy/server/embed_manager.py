@@ -1,4 +1,4 @@
-"""Stella embed server lifecycle (port 8092), separate from llm_manager's chat models on purpose:
+"""Stella embed server lifecycle (port 47823, lucy/ports.py), separate from llm_manager's chat models on purpose:
 ensure_active() stops every model it knows about, so the embedder must never be in `llm.models`.
 Fail-open: ensure_up() never blocks; callers fall back to TF-IDF until the server is ready.
 Config: DEFAULT_EMBED_CFG below, optionally overridden by runtime/data/embed.json."""
@@ -17,6 +17,7 @@ import httpx
 
 from lucy.paths import ROOT, RUNTIME
 from lucy.server import llama_check
+from lucy import ports as _ports
 from lucy.server.llm_manager import _bind_to_lucy_core, _kill_tree, llama_exe_override, stop_port
 
 log = logging.getLogger("lucy.core.embed")
@@ -24,7 +25,7 @@ log = logging.getLogger("lucy.core.embed")
 DEFAULT_EMBED_CFG = {
     "enabled": True,
     "llama_server": "C:/Users/dimay/AppData/Local/Microsoft/WinGet/Packages/ggml.llamacpp_Microsoft.Winget.Source_8wekyb3d8bbwe/llama-server.exe",
-    "host": "127.0.0.1", "port": 8092,                      # 8091 is Lucy Audio
+    "host": "127.0.0.1", "port": _ports.STELLA,             # lucy/ports.py (was 8092)
     "model": (ROOT / "models/rag/llm/Stella-Max-Q8_0.snq").as_posix(),
     "mmproj": (ROOT / "models/rag/sensor/Stella-Max-mmproj-Q8_0.snq").as_posix(),
     "use_mmproj": False,        # flip to True only after tools/embed_blind_check.py passes
@@ -46,6 +47,8 @@ class EmbedServer:
             over = json.loads(p.read_text("utf-8")) if p.exists() else {}
         except Exception as e:
             log.warning(f"embed.json: {e}; using defaults"); over = {}
+        if isinstance(over, dict) and "port" in over:        # saved before the port move (lucy/ports.py)
+            over["port"] = _ports.migrate(over["port"])
         base = dict(DEFAULT_EMBED_CFG)
         ov = llama_exe_override(self.runtime)                # pinned / rolled-back llama.cpp wins over the built-in path
         if ov:

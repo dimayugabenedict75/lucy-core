@@ -468,9 +468,11 @@ class LaneB:
                     "PYTHONDONTWRITEBYTECODE": "1"})
         flags = 0x08000000 if sys.platform == "win32" else 0
         try:
-            p = subprocess.run([self.python, "-m", "pytest", "tests", "-q", "-p", "no:cacheprovider"], cwd=str(ws), env=env,
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TEST_TIMEOUT,
-                               creationflags=flags)
+            # Job Object (lucy/winbox.py, kind "laneb"): memory cap, no log off/shut down, leftovers killed (K5).
+            from lucy import winbox
+            p = winbox.run([self.python, "-m", "pytest", "tests", "-q", "-p", "no:cacheprovider"], "laneb", cwd=str(ws),
+                           env=env, text=True, encoding="utf-8", errors="replace", timeout=TEST_TIMEOUT,
+                           creationflags=flags)
         except subprocess.TimeoutExpired:
             return False, f"the test suite did not finish within {int(TEST_TIMEOUT)} s"
         except OSError as e:

@@ -112,7 +112,8 @@ def check_bind(ctx):
 
 @_check("Lucy Core")
 def check_core(ctx):
-    port = int(os.environ.get("LUCY_PORT", "8090"))
+    from lucy import ports as _ports
+    port = _ports.CORE
     if _http_ok(f"http://127.0.0.1:{port}/api/health"):
         return PASS, f"answering on port {port}", ""
     if _port_open(port):
@@ -123,7 +124,8 @@ def check_core(ctx):
 @_check("Model servers")
 def check_models(ctx):
     rows, bad = [], []
-    for label, port in (("12B", 8080), ("4B", 8081), ("TTS", 8091)):
+    from lucy import ports as _ports
+    for label, port in (("12B", _ports.LLM_12B), ("4B", _ports.LLM_4B), ("TTS", _ports.AUDIO)):
         ok = _port_open(port)
         rows.append(f"{label}:{port} {'up' if ok else 'down'}")
         if not ok:
@@ -261,8 +263,84 @@ def check_extras(ctx):
     return (WARN, "; ".join(notes), "") if notes else (PASS, "all present", "")
 
 
+@_check("Code sandbox")
+def check_sandbox(ctx):
+    from lucy import winbox
+    if os.name != "nt":
+        return WARN, "not Windows: programs Lucy starts run without a Job Object", ""
+    if not winbox.settings()["enabled"]:
+        return WARN, "switched off (LUCY_SANDBOX=off or .core/sandbox.yaml enabled: false)", \
+            "Remove LUCY_SANDBOX=off from the launcher / set enabled: true; see docs/SANDBOX.md"
+    r = winbox.self_test()
+    if r["ok"]:
+        return PASS, r["detail"], ""
+    return FAIL, r["detail"], "Programs Lucy starts would run without limits; see docs/SANDBOX.md"
+
+
+def voice_speed(log_path: Path, last: int = 30) -> dict:
+    """Median real-time factor (seconds to make 1 s of audio) of the last streams with >= 1.5 s of audio, and how
+    they were played. Above 1 the voice is made slower than it plays, so it has to stutter."""
+    import json as _json
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-4000:]
+    except OSError:
+        return {"n": 0}
+    starts, rtfs, playback = {}, [], []
+    for ln in lines:
+        try:
+            r = _json.loads(ln)
+        except ValueError:
+            continue
+        if r.get("event") == "start":
+            starts[r.get("stream")] = r.get("playback", "")
+        elif r.get("event") == "done" and (r.get("audio_ms") or 0) >= 1500 and r.get("rtf"):
+            rtfs.append(float(r["rtf"]))
+            playback.append(starts.get(r.get("stream"), ""))
+    rtfs, playback = rtfs[-last:], playback[-last:]
+    if not rtfs:
+        return {"n": 0}
+    s = sorted(rtfs)
+    return {"n": len(s), "median": round(s[len(s) // 2], 2), "browser": playback.count("browser"),
+            "directsound": playback.count("directsound")}
+
+
+@_check("Voice speed")
+def check_voice(ctx):
+    v = voice_speed(Path(ctx["runtime"]) / "logs" / "deltastream_chunks.log")
+    try:
+        import sounddevice  # noqa: F401
+        sd = True
+    except Exception:                                           # noqa: BLE001 - also PortAudio missing
+        sd = False
+    note = "" if sd else "; PC-speaker player off (pip install sounddevice)"
+    if not v["n"]:
+        return (PASS if sd else WARN), "no voice measured yet" + note, \
+            "" if sd else "Install sounddevice for the gapless PC-speaker player: .venv\\Scripts\\python.exe -m pip install sounddevice"
+    msg = f"median {v['median']} s per 1 s of audio over the last {v['n']} replies{note}"
+    if v["median"] > 1.0:
+        return FAIL, msg, "The voice is made slower than it plays: GPU memory full? Try the 4B or a smaller chat context."
+    if v["median"] > 0.8:
+        return WARN, msg, "Close to the limit: expect small gaps. GPU memory full? (Task Manager > GPU)"
+    return (PASS if sd else WARN), msg, "" if sd else "pip install sounddevice (gapless PC-speaker player)"
+
+
+@_check("Lucy Avatar")
+def check_avatar(ctx):
+    from lucy.server import avatar_control as A
+    probs = A.problems()
+    if probs:
+        return WARN, probs[0] + (f" (+{len(probs) - 1} more)" if len(probs) > 1 else ""), "see docs/AVATAR.md"
+    try:
+        import websockets  # noqa: F401
+    except ImportError:
+        return WARN, "ready, but the websockets package is missing (the avatar page cannot connect)", \
+            ".venv\\Scripts\\python.exe -m pip install websockets"
+    return PASS, f"ready: {A.exe_path().name}, model {A.find_model().name}", ""
+
+
 CHECKS = [check_python, check_packages, check_key, check_bind, check_core, check_models, check_permissions,
-          check_seal, check_audit, check_skills, check_pin, check_secrets, check_backups, check_disk, check_logs, check_databases, check_extras]
+          check_seal, check_audit, check_skills, check_pin, check_secrets, check_backups, check_disk, check_logs, check_databases, check_extras,
+          check_sandbox, check_voice, check_avatar]
 
 
 def run_all(checks=None) -> list[dict]:

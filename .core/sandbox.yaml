@@ -1,0 +1,53 @@
+# Code sandbox (Windows Job Objects) for programs Lucy starts. Details: docs/SANDBOX.md
+# Read once at start: restart Lucy after a change. SEALED: Lucy can read it but never change it; after YOU edit it,
+# run seal.bat. LUCY_SANDBOX=off in the launcher's environment switches the whole thing off.
+#
+# memory_mb / max_processes / cpu_seconds: 0 = no limit (memory counts everything in the box together)
+# leftovers: kill = when the main program ends, whatever it left running is killed
+#            keep = leftovers keep running (needed for the shell: "start notepad" must leave Notepad open)
+# ui_limits: true = no log off / shut down, desktop switching, display or system-setting changes from inside
+# integrity: low = Windows refuses every write outside the sandbox scratch folder
+#            (%USERPROFILE%/AppData/LocalLow/Lucy/sandbox, TEMP points there); medium = normal write rules
+# Stop and timeouts always kill everything in the box, whatever these say.
+
+enabled: true
+
+shell:            # run_shell_command, git (approval rules already apply)
+  memory_mb: 0
+  max_processes: 0
+  cpu_seconds: 0
+  leftovers: keep
+  ui_limits: false
+  integrity: medium
+
+python:           # the python tool (may not start programs: max_processes 1 = only itself; low = writes only in scratch)
+  memory_mb: 4096
+  max_processes: 1
+  cpu_seconds: 0
+  leftovers: kill
+  ui_limits: true
+  integrity: low
+
+tests:            # run_tests (pytest, npm test, dotnet test ...: they write build output into your project, so medium)
+  memory_mb: 8192
+  max_processes: 128
+  cpu_seconds: 0
+  leftovers: kill
+  ui_limits: true
+  integrity: medium
+
+tools:            # Lucy's self-written tools (a tool that needs "files" or "system" runs at medium; "programs" lifts
+  memory_mb: 2048 #   max_processes to 32 for that call)
+  max_processes: 1
+  cpu_seconds: 0
+  leftovers: kill
+  ui_limits: true
+  integrity: low
+
+laneb:            # self-development: Lucy's own test suite on her copy (low not tried yet: try it, then report)
+  memory_mb: 8192
+  max_processes: 128
+  cpu_seconds: 0
+  leftovers: kill
+  ui_limits: true
+  integrity: medium

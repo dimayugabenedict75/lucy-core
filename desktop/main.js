@@ -2,8 +2,8 @@
 /*
  * Lucy Core desktop app (Electron).
  *
- * - Starting the app starts Lucy Core (port 8090 + everything it launches), exactly like the .bat files.
- *   The web UI stays reachable from a browser / Tailscale at http://<ip>:8090; this app is one more window onto it.
+ * - Starting the app starts Lucy Core (port 47820 + everything it launches), exactly like the .bat files.
+ *   The web UI stays reachable from a browser / Tailscale at http://<ip>:47820; this app is one more window onto it.
  * - If Lucy Core is already running when the app starts, the app just attaches to it.
  * - Closing the window only closes the window. Lucy Core keeps running; the tray icon brings the window back.
  * - Lucy Core stops only via: the Stop button in the chat UI, the tray menu "Stop Lucy Core", or killing it
@@ -27,7 +27,7 @@ const { spawn, spawnSync } = require('child_process');
 // ---------------------------------------------------------------- config
 const ROOT = path.resolve(process.env.LUCY_ROOT || path.join(__dirname, '..'));
 const HOST = '127.0.0.1';
-const PORT = 8090;                     // fixed in src/lucy/server/server.py
+const PORT = Number(process.env.LUCY_PORT) || 47820;   // src/lucy/ports.py (was 8090)
 const BASE = `http://${HOST}:${PORT}`;
 const LOGO_PNG = path.join(ROOT, 'assets', 'logo', 'lucy_logo.png');
 const LOGO_ICO = path.join(ROOT, 'assets', 'logo', 'lucy_logo.ico');
@@ -69,7 +69,7 @@ app.setAppUserModelId('com.lucy.core.desktop');
 function httpRequest(method, urlPath, timeoutMs = 2000) {
   return new Promise((resolve) => {
     // The key goes in a header (never in the URL, which ends up in logs). The window itself needs no key:
-    // it loads http://127.0.0.1:8090, which signs a browser on this PC in automatically (docs/NETWORK_AND_LOGIN.md).
+    // it loads http://127.0.0.1:47820, which signs a browser on this PC in automatically (docs/NETWORK_AND_LOGIN.md).
     const req = http.request({ host: HOST, port: PORT, path: urlPath, method, timeout: timeoutMs,
                                headers: { 'X-API-Key': API_KEY } }, (res) => {
       res.resume();

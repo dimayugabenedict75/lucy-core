@@ -9,13 +9,13 @@ HOW THE AUDIO BECOMES TEXT (LUCY_STT_ENGINE)
   "llm"   (default)  The recording goes to the SAME llama-server that powers the chat, as an audio input with
                      a "transcribe this" instruction. Lucy 12B / 4B are loaded with an audio-capable mmproj
                      (llama-server logs "init_audio"), so no extra speech model or server is needed.
-  "audio"            The Lucy Audio Server (port 8091) transcribes it with a dedicated ASR model
+  "audio"            The Lucy Audio Server (port 47824) transcribes it with a dedicated ASR model
                      (POST /v1/audio/transcriptions). Needs an "asr" model in lucy_audio/server.json.
 
 Other overrides (environment variables):
     LUCY_STT_PROMPT        the instruction given to the LLM (see DEFAULT_PROMPT)
     LUCY_AUDIO_ASR_MODEL   pin the audio-server model id (engine "audio"; default: first model whose task is asr)
-    LUCY_AUDIO_BASE_URL    default http://127.0.0.1:8091
+    LUCY_AUDIO_BASE_URL    default http://127.0.0.1:47824 (lucy/ports.py)
 
 WIRING (already done in the api.py that came with this file)
 |--------------------------------------------------------------
@@ -47,7 +47,8 @@ DEFAULT_PROMPT = (
 )
 STT_PROMPT = os.environ.get("LUCY_STT_PROMPT", "").strip() or DEFAULT_PROMPT
 
-LUCY_AUDIO_BASE_URL = os.environ.get("LUCY_AUDIO_BASE_URL", "http://127.0.0.1:8091").rstrip("/")
+from lucy import ports as _ports                          # noqa: E402
+LUCY_AUDIO_BASE_URL = os.environ.get("LUCY_AUDIO_BASE_URL", f"http://127.0.0.1:{_ports.AUDIO}").rstrip("/")
 AUDIO_STT_URL = f"{LUCY_AUDIO_BASE_URL}/v1/audio/transcriptions"
 AUDIO_MODELS_URL = f"{LUCY_AUDIO_BASE_URL}/v1/models"
 ASR_MODEL_OVERRIDE = os.environ.get("LUCY_AUDIO_ASR_MODEL", "").strip()

@@ -8,6 +8,9 @@ child process installs an audit hook (sys.addaudithook) that enforces the user's
   * it cannot connect to this PC's own network addresses (Lucy's own API).
 An audit hook is a strong guard rail, not a perfect sandbox: the tool is still tier "exec", so it asks for approval in
 every mode except Full auto / Auto-in-allowed-folders. The child never sees Lucy's API keys.
+On Windows the child also runs in a Job Object (lucy/winbox.py, plan A2): memory cap, it cannot start any program even
+past the audit hook (process limit 1), and Stop kills it for sure. It runs at LOW integrity: Windows itself refuses
+writes outside the sandbox scratch folder (TEMP points there), so folders.write is not writable from this tool.
 """
 from __future__ import annotations
 
@@ -22,6 +25,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Dict, Optional
+
+from lucy import winbox
 
 from . import _code, jobs
 
@@ -60,7 +65,10 @@ import sys, os, io, json, ast, traceback, contextlib, tempfile, linecache, token
 sys.dont_write_bytecode = True
 _proto_in = sys.stdin
 _proto_out = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
-_null = os.open(os.devnull, os.O_WRONLY)
+try:
+    _null = os.open(os.devnull, os.O_WRONLY)
+except OSError:                                     # low-integrity sandbox: fall back to a scratch file in TEMP
+    _null = tempfile.TemporaryFile().fileno()
 os.dup2(_null, 1)
 _rules = json.loads(os.environ.pop("LUCY_PY_RULES", "{}"))
 G = {"__name__": "__main__", "__builtins__": __builtins__}
@@ -76,6 +84,7 @@ _W = [_norm(x) for x in _rules.get("write", [])]
 _TMP = _norm(tempfile.gettempdir())
 _NO = [_norm(x) for x in _rules.get("no_write", [])]
 _DENY = [_norm(x) for x in _rules.get("deny", [])]
+_LOW = bool(_rules.get("low"))                      # low-integrity sandbox: Windows refuses writes outside TEMP anyway
 _BLOCK_EVENTS = ("os.exec", "os.spawn", "os.posix_spawn", "os.fork", "os.system", "os.forkpty", "subprocess.", "_winapi.", "ctypes.",
                  "msvcrt.", "winreg.", "pty.", "os.startfile")
 _LOOP = ("127.", "localhost", "::1", "0.0.0.0")
@@ -97,6 +106,9 @@ def _check(path, writing, what):
         if any(_inside(n, d) for d in _NO):
             raise PermissionError("Lucy may not change this location (read-only, asks first, or a safety file): " + str(path)
                                   + ". Use the file tools for it: they ask the user when needed.")
+        if _LOW:
+            raise PermissionError("the python tool runs in the low-rights sandbox and can write only in its temp folder: "
+                                  + str(path) + ". Use the file tools (write_local_file / apply_patch) for real files.")
         if not any(_inside(n, w) for w in _W):
             raise PermissionError("writing outside the allowed folders is not allowed from the python tool: " + str(path)
                                   + ". Use the file tools (write_local_file / apply_patch).")
@@ -203,8 +215,8 @@ class Repl:
         else:
             kwargs["start_new_session"] = True
         try:
-            self.proc = subprocess.Popen([sys.executable, "-u", "-c", _SERVER], cwd=str(cwd), env=env,
-                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kwargs)
+            self.proc = winbox.popen([sys.executable, "-u", "-c", _SERVER], "python", cwd=str(cwd), env=env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kwargs)
         except (OSError, ValueError) as e:
             raise ReplDied(f"could not start Python: {e}") from e
         threading.Thread(target=self._read, daemon=True).start()
@@ -260,6 +272,9 @@ class Repl:
             jobs.kill_tree(self.proc)
         except Exception:                                    # noqa: BLE001
             pass
+        box = winbox.box_of(getattr(self, "proc", None))
+        if box is not None:
+            box.close()
         self._q.put(None)                                    # wakes a thread that is waiting for an answer
 
 
@@ -299,10 +314,10 @@ def build_rules() -> dict:
         layer = safety.get()
         cfg = layer.cfg
         protected = list(getattr(layer.constitution, "_protected", []))
-        return {"write": list(cfg.write_folders), "deny": list(cfg.denied_paths),
+        return {"write": list(cfg.write_folders), "deny": list(cfg.denied_paths), "low": winbox.wants_low("python"),
                 "no_write": list(cfg.denied_paths) + list(cfg.readonly_paths) + list(cfg.ask_paths) + protected}
     except Exception:                                        # noqa: BLE001 - no safety layer: be strict, write nowhere but temp
-        return {"write": [], "deny": [], "no_write": []}
+        return {"write": [], "deny": [], "no_write": [], "low": winbox.wants_low("python")}
 
 
 def _clip(text: str) -> str:
@@ -361,7 +376,17 @@ def _execute(args: dict, session: Optional[str]) -> str:
     out = _clip(str(res.get("out") or ""))
     if not out:
         out = "(no output)"
+    out += _memory_hint(out, repl)
     return fresh + out
+
+
+def _memory_hint(out: str, repl: "Repl") -> str:
+    """A MemoryError inside the box is most likely the box's memory cap: say so, so the model does less at once."""
+    box = winbox.box_of(getattr(repl, "proc", None))
+    if "MemoryError" not in out or box is None or not box.active or not box.limits.get("memory_mb"):
+        return ""
+    return (f"\n[the python tool may use at most {box.limits['memory_mb']} MB (sandbox limit): work on smaller pieces, "
+            "or ask the user to raise python.memory_mb in .core/sandbox.yaml]")
 
 
 async def handler(args, ctx):

@@ -68,7 +68,8 @@ def resolve_bind(env=None) -> tuple[str, int, str | None]:
     env = os.environ if env is None else env
     weak = key_is_weak(env.get("DEV_API_KEY"))
     try:
-        port = int(env.get("LUCY_PORT", "8090"))
+        from lucy import ports as _ports
+        port = int(env.get("LUCY_PORT", str(_ports.CORE)))
     except ValueError:
         return "", 0, f"LUCY_PORT is not a number: {env.get('LUCY_PORT')!r}"
     host = (env.get("LUCY_HOST") or "").strip()
@@ -231,7 +232,7 @@ class HostOriginGuard:
             return site == "same-origin"
         if same_origin(origin, host):
             return True
-        # A proxy on this PC (Tailscale Serve) may forward with Host = 127.0.0.1:8090 and put the address the browser
+        # A proxy on this PC (Tailscale Serve) may forward with Host = 127.0.0.1:47820 and put the address the browser
         # used in X-Forwarded-Host; accept that only from a loopback peer and for an allowed host name.
         fwd = (headers.get("x-forwarded-host") or "").split(",")[0].strip()
         client = (scope.get("client") or (None,))[0]
