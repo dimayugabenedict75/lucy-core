@@ -23,3 +23,5 @@ lucy_avatar/web/vendor/*.js
 lucy_avatar/renderer/node_modules/
 lucy_avatar/renderer/framework/
 # lucy_avatar/models/ is covered by models/ above (the 2wintails model: private, never in git)
+node_modules/
+lucy_avatar/model/
