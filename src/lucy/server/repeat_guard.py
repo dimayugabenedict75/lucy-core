@@ -12,6 +12,10 @@ Small local models sometimes collapse into a loop and write the same sentence 10
   * after TRIP_AFTER repeats in a row the guard "trips": the caller cancels the request so the
     model stops generating, and retries with anti-repetition sampling
 
+Short lines count too (2026-12-04, the 12B wrote "Time: 9:00 PM" / "**" over and over): a short line (under
+MIN_LEN) seen SHORT_LIMIT times in one reply is dropped from then on and counts towards the trip, and lines that are
+only markup ("**", "-", "•") are dropped after their first appearance; neither resets the repeat counter.
+
 The memory spans the whole turn, so a nudge round that re-states the previous round's text
 (another way to end up with the same paragraph three times) is cleaned up as well.
 Code blocks are never touched (repeated lines are normal there).
@@ -33,6 +37,8 @@ class RepeatGuard:
     MIN_LEN = 20          # shorter segments ("Done.", "Okay.") may legitimately repeat
     TRIP_AFTER = 3        # repeats in a row before the stream is cancelled
     RECENT = 40           # how many distinct recent segments are remembered
+    SHORT_LIMIT = 3       # a short line may appear this many times in one reply
+    SHORT_MIN = 8         # shorter still ("Done.", "Yes.", "N/A") may repeat freely
 
     def __init__(self, min_len: int | None = None, trip_after: int | None = None):
         self.min_len = min_len or self.MIN_LEN
@@ -48,12 +54,16 @@ class RepeatGuard:
         self._skip_blank = False             # swallow the blank line left behind by a dropped repeat
         self._round: list[str] = []          # text released this round
         self._seen_now: set[str] = set()     # segments finished in the current round
+        self._short: dict[str, int] = {}     # short lines seen this round -> how often
+        self._markup = 0                     # markup-only lines ("**") this round
 
     # ----------------------------------------------------------------------------- public
     def begin_round(self) -> None:
         self._seg = self._pending = self._prev = ""
         self._round = []
         self._seen_now = set()
+        self._short = {}
+        self._markup = 0
         self.tripped = False
         self.dups = 0
 
@@ -97,9 +107,12 @@ class RepeatGuard:
 
     def _might_repeat(self) -> bool:
         norm = _normalize(self._seg)
-        if not norm:
-            return False
-        return any(r.startswith(norm) for r in self.recent if len(r) >= self.min_len)
+        if not norm:                                  # markup so far: hold it once junk lines have shown up
+            return bool(self._seg.strip()) and self._markup >= 1
+        if any(r.startswith(norm) for r in self.recent if len(r) >= self.min_len):
+            return True
+        return len(norm) < self.min_len and any(k.startswith(norm) for k, c in self._short.items()
+                                                if c >= self.SHORT_LIMIT - 1)
 
     def _close(self) -> str:
         seg, pending = self._seg, self._pending
@@ -111,8 +124,25 @@ class RepeatGuard:
         if self.in_code:
             return pending
         norm = _normalize(seg)
-        if not norm:                                  # blank line
-            return "" if self._skip_blank else pending
+        if not norm:
+            if seg.strip():                           # only markup ("**", "-", "•"): junk once it repeats
+                self._markup += 1
+                if self._markup > 1:
+                    self.dropped += 1
+                    self._skip_blank = True
+                    return ""
+                return pending
+            return "" if self._skip_blank else pending   # blank line
+        if self.SHORT_MIN <= len(norm) < self.min_len:   # a short line: a loop when the same one keeps coming back
+            n = self._short.get(norm, 0) + 1
+            self._short[norm] = n
+            if n >= self.SHORT_LIMIT:
+                self.dropped += 1
+                self._skip_blank = True
+                self.dups += 1
+                if self.dups >= self.trip_after:
+                    self.tripped = True
+                return ""
         if len(norm) >= self.min_len and norm in self.recent:
             self.dropped += 1
             self._skip_blank = True

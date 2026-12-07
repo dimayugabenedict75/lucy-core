@@ -11,7 +11,8 @@ block, away from the 80xx ports other programs like to take.
 | 47823 | `LUCY_PORT_STELLA` | Stella embeddings | 8092 |
 | 47824 | `LUCY_PORT_AUDIO` | lucy_audio (voice) | 8091 |
 | 47825 | `LUCY_PORT_AVATAR` | lucy_avatar (plan V4) | new |
-| 47826-47829 | | free for future plugins | |
+| 47826 | `LUCY_PORT_ASR` | speech-to-text llama-server (optional, `LUCY_STT_ENGINE=asr`, plan V5 A6) | new |
+| 47827-47829 | | free for future plugins | |
 
 Only 47820 is reachable from other devices; the rest listen on 127.0.0.1. Saved model settings that still name an old
 port (runtime/data/llm_models.json, embed.json) are moved to the new port when Lucy reads them. lucy_audio gets its

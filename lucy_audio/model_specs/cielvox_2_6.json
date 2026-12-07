@@ -134,7 +134,7 @@
         "description": "Generated codec frames per streaming audio event.",
         "required": false,
         "min": 1,
-        "default": 8
+        "default": 16
       },
       {
         "name": "stream_lookahead_margin",
@@ -142,7 +142,15 @@
         "description": "Trailing codec frames held before emission to reduce streaming boundary artifacts.",
         "required": false,
         "min": 0,
-        "default": 8
+        "default": 4
+      },
+      {
+        "name": "stream_first_frames_per_event",
+        "type": "int",
+        "description": "Generated codec frames in the FIRST streaming audio event (0 = same as stream_frames_per_event); smaller = sooner first sound.",
+        "required": false,
+        "min": 0,
+        "default": 0
       }
     ],
     "session": [

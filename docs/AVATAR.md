@@ -66,3 +66,53 @@ On her own: a thinking face while she works, she looks at you while you talk int
 click her head or body. At the bottom of the window: eyes follow the mouse, looks around, idle motion.
 
 The renderer page changed (click hook): after this update run `.\lucy.ps1 avatar build` once more.
+
+
+## Her look: the customiser (V5 phase C)
+
+The avatar window has three parts: **Customize** (left), **her** (middle), **Chat** (right). Both side panels fold to a
+thin rail with the chevron button, like the main window's sidebar, and remember how you left them (desktop: Chat open,
+Customize closed at first). On a phone both start closed; an open one slides over her, and tapping beside it closes it.
+
+- **Moving the view:** drag to move her, scroll (or pinch on a phone) to zoom toward the mouse / fingers, double-click to
+  reset (also Customize > Avatar > Reset view). Needs the rebuilt lucy_avatar (`.\lucy.ps1 avatar build`).
+- **Tabs:** Hair, Face & eyes, Clothing, Body & extras (the model's appearance settings, ~360 on 2wintails), then
+  **Looks** (saved looks, import, which look each model starts in) and **Avatar** (eyes follow the mouse, looks around,
+  idle motion, the model picker when there are two or more models, reset view).
+- **Item cards (MMO-style):** every setting that swaps one drawn item for another (Shirt, Collar, Shoes, Stockings,
+  Skirt, Horns, Wings, hair styles, glasses ...) is a row of picture cards, ONE card per different look, "None" first;
+  click one to wear it. "Make item pictures" scans every appearance setting once (20-60 s): the avatar renderer reads
+  the artist's real variant points from the model, puts each on her for a moment, keeps only the ones that look
+  different and takes a cropped picture. Settings that only bend, resize or move something stay sliders; "Hide ..."
+  settings stay switches (under "Adjust"). Pictures and colour targets live in `runtime\avatar\wardrobe\<model>\`;
+  the model folder is never changed. (Round 3 made a card for every whole number: repeats and blends; its pictures
+  count as out of date and the banner offers to make them again.)
+- **What counts as the item (round 5):** a model also hides bits of other clothes when an item goes on (a hoodie hides
+  the shirt sleeves, boots hide the stocking feet). Those covered bits are not the item: the scan takes the item's own
+  folder in the model (from the pieces only that item shows) and leaves changing pieces outside it out. So "None"
+  appears where the model has a bare state, cards that only differed by covered bits are one card, and a colour only
+  touches the item. Items are scanned on the model's own default outfit (her current one may hide them, e.g. the
+  cardigan under a hoodie), and on her outfit if that shows nothing. If a row has no "None", the model has no bare
+  variant for it (shoes, for example, may always be on).
+- **One row for letter sets:** "Horns - Demon A / B / C" and "Head Wing A ... E" are one row each (None + A, B, C ...),
+  with one colour, and the per-letter sliders ("Horn Size (Demon B)", "Horn Size (Demon C)") are one slider.
+- **Colours per item:** each item row has its colour icon (top right of the row). It colours exactly the drawing pieces
+  that change when you flip through that row's variants (found by the renderer, so shirts, collars, ties, shoes, horns
+  and wings are all covered, also pieces with number names; bare skin is left out). It is a multiply colour: white and
+  light items take any colour, dark ones only darken. Hair, skin, eyes (pupil, iris, iris ring, lower iris, iris rim),
+  lipstick, eyeshadow and the idol skirt keep their real colour controls (a round button with Hue / Saturation /
+  Brightness).
+- **Adjust:** sizes, positions, lengths and on / off switches of a group are folded under "Adjust (n)".
+- **Editing:** every change shows at once; Undo, Reset (per group), Reset all, Surprise me (shapes only, not colours).
+  The bottom line says what she wears and whether there are unsaved changes; **Save as...** names it and she wears it.
+  Closing Customize with unsaved changes puts her back into the look she wears.
+- **Looks tab:** each saved look has Wear and a ⋯ menu (Rename, Duplicate, Export, Delete); Import a look...;
+  "Each model starts in" picks the look Lucy 4B / Lucy 12B wear. When the avatar opens she puts on the loaded model's
+  look as soon as the model is on screen, and changes when you switch models.
+- **Outfit changes in chat:** "put on your gaming look" works with a saved look (only when you ask).
+- **Honest limit:** parameters and colours only pick, move, resize and recolour what her artist drew. A new outfit or
+  face needs the model's source files in Live2D Cubism Editor, or another model in `lucy_avatar\models\`.
+- **She speaks first:** a reminder or check-in while the avatar is open makes her wave (or perk up).
+- **Stickers:** none while the avatar is open (her face shows the feeling); a sticker she types out anyway
+  ("[sticker:happy]") becomes that face instead of text. Her mini-chat replies render markdown.
+- Not done yet: a smaller (2048) texture set for phones (the bridge serves one model to every screen).

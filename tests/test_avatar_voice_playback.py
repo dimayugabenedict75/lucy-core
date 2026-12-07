@@ -81,7 +81,7 @@ def test_browser_playback_skips_the_pc_speaker_player(api, monkeypatch, tmp_path
     async def go(browser):
         return [x async for x in api._stream_tts_to_sse("Hello there.", browser=browser)]
     media = asyncio.run(go(True))
-    assert len(media) == 3 and all(m.startswith("MEDIA:") for m in media) and player.fed == []
+    assert len(media) == 3 and all(m.startswith("PCM:") for m in media) and player.fed == []   # V5 A2: inline
     assert asyncio.run(go(False)) == [] and len(player.fed) == 3          # without the avatar: PC speakers
 
 

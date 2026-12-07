@@ -18,12 +18,32 @@ import re
 
 from lucy.server import api as _api
 from lucy.server.speech_pipeline import SpeechPipeline as _SpeechPipeline
+from lucy.server.speech_pipeline import media_line as _media_line, with_idle_ticks as _with_idle_ticks
 from lucy.server import avatar_tags as _avatar_tags
 
 
 def _prompt_order() -> str:
-    order = os.environ.get("LUCY_PROMPT_ORDER", "static_first").strip().lower()
-    return order if order in ("static_first", "late", "legacy") else "static_first"
+    # "late" is the default since 2026-12-05: with "static_first" the recalled facts sat in front of the history, so
+    # every time they changed llama-server had to re-read the WHOLE chat (the 12B log showed 9.7k-token re-reads of
+    # 43 s). "late" puts facts and skills on the last user message: everything before it stays cached.
+    order = os.environ.get("LUCY_PROMPT_ORDER", "late").strip().lower()
+    return order if order in ("static_first", "late", "legacy") else "late"
+
+
+STICKER_COOLDOWN_REPLIES = 4       # V5 B9: at most one sticker in this many of her replies (per chat)
+
+
+def _recent_sticker(session_id: str | None, last: int = STICKER_COOLDOWN_REPLIES - 1) -> bool:
+    """True if one of her last `last` replies in this chat carried a sticker (attachments kind "sticker")."""
+    if not session_id or last <= 0:
+        return False
+    try:
+        with _api._db_lock:
+            rows = _api._conn.execute("SELECT attachments FROM messages WHERE session_id = ? AND role = 'assistant' "
+                                      "ORDER BY rowid DESC LIMIT ?", (session_id, last)).fetchall()
+    except Exception:                      # noqa: BLE001
+        return False
+    return any(r[0] and '"kind": "sticker"' in r[0] for r in rows)
 
 
 def _build_messages(session_id: str, user_message: str, image_paths: List[str] = None) -> List[Dict[str, Any]]:
@@ -104,7 +124,7 @@ def _build_messages(session_id: str, user_message: str, image_paths: List[str] =
 
     # Prompt order = KV-cache reuse. llama-server only re-reads the part of the prompt that changed since the last
     # request, counted from the START. So the parts that never change come first and what changes every message
-    # (recalled facts, matching skills) comes after them. LUCY_PROMPT_ORDER: static_first (default) | late (facts and
+    # (recalled facts, matching skills) comes after them. LUCY_PROMPT_ORDER: late (default) | static_first | legacy; late = (facts and
     # skills ride on the last user message, so even the history stays cached) | legacy (the old order).
     project_msg = None                     # P9: the chat's project (folder, instructions, files, notes) - stable per chat
     try:
@@ -289,7 +309,10 @@ async def _wait_for_previous_reply(session_id: str, timeout: float = 5.0):
 
 
 def _agent_trace(entry: dict) -> None:
-    """One JSON line per tool call / retry / turn summary: runtime/logs/agent_trace.jsonl."""
+    """One JSON line per tool call / retry / turn summary: runtime/logs/agent_trace.jsonl. The avatar's temporary mini
+    chat leaves no trace (V5 B3: temporary means temporary; so the weekly trace review never learns from it)."""
+    if _api._is_temp_session(entry.get("session")):
+        return
     try:
         _api._AGENT_TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
         with _api._trace_lock:
@@ -360,6 +383,7 @@ def _tools_for_turn(messages: List[Dict[str, Any]], skill_list: list[dict] | Non
     denied = _denied_tools()                                  # D3: a tool set to "deny" in Settings is not offered
     if _avatar_running():
         keep = set(keep) | {"avatar_act"}                     # V4: she can be seen -> her face tool is always at hand
+        denied = set(denied) | {"send_sticker"}               # V5 B9: her face shows the feeling: no stickers then
     else:
         denied = set(denied) | {"avatar_act"}                 # nothing to move: not shown, not findable
     keep = {n for n in keep if n not in denied}
@@ -419,6 +443,12 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
         return
     available_tools, _catalog = _api._tools_for_turn(messages, skill_list, session_id)
     _model_id = str((getattr(_api.llm, "state", None) or {}).get("active", ""))
+    if avatar_open:                       # V5 C: the chat model changed (4B <-> 12B)? wear that model's default look
+        try:
+            from lucy.server import avatar_control as _ac
+            await _ac.apply_default_look(_api.llm.active["id"])
+        except Exception:                 # noqa: BLE001 - a look never blocks a reply
+            pass
     if avatar_open:                       # V4 phase 2: she can be seen; teach the face tags (after the stable prompt)
         messages = list(messages)
         _last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=len(messages))
@@ -465,16 +495,25 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
         trace=_api._agent_trace, session_id=session_id, tool_catalog=_catalog,
         on_tools_added=lambda names: _api._note_added_tools(session_id, names),
         gate=_api._safety.get().gate_for(session_id))    # may pause the turn to show an approval card
+    # V5 B9: stickers are occasional: none if one of her last few replies in this chat already had one
+    agent.sticker_cooldown = _recent_sticker(session_id)
 
     _hush0 = _api._TTS_HUSH["seq"]
 
     async def _speak_media(text: str):
-        """One piece of the reply through Lucy Audio; yields media paths (browser playback mode only)."""
+        """One piece of the reply through Lucy Audio; yields "PCM:<base64>" chunks (browser playback) or media paths."""
         clean = _api._clean_text_for_tts(text)
         if not clean:
             return
+        first = True
         async for media_event in _api._stream_tts_to_sse(clean, _tts_voice, end=False, browser=voice_browser):
-            if media_event.startswith("MEDIA:"):
+            if media_event.startswith("PCM:"):
+                if first:                     # B0: mark where a piece (a group of whole sentences) starts + its length
+                    first = False
+                    yield f"PCMS:{len(clean)}:{media_event[4:]}"
+                else:
+                    yield media_event
+            elif media_event.startswith("MEDIA:"):
                 yield media_event.split(" ", 1)[0].replace("MEDIA:", "")
 
     # Voice mode: speech runs BESIDE the text (speech_pipeline.py): the text never waits for the voice, the next
@@ -490,7 +529,7 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
             _speech_announced = True
             out.append(f"data: {json.dumps({'activity': 'speak'})}\n\n")
         for m in (_speech.pending() if _speech is not None else []):
-            out.append(_act_line(m) if isinstance(m, dict) else f"data: {json.dumps({'media': m})}\n\n")
+            out.append(_act_line(m) if isinstance(m, dict) else _media_line(m))
         return out
 
     def _face_acts(acts: list) -> list:
@@ -504,7 +543,13 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
                 lines.append(_act_line(a))
         return lines
 
-    async for ev in agent.run(messages):
+    # V5 A2: with the voice on, idle ticks (None) let finished audio go out while a tool runs or the prompt is re-read
+    _events = _with_idle_ticks(agent.run(messages)) if _speech is not None else agent.run(messages)
+    async for ev in _events:
+        if ev is None:
+            for line in _speech_lines():
+                yield line
+            continue
         if ev.kind == "content":
             _text, _acts = _face.feed(ev.data)
             for line in _face_acts(_acts):
@@ -552,7 +597,7 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
         for line in _speech_lines():
             yield line
         async for m in _speech.finish():                 # wait until everything is spoken (browser mode: media)
-            yield _act_line(m) if isinstance(m, dict) else f"data: {json.dumps({'media': m})}\n\n"
+            yield _act_line(m) if isinstance(m, dict) else _media_line(m)
         if _speech_announced:
             yield f"data: {json.dumps({'activity': None})}\n\n"
 

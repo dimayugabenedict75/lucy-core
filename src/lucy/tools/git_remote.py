@@ -142,18 +142,23 @@ def _remote_host(repo: Path, remote: str) -> str:
     return (urlsplit(out).hostname or "").lower() if "://" in out else ""      # ssh / scp-style: no token injection
 
 
+_HTTP_401 = re.compile(r"(?<![\w.-])401(?![\w.-])")   # a status code, not digits inside a path or a timestamp
+_HTTP_403 = re.compile(r"(?<![\w.-])403(?![\w.-])")
+
+
 def _hint(text: str, host: str) -> str:
     low = text.lower()
     svc = HOSTS.get(host)
-    if "authentication failed" in low or "invalid username or password" in low or "401" in low:
+    # "behind the remote" first: its message carries paths (temp folders, timestamps) where "401" used to be found
+    if "non-fast-forward" in low or "fetch first" in low or ("rejected" in low and "behind" in low):
+        return "\nHint: the remote has commits you don't have. Run pull first (then push again). Overwriting it is hub_admin force_push, which asks the user."
+    if "authentication failed" in low or "invalid username or password" in low or _HTTP_401.search(low):
         return (f"\nHint: the saved token was rejected (expired or revoked). The user can replace it in Settings > Connectors "
                 f"('{svc or 'github'}' row > Edit).")
-    if "403" in low or ("permission to" in low and "denied" in low) or "write access to repository not granted" in low:
+    if _HTTP_403.search(low) or ("permission to" in low and "denied" in low) or "write access to repository not granted" in low:
         return "\nHint: the token is valid but lacks write access to this repository (scope 'repo' for classic tokens, or 'Contents: write' for fine-grained ones)."
     if "repository not found" in low or ("not found" in low and "remote" in low):
         return "\nHint: repository not found: wrong name, or a private repo the token can't see."
-    if "non-fast-forward" in low or "fetch first" in low or ("rejected" in low and "behind" in low):
-        return "\nHint: the remote has commits you don't have. Run pull first (then push again). Overwriting it is hub_admin force_push, which asks the user."
     if "tell me who you are" in low or "unable to auto-detect email" in low:
         return "\nHint: git doesn't know who the author is. Run this tool's 'identity' action (user_name, user_email), then commit again."
     if "git-lfs" in low or ("lfs" in low and "not found" in low):

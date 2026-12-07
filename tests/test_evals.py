@@ -80,3 +80,17 @@ def test_full_run_against_a_fake_lucy(tmp_path):
 def test_active_label():
     st = {"active": "q12", "models": [{"id": "q4", "label": "Lucy 4B"}, {"id": "q12", "label": "Lucy 12B"}]}
     assert E.active_label(st) == "Lucy 12B" and E.active_label({"active": "x"}) == "x" and E.active_label({}) == ""
+
+
+def test_quick_mode_picks_the_marked_cases_per_model_and_asks_for_short_answers():
+    """V5 B5: `.\\lucy.ps1 evals --quick` = a short tagged subset for the loaded model."""
+    from pathlib import Path
+    from lucy import evals as E
+    path = Path(__file__).resolve().parents[1] / "evals" / "cases.jsonl"
+    full4, quick4 = E.load_cases(path, "4b"), E.load_cases(path, "4b", quick=True)
+    quick12 = E.load_cases(path, "12b", quick=True)
+    assert 5 <= len(quick4) < len(full4) and 5 <= len(quick12)
+    assert all(c.get("quick") for c in quick4 + quick12)
+    assert {c["id"] for c in quick12} >= {"read-config", "python-calc"} and "read-config" not in {c["id"] for c in quick4}
+    assert all(c["prompt"].endswith(E.QUICK_SUFFIX) for c in quick4 if not c.get("max_words"))
+    assert not any(c["prompt"].endswith(E.QUICK_SUFFIX) for c in full4)

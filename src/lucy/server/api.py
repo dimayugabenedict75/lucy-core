@@ -358,6 +358,7 @@ _conn.execute(f"""
 """)
 _conn.execute(f"""
     CREATE TABLE IF NOT EXISTS messages (
+        id          INTEGER PRIMARY KEY,                -- V5 B1: permanent (= rowid, never renumbered by VACUUM)
         session_id  TEXT NOT NULL,
         role        TEXT NOT NULL,
         content     TEXT NOT NULL,
@@ -603,7 +604,7 @@ def _resolve_skills_to_tools(skill_list: list[dict]) -> list[dict]:
     tool_names.add("read_local_file")
     tool_names.update(_MEMORY_TOOLS)          # memory + past-chat search are always available
     tool_names.update(_proactive.TOOL_NAMES)  # reminders / follow-ups are always available
-    tool_names.add("send_sticker")
+    # (send_sticker is no longer added here: stickers are optional, V5 B9; routing / tool_search bring it in)
     if tool_names:
         return [TOOL_REGISTRY[name] for name in sorted(tool_names)]
     return TOOLS  # fallback: all tools available
@@ -722,12 +723,13 @@ def _end_speech() -> None:
         player.end_of_stream()
 
 
-# Streaming knobs for Lucy Audio, sent as request "options" only when set. Unset = the model's defaults (8 / 8).
-# 6 / 12 was tried on 2026-12-01 and measured 3x slower on this PC (real-time factor 2.1: 480 ms of audio every
-# 1.3 s), so they are not the default; deltastream_chunks.log shows the effect of any change.
-_TTS_STREAM_OPTIONS = {k: int(v) for k, v in (
-    ("stream_frames_per_event", os.environ.get("LUCY_TTS_FRAMES_PER_EVENT")),
-    ("stream_lookahead_margin", os.environ.get("LUCY_TTS_LOOKAHEAD"))) if v and v.strip().isdigit()}
+# Streaming knobs for Lucy Audio, always sent (V5 A2). The engine's own default was 16 / 12, not the 8 / 8 its spec
+# file advertised: a 0.32 s first chunk, then ~1.3 s of nothing = a stutter after the first words. The voice bench
+# (.\lucy.ps1 voice-bench, 2026-12-05) measured 16 / 4 best on the RX 9060 XT: 0 stutters with 0.5 s of lead on a 50 s
+# story; 8 / x runs at 1.6x real time (too slow). Override with LUCY_TTS_FRAMES_PER_EVENT / LUCY_TTS_LOOKAHEAD.
+from lucy.server.speech_pipeline import tts_stream_options as _tts_stream_options  # noqa: E402
+_TTS_STREAM_OPTIONS = _tts_stream_options()
+_TTS_FIRST_REFUSED = {"refused": False}   # set once if the running lucy_audio rejects the first-event option
 
 
 async def _stream_tts_to_sse(text: str, voice: str = "frieren", end: bool = True,
@@ -735,15 +737,14 @@ async def _stream_tts_to_sse(text: str, voice: str = "frieren", end: bool = True
     """Connect to Lucy Audio's SSE streaming endpoint and play / yield the PCM deltas.
 
     DirectSound mode: every delta goes straight into the persistent DirectSound player and this
-    generator yields nothing. Browser mode: each delta is written to a .pcm file and yielded as
-    MEDIA:/path so the web UI plays it. Both modes log every delta to
+    generator yields nothing. Browser mode: each delta is yielded as "PCM:<base64 s16LE>" and goes to the page inside
+    the chat's own event stream (V5 A2: no file per chunk, no extra request per chunk). Both modes log every delta to
     runtime/logs/deltastream_chunks.log (arrival gap, lead over real time, starvation, TTFB, RTF).
     """
-    import uuid as _uuid
     import httpx
-    from pathlib import Path
 
-    # browser=True (Lucy Avatar is open): the PAGE plays the voice, so the avatar's mouth follows exactly what is heard
+    # browser=True (chat replies, V5 A2: always): the PAGE plays the voice, on the device you chat on, and the avatar's
+    # mouth follows exactly what is heard. browser=False: the PC-speaker player (proactive reminders).
     player = None if browser else _get_native_player()
     hush0, hushed = _TTS_HUSH["seq"], False
     try:
@@ -759,9 +760,6 @@ async def _stream_tts_to_sse(text: str, voice: str = "frieren", end: bool = True
         player.on_event = clog.player_event      # underruns etc. land in the same log
         # Opening the device takes tens of ms: do it off the event loop.
         await asyncio.get_running_loop().run_in_executor(None, player.open)
-    else:
-        chunk_dir = _paths.HERMES_HOME / "cache" / "audio" / "stream"
-        chunk_dir.mkdir(parents=True, exist_ok=True)
 
     request_body = {
         "model": LUCY_AUDIO_MODEL,
@@ -772,6 +770,8 @@ async def _stream_tts_to_sse(text: str, voice: str = "frieren", end: bool = True
     }
     if _TTS_STREAM_OPTIONS:
         request_body["options"] = dict(_TTS_STREAM_OPTIONS)
+        if _TTS_FIRST_REFUSED["refused"]:
+            request_body["options"].pop("stream_first_frames_per_event", None)
 
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
@@ -782,6 +782,15 @@ async def _stream_tts_to_sse(text: str, voice: str = "frieren", end: bool = True
             ) as resp:
                 if resp.status_code != 200:
                     err = await resp.aread()
+                    if (resp.status_code < 500 or b"stream_first_frames_per_event" in err) and \
+                            "stream_first_frames_per_event" in request_body.get("options", {}) and \
+                            not _TTS_FIRST_REFUSED["refused"]:
+                        # an older lucy_audio build does not know the first-event option: stop sending it and retry
+                        _TTS_FIRST_REFUSED["refused"] = True
+                        logger.warning("Lucy Audio refused stream_first_frames_per_event (old build?); retrying without it")
+                        async for media in _stream_tts_to_sse(text, voice, end=end, browser=browser):
+                            yield media
+                        return
                     logger.error(f"Lucy Audio stream error: HTTP {resp.status_code}")
                     clog.error(f"HTTP {resp.status_code}: {err[:200]!r}")
                     return
@@ -814,9 +823,7 @@ async def _stream_tts_to_sse(text: str, voice: str = "frieren", end: bool = True
                                         if player is not None:
                                             player.feed(pcm_data)      # non-blocking
                                         else:
-                                            chunk_path = chunk_dir / f"pcm_{_uuid.uuid4().hex[:8]}.pcm"
-                                            chunk_path.write_bytes(pcm_data)
-                                            yield f"MEDIA:{chunk_path.as_posix()}"
+                                            yield f"PCM:{audio_b64}"   # straight to the page, as it came
                                 elif ev.get("type") == "speech.audio.done":
                                     logger.debug("Lucy Audio stream done")
                                     clog.done(ev.get("timing"))
@@ -857,6 +864,26 @@ _SECRET_RE = re.compile(
 def _run_memory_tool(tool_name: str, args: dict) -> str:
     """remember / recall_memory / forget / search_conversations (blocking; run in a worker thread)."""
     from lucy.memory import history as _history
+    from lucy import eval_memory as _eval_mem
+    _sid0 = _current_session.get()
+    if _eval_mem.is_eval_session(_sid0) and tool_name in ("remember", "recall_memory", "forget"):
+        # V5 B10: an eval chat ("eval-...") never touches Lucy's real long-term memory
+        if tool_name == "remember":
+            content = str(args.get("content", "")).strip()
+            if not content:
+                return json.dumps({"status": "error", "error": "content is required"})
+            _agent_saved_turn.add(_sid0)
+            return json.dumps(_eval_mem.remember(_sid0, content, str(args.get("category") or "fact")), ensure_ascii=False)
+        if tool_name == "forget":
+            ok = _eval_mem.forget(_sid0, args.get("memory_id"))
+            return json.dumps({"status": "forgotten" if ok else "not_found", "id": args.get("memory_id")})
+        query = str(args.get("query", "")).strip()
+        notes = _eval_mem.recall(_sid0, query)
+        real = _memory_manager.recall(query, 8) if query else []
+        docs = notes + [d for d in real if d not in notes]
+        if not docs:
+            return "No matching memories."
+        return "\n".join(f"#{d['id']} [{d['category']}, importance {d['importance']}] {d['text']}" for d in docs)
     if tool_name == "remember":
         content = str(args.get("content", "")).strip()
         if not content:
@@ -1110,6 +1137,13 @@ def _shutdown_lucy_core_sequence(exit_code: int = 0):
     except Exception as e:
         logger.error(f"Failed to stop Lucy Audio during shutdown: {e}")
 
+    try:                                   # V5 A6: the optional speech-to-text llama-server (LUCY_STT_ENGINE=asr)
+        from lucy import asr_server
+        if asr_server.stop():
+            logger.info("ASR llama-server stopped.")
+    except Exception as e:                 # noqa: BLE001
+        logger.error(f"Failed to stop the ASR server during shutdown: {e}")
+
     try:
         _conn.commit()
     except Exception:
@@ -1283,10 +1317,11 @@ MEMORY_SAVE_MAX_CHARS = _routes_memory.MEMORY_SAVE_MAX_CHARS   # still readable 
 # Lucy can message FIRST. Everything it needs from this file is handed over in one ProactiveHost below.
 # =====================================================================================================
 def _proactive_pick_session() -> str:
-    """Where unprompted messages go: the most recently used chat (never the CLI sessions)."""
+    """Where unprompted messages go: the most recently used chat (never the CLI sessions, never the avatar's temporary
+    mini chat, which is deleted when its window closes: V5 B3)."""
     with _db_lock:
-        row = _conn.execute("SELECT session_id FROM sessions WHERE session_id NOT LIKE 'cli-%' "
-                            "ORDER BY updated_at DESC LIMIT 1").fetchone()
+        row = _conn.execute("SELECT session_id FROM sessions WHERE session_id NOT LIKE 'cli-%' AND session_id NOT LIKE ? "
+                            "AND session_id NOT LIKE 'eval-%' ORDER BY updated_at DESC LIMIT 1", (TEMP_PREFIX + "%",)).fetchone()
     sid = row["session_id"] if row else "default"
     _ensure_session(sid)
     return sid
@@ -1374,6 +1409,17 @@ async def _proactive_speak(text: str) -> None:
             pass
 
 
+async def _proactive_greet(kind: str) -> None:
+    """V5 C: Lucy speaks first (a reminder, a check-in): if her avatar is open, she reacts so you notice."""
+    from lucy.server import avatar_control as _ac
+    if not _ac.avatar.running():
+        return
+    if kind in ("reminder", "task"):
+        await _ac.act({"gesture": "bounce", "emotion": "surprised", "intensity": 0.6, "seconds": 3})
+    else:
+        await _ac.act({"gesture": "wave", "emotion": "happy", "intensity": 0.8, "seconds": 4})
+
+
 def _proactive_health() -> dict:
     return {"llm_phase": llm.phase, "llm_error": llm.message if llm.phase == "error" else None,
             "llm_label": llm.active["label"]}
@@ -1447,7 +1493,7 @@ async def _proactive_start():
             is_busy=_proactive_is_busy, health=_proactive_health,
             persona=_persona_text, llm_ready=_proactive_llm_ready, llm_complete=_proactive_llm_complete,
             run_agent=_proactive_run_agent, memory_context=_memory_manager.get_contextual_memory,
-            sticker=_proactive_sticker, speak=_proactive_speak, paused=lambda: _safety.get().paused,
+            sticker=_proactive_sticker, speak=_proactive_speak, greet=_proactive_greet, paused=lambda: _safety.get().paused,
             job_hooks=_jobs_hooks()))
         await _proactive.start()
     except Exception as e:                                # noqa: BLE001 - Lucy must start even if this cannot
@@ -1499,12 +1545,14 @@ _reflect_sched = None
 
 
 def _reflect_fetch(after_id: int, limit: int) -> list:
-    """The newest `limit` chat messages after `after_id`, oldest first (background / CLI sessions are left out)."""
+    """The newest `limit` chat messages after `after_id`, oldest first (background / CLI sessions and the avatar's
+    temporary mini chat are left out: V5 B3, temporary means temporary)."""
     with _db_lock:
         rows = _conn.execute(
             "SELECT rowid AS id, session_id, role, content, created_at FROM messages WHERE rowid > ? "
             "AND role IN ('user', 'assistant') AND session_id NOT LIKE 'cli-%' AND session_id NOT LIKE 'proactive%' "
-            "ORDER BY rowid DESC LIMIT ?", (after_id, limit)).fetchall()
+            "AND session_id NOT LIKE ? AND session_id NOT LIKE 'eval-%' ORDER BY rowid DESC LIMIT ?",
+            (after_id, TEMP_PREFIX + "%", limit)).fetchall()
     return [{k: r[k] for k in r.keys()} for r in reversed(rows)]
 
 
@@ -1642,7 +1690,7 @@ app.include_router(_routes_sessions.router)
 from lucy.server.routes_sessions import list_sessions, create_session, get_session, delete_session  # noqa: E402,F401
 from lucy.server import routes_skills as _routes_skills  # noqa: E402
 app.include_router(_routes_skills.router)
-from lucy.server.routes_skills import list_skills, get_connectors, create_connector, update_connector, delete_connector, learn_skill, import_skills  # noqa: E402,F401
+from lucy.server.routes_skills import list_skills, get_connectors, create_connector, update_connector, delete_connector, learn_skill, import_skills, add_skill, set_skill_enabled, delete_skill  # noqa: E402,F401
 from lucy.server import routes_extras as _routes_extras  # noqa: E402
 app.include_router(_routes_extras.router)
 from lucy.server.routes_extras import mcp_status, mcp_enabled, mcp_refresh, mcp_stop, persona_status, persona_changelog, persona_revert, persona_reflect, persona_notes, selfdev_status, selfdev_proposal, selfdev_decide, selfdev_rollback, selfdev_tool, selfdev_log, selfdev_mine  # noqa: E402,F401

@@ -24,6 +24,7 @@ from lucy.rag.embedding_engine import DOC, QUERY
 log = logging.getLogger("lucy.core.semantic")
 
 MIN_MSG_CHARS = 25
+TEMP_SESSION_PREFIX = "avatar-tmp-"   # = sessions_db.TEMP_PREFIX (the avatar's temporary mini chat; V5 B3)
 MAX_MSG_CHARS = 1200
 CHUNK_CHARS = 900
 CHUNK_OVERLAP = 120
@@ -138,7 +139,8 @@ class SemanticIndex:
                 "WHERE rowid > ? AND role IN ('user','assistant') ORDER BY rowid LIMIT ?", (cursor, BATCH)).fetchall()
         if not rows:
             return 0, 0
-        keep = [r for r in rows if len((r["content"] or "").strip()) >= MIN_MSG_CHARS]
+        keep = [r for r in rows if len((r["content"] or "").strip()) >= MIN_MSG_CHARS
+                and not str(r["session_id"] or "").startswith((TEMP_SESSION_PREFIX, "eval-"))]   # V5 B3/B10
         if keep:
             vecs = self._embed([(r["content"] or "")[:MAX_MSG_CHARS] for r in keep])
             if vecs is None:

@@ -368,3 +368,14 @@ def test_routing_brings_the_right_tools():
     assert "hub_admin" in pick("force push it")
     assert "hub_admin" not in pick("create a repo on github and push my project")
     assert not ({"github", "hf", "hub_admin"} & pick("what's the weather like today"))
+
+
+def test_hints_do_not_mistake_digits_in_paths_for_http_codes():
+    """V5: a push in a folder named ...-080401-... was 'rejected (non-fast-forward)', but the hint blamed the token
+    because '401' appeared in the path. Status codes only count as whole numbers; 'behind' is checked first."""
+    msg = ("To C:\\\\Temp\\\\run-20261206-080401-24116\\\\bare.git\n ! [rejected]        main -> main (non-fast-forward)\n"
+           "error: failed to push some refs")
+    assert "hub_admin force_push" in gr._hint(msg, "github.com")
+    assert "token was rejected" in gr._hint("remote: HTTP 401 Unauthorized", "github.com")
+    assert "lacks write access" in gr._hint("The requested URL returned error: 403", "github.com")
+    assert gr._hint("cloning into C:\\\\x\\\\4030-notes", "github.com") == "" or "write access" not in gr._hint("cloning into C:\\\\x\\\\4030-notes", "github.com")

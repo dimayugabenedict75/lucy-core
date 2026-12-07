@@ -74,10 +74,11 @@ def maintain(path: Path, vacuum_ratio: float = VACUUM_RATIO) -> dict:
             if before.get("wasted", 0) >= vacuum_ratio and before["bytes"] >= MIN_VACUUM_BYTES:
                 c.execute("VACUUM")
                 done["vacuumed"] = True
-                # VACUUM may renumber rowids of tables without an INTEGER PRIMARY KEY (messages): rebuild the chat
-                # search index from the table so it points at the right rows again (C3)
-                if c.execute("SELECT 1 FROM sqlite_master WHERE name = 'messages_fts'").fetchone():
-                    c.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')")
+                # VACUUM may renumber rowids of tables without an INTEGER PRIMARY KEY. messages has one since db
+                # migration 6 (V5 B1), so its numbers stay; rebuilding the chat search index anyway is cheap and
+                # also covers a database that has not been migrated yet (C3)
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name = 'chat_fts'").fetchone():
+                    c.execute("INSERT INTO chat_fts(chat_fts) VALUES ('rebuild')")
                     c.commit()
         finally:
             c.close()

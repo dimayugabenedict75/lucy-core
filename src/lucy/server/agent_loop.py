@@ -63,6 +63,10 @@ from lucy import secret_scan as _secret_scan
 from lucy.server.text_tool_calls import TextToolCallFilter
 from lucy.tools.routing import TOOL_SEARCH_NAME, describe_tools
 
+STICKER_TOOL_NAME = "send_sticker"
+# V5 B9: reactions, not work. A round with only these, after the answer was given, ends the turn.
+REACTION_TOOLS = frozenset({STICKER_TOOL_NAME, "avatar_act"})
+
 logger = logging.getLogger("lucy.core.agent")
 VERIFY_NAMES = frozenset({"edit_local_file", "write_local_file", "apply_patch"})
 
@@ -198,6 +202,7 @@ class TurnState:
     cache: dict = field(default_factory=dict)
     fail_streak: dict = field(default_factory=dict)
     context_retry: bool = False
+    stickers: int = 0               # V5 B9: stickers sent this turn (one per reply, enforced here)
     force_final: bool = False
     last_result: str = ""
     glue: bool = False              # next text continues a cut-off reply: no paragraph break
@@ -534,6 +539,14 @@ class AgentLoop:
                     yield Event("content", held_out)
                 async for ev in self._run_tools(res, calls, messages, st):
                     yield ev
+                if (all(c["name"] in REACTION_TOOLS and c["name"] in self.schemas for c in calls)   # real, offered tools
+                        and (st.emitted_any or res.content.strip())
+                        and not st.plan.pending() and not st.force_tool):
+                    # V5 B9: a sticker / avatar reaction after the answer ends the turn. Another round only made
+                    # the model write its answer again (and send another sticker).
+                    self._trace(event="reaction_end", round=st.rounds, tools=[c["name"] for c in calls])
+                    finish = "ok"
+                    break
                 st.promise_streak = 0                    # it acted: the last promise (if any) was kept
                 bookkeeping = all(c["name"] in (PLAN_TOOL_NAME, TOOL_SEARCH_NAME) for c in calls)
                 if bookkeeping and st.plan.updates <= 4 and st.search_updates <= 4:
@@ -687,6 +700,7 @@ class AgentLoop:
             attempt += 1
             res, tcf = RoundResult(), TextToolCallFilter(tools)
             first_visible, announced_call = True, False
+            announced_reasoning = False      # the model is reasoning (hidden text): the UI says "Thinking..."
             st.guard.begin_round()
             dropped_before = st.guard.dropped
             # While the harness is pushing the model to act (it announced something and stopped, left plan steps open,
@@ -731,6 +745,9 @@ class AgentLoop:
                             if not choice:
                                 continue
                             delta = choice.get("delta") or {}
+                            if delta.get("reasoning_content") and not announced_reasoning:
+                                announced_reasoning = True          # real reasoning, not prompt reading
+                                yield Event("activity", "reasoning")
                             piece = delta.get("content") or ""
                             if piece:
                                 res.content += piece
@@ -1083,6 +1100,19 @@ class AgentLoop:
         if missing:
             return fail(f"Missing required argument(s) for {name}: {', '.join(missing)}. Nothing was run. "
                         "Call it again with all required arguments.", "missing_args")
+
+        if name == STICKER_TOOL_NAME:
+            # V5 B9: one sticker per reply. The model used to send one per round and write its answer again each
+            # time (evals: "Jasmine. Jasmine. Jasmine."). A second one is not sent, and the result says the turn is done.
+            if getattr(self, "sticker_cooldown", False):
+                self._trace(event="sticker_cooldown", round=st.rounds)
+                return ("Not sent: you sent a sticker very recently in this chat, and stickers are an occasional "
+                        "extra. Your answer is complete; do not repeat it."), True, "sticker_cooldown"
+            if st.stickers >= 1:
+                self._trace(event="sticker_refused", round=st.rounds)
+                return ("Not sent: this reply already has its sticker (one per reply). Your answer is complete; "
+                        "do not repeat it."), True, "sticker_extra"
+            st.stickers += 1
 
         if name == TOOL_SEARCH_NAME:
             st.search_updates += 1

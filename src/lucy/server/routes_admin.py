@@ -227,6 +227,29 @@ async def llm_status(_ = Depends(_api.verify_api_key)):
     return await _api.llm.status()
 
 
+@router.get("/api/ui/settings")
+async def ui_settings_get(_=Depends(_api.verify_api_key)):
+    """V5 D: settings of the page that are the same on every device (the theme)."""
+    from lucy import paths, ui_settings
+    return ui_settings.load(paths.RUNTIME)
+
+
+@router.post("/api/ui/settings")
+async def ui_settings_post(request: Request, _=Depends(_api.verify_api_key)):
+    """{theme}: circuit | oilslick | glass | paper | minimal."""
+    from lucy import paths, ui_settings
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="send a JSON object")
+    try:
+        return ui_settings.save(paths.RUNTIME, body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.post("/api/llm/settings")
 async def llm_settings(request: Request, _ = Depends(_api.verify_api_key)):
     """Partial update: {model, temperature, reasoning, kv_cache}.

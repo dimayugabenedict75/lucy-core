@@ -38,20 +38,41 @@ def _m2_messages_created_index(conn: sqlite3.Connection) -> None:
 
 
 def _m3_messages_fts(conn: sqlite3.Connection) -> None:
-    """C3: full-text search over every chat message (FTS5, kept in step by triggers). If this SQLite has no FTS5 the
-    migration fails, is rolled back, and chat search falls back to a slower LIKE scan."""
+    """Superseded by migration 5. (It created the chat-search index as `messages_fts`, a name memory/history.py
+    already used for its own search table: on databases that had that table first, the triggers broke every delete of
+    a message with "SQL logic error", 2026-12-05.)"""
+    return
+
+
+CHAT_FTS = "chat_fts"                    # the chat-search index (C3); NOT messages_fts, which is memory/history.py's
+
+
+def create_chat_fts(conn: sqlite3.Connection) -> None:
+    """The full-text index over every chat message, kept in step by triggers (external content on messages.rowid)."""
     if "content" not in [r[1] for r in conn.execute("PRAGMA table_info(messages)")]:
         return                                              # not a chat database (tests use a bare table)
-    conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(content, content='messages', "
+    conn.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS {CHAT_FTS} USING fts5(content, content='messages', "
                  "content_rowid='rowid', tokenize='unicode61 remove_diacritics 2')")
-    conn.execute("CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN "
-                 "INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content); END")
-    conn.execute("CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN "
-                 "INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content); END")
-    conn.execute("CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF content ON messages BEGIN "
-                 "INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content); "
-                 "INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content); END")
-    conn.execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')")
+    conn.execute(f"CREATE TRIGGER IF NOT EXISTS {CHAT_FTS}_ai AFTER INSERT ON messages BEGIN "
+                 f"INSERT INTO {CHAT_FTS}(rowid, content) VALUES (new.rowid, new.content); END")
+    conn.execute(f"CREATE TRIGGER IF NOT EXISTS {CHAT_FTS}_ad AFTER DELETE ON messages BEGIN "
+                 f"INSERT INTO {CHAT_FTS}({CHAT_FTS}, rowid, content) VALUES ('delete', old.rowid, old.content); END")
+    conn.execute(f"CREATE TRIGGER IF NOT EXISTS {CHAT_FTS}_au AFTER UPDATE OF content ON messages BEGIN "
+                 f"INSERT INTO {CHAT_FTS}({CHAT_FTS}, rowid, content) VALUES ('delete', old.rowid, old.content); "
+                 f"INSERT INTO {CHAT_FTS}(rowid, content) VALUES (new.rowid, new.content); END")
+    conn.execute(f"INSERT INTO {CHAT_FTS}({CHAT_FTS}) VALUES ('rebuild')")
+
+
+def _m5_chat_fts(conn: sqlite3.Connection) -> None:
+    """Move the chat-search index to its own name. Drops migration 3's triggers (they wrote into whichever
+    `messages_fts` existed), drops migration 3's `messages_fts` only if it is the external-content one (history.py
+    makes its own again when it next searches), keeps history.py's table, then creates chat_fts."""
+    for t in ("messages_fts_ai", "messages_fts_ad", "messages_fts_au"):
+        conn.execute(f"DROP TRIGGER IF EXISTS {t}")
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'messages_fts'").fetchone()
+    if row and row[0] and "content='messages'" in row[0].replace('"', "'"):
+        conn.execute("DROP TABLE messages_fts")
+    create_chat_fts(conn)
 
 
 def _m4_sessions_pinned(conn: sqlite3.Connection) -> None:
@@ -61,11 +82,55 @@ def _m4_sessions_pinned(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
 
 
+def messages_have_ids(conn: sqlite3.Connection) -> bool:
+    """True when messages has its own `id INTEGER PRIMARY KEY` (an alias of rowid that VACUUM never renumbers)."""
+    return any(r[1] == "id" and r[5] == 1 and str(r[2]).upper() == "INTEGER"
+               for r in conn.execute("PRAGMA table_info(messages)"))
+
+
+def _m6_message_ids(conn: sqlite3.Connection) -> None:
+    """V5 B1: permanent message ids. messages had no INTEGER PRIMARY KEY, so VACUUM (dbcare --fix) could renumber its
+    rowids, and everything that points at a message by number (library refs, desk edits / checkpoints, search links,
+    the chat search index) would then point at the wrong one. Rebuild the table with `id INTEGER PRIMARY KEY` = the old
+    rowid (so every existing number stays valid), keep every column, default, index and trigger, and rebuild the chat
+    search index. The database was copied to runtime/backups/db/ before this runs (run())."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'").fetchone()
+    if not row or messages_have_ids(conn):
+        return
+    sql = row[0]
+    m = re.match(r"\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"'`\[]?messages[\"'`\]]?\s*\(", sql, re.I)
+    if not m:
+        raise RuntimeError("messages table definition not understood; left as it is")
+    new_sql = "CREATE TABLE messages_v6 (id INTEGER PRIMARY KEY, " + sql[m.end():]
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(messages)")]
+    keep = ", ".join(f'"{c}"' for c in cols)
+    others = conn.execute("SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'messages' "
+                          "AND type IN ('index', 'trigger') AND sql IS NOT NULL").fetchall()
+    for kind, name, _ in others:
+        conn.execute(f'DROP {kind.upper()} IF EXISTS "{name}"')
+    conn.execute(new_sql)
+    conn.execute(f"INSERT INTO messages_v6 (id, {keep}) SELECT rowid, {keep} FROM messages ORDER BY rowid")
+    n_old = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+    n_new = conn.execute("SELECT COUNT(*) FROM messages_v6").fetchone()[0]
+    if n_old != n_new:
+        raise RuntimeError(f"copied {n_new} of {n_old} messages; left as it is")
+    conn.execute("DROP TABLE messages")
+    conn.execute("ALTER TABLE messages_v6 RENAME TO messages")
+    for kind, name, ddl in others:
+        if name.startswith(CHAT_FTS + "_"):
+            continue                                          # create_chat_fts makes these again below
+        conn.execute(ddl)
+    if conn.execute(f"SELECT 1 FROM sqlite_master WHERE name = '{CHAT_FTS}'").fetchone():
+        create_chat_fts(conn)                                 # triggers + 'rebuild' (same rowids, but be sure)
+
+
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline", _m1_baseline),
     (2, "index messages(created_at)", _m2_messages_created_index),
     (3, "full-text index over messages (chat search)", _m3_messages_fts),
     (4, "sessions.pinned (pin a chat to the top)", _m4_sessions_pinned),
+    (5, "chat-search index renamed to chat_fts (fixes 'SQL logic error' on delete)", _m5_chat_fts),
+    (6, "permanent message ids (messages.id INTEGER PRIMARY KEY = the old rowid; VACUUM-safe)", _m6_message_ids),
 ]
 
 

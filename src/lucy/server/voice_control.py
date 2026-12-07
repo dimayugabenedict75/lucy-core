@@ -137,8 +137,10 @@ def start_voice():
                              f"(set LUCY_AUDIO_DIR / LUCY_AUDIO_EXE / LUCY_AUDIO_CONFIG)",
                 }
 
+        from lucy.server.speech_pipeline import audio_env
         _process = subprocess.Popen(
             LUCY_AUDIO_ARGS,
+            env=audio_env(),          # V5 A3: GGML_VK_QUEUE_PRIORITY=high (voice ahead of the chat model on the GPU)
             cwd=str(LUCY_AUDIO_DIR),  # ensures server.json relative paths resolve
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
