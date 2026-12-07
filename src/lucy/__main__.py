@@ -16,6 +16,9 @@
     update ZIP [--dry-run]        apply an update zip safely: backup, tests, automatic rollback (D5)
     update rollback | list        undo the last update / show past updates
     avatar [status|build|model F]  Lucy Avatar: what is missing, build it, copy a Live2D model in (V4)
+    voice-bench [--quick|--attach] measure the voice: speed, first-sound time, stutters (voice mode off first; V5 A1)
+    llama [status|fetch|bench|use TAG|rollback|speed]  newer llama.cpp side by side, measured (V5 A6)
+    audio [build|status]          rebuild the voice server (lucy_audio, C++) after a code change (V5 A2)
 """
 from __future__ import annotations
 
@@ -87,6 +90,15 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "avatar":
         from lucy import avatar_setup
         return avatar_setup.main(rest)
+    if cmd == "audio":
+        from lucy import audio_setup
+        return audio_setup.main(rest)
+    if cmd == "llama":
+        from lucy import llama_update
+        return llama_update.main(rest)
+    if cmd == "voice-bench":
+        from lucy import voice_bench
+        return voice_bench.main(rest)
     if cmd == "evals":
         from lucy import evals
         return evals.main(rest)

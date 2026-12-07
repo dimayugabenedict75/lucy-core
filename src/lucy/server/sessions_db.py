@@ -199,12 +199,53 @@ def _is_temp_session(session_id) -> bool:
 
 
 def _purge_temp_sessions() -> int:
-    with _api._db_lock:
-        ids = [r[0] for r in _api._conn.execute("SELECT session_id FROM sessions WHERE session_id LIKE ?",
-                                                (TEMP_PREFIX + "%",)).fetchall()]
-    for sid in ids:
-        _delete_session_db(sid)
-    return len(ids)
+    """Startup clean-up. Never stops Lucy from starting (2026-12-05: a broken search index made this crash startup)."""
+    try:
+        with _api._db_lock:
+            ids = [r[0] for r in _api._conn.execute("SELECT session_id FROM sessions WHERE session_id LIKE ?",
+                                                    (TEMP_PREFIX + "%",)).fetchall()]
+        for sid in ids:
+            _delete_session_db(sid)
+        return len(ids)
+    except Exception as e:                                          # noqa: BLE001
+        _api.logger.warning(f"temporary avatar chats not cleaned up: {e}")
+        return 0
+
+
+def _repair_search_index() -> str:
+    """The full-text index (chat_fts, db migration 5) can get out of step with the messages table (then every
+    delete or edit of a message fails with "SQL logic error"). Rebuild it from the table; if even that fails, drop it
+    and create it again from scratch. Chat search falls back to a slower scan while it is missing.
+    Call with _api._db_lock held. Returns "rebuilt" | "recreated" | "removed"."""
+    import sqlite3 as _sq
+    c = _api._conn
+    try:
+        c.rollback()
+    except _sq.Error:
+        pass
+    try:
+        c.execute("INSERT INTO chat_fts(chat_fts) VALUES('rebuild')")
+        c.commit()
+        return "rebuilt"
+    except _sq.Error:
+        c.rollback()
+    for stmt in ("DROP TRIGGER IF EXISTS messages_fts_ai", "DROP TRIGGER IF EXISTS messages_fts_ad",
+                 "DROP TRIGGER IF EXISTS messages_fts_au",          # migration 3's, should they still be there
+                 "DROP TRIGGER IF EXISTS chat_fts_ai", "DROP TRIGGER IF EXISTS chat_fts_ad",
+                 "DROP TRIGGER IF EXISTS chat_fts_au", "DROP TABLE IF EXISTS chat_fts"):
+        try:
+            c.execute(stmt)
+        except _sq.Error:
+            pass
+    c.commit()
+    try:
+        from lucy.server import db_migrate
+        db_migrate.create_chat_fts(c)
+        c.commit()
+        return "recreated"
+    except _sq.Error:
+        c.rollback()
+        return "removed"
 
 
 def _list_sessions_db(include_messages: bool = False, hide_empty: bool = False) -> dict:
@@ -231,10 +272,23 @@ def _list_sessions_db(include_messages: bool = False, hide_empty: bool = False) 
 
 
 def _delete_session_db(session_id: str) -> bool:
+    import sqlite3 as _sq
     with _api._db_lock:
-        cur = _api._conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
-        _api._conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-        _api._conn.commit()
+        for attempt in (1, 2):
+            try:
+                cur = _api._conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+                _api._conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+                _api._conn.commit()
+                break
+            except _sq.DatabaseError as e:                         # the search index is out of step: repair, retry once
+                try:
+                    _api._conn.rollback()
+                except _sq.Error:
+                    pass
+                if attempt == 2:
+                    raise
+                how = _repair_search_index()
+                _api.logger.warning(f"deleting a chat failed ({e}); chat search index {how}, trying again")
         deleted = cur.rowcount > 0
     _api._library.delete_session(session_id)       # drop cached files that only this session used
     return deleted
@@ -269,10 +323,10 @@ def _search_messages(query: str, limit: int = 20) -> dict:
                 raise ValueError("no searchable words")
             rows = _api._conn.execute(
                 "SELECT m.rowid AS mid, m.session_id, m.role, m.created_at, s.title, "
-                "snippet(messages_fts, 0, '[[', ']]', ' ... ', 14) AS snippet "
-                "FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid "
+                "snippet(chat_fts, 0, '[[', ']]', ' ... ', 14) AS snippet "
+                "FROM chat_fts JOIN messages m ON m.rowid = chat_fts.rowid "
                 "JOIN sessions s ON s.session_id = m.session_id "
-                "WHERE messages_fts MATCH ? ORDER BY m.rowid DESC LIMIT ?", (match, limit)).fetchall()
+                "WHERE chat_fts MATCH ? ORDER BY m.rowid DESC LIMIT ?", (match, limit)).fetchall()
         except Exception:                                              # no FTS5 table / odd query: plain scan
             mode = "like"
             like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"

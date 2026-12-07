@@ -35,8 +35,10 @@ def tool_search_schema(extra: str = "") -> dict:
     return t
 
 
-# Always in the prompt: read/write/edit files, memory, and the sticker (the persona uses it all the time).
-ALWAYS = ("read_local_file", "write_local_file", "edit_local_file", "remember", "recall_memory", "send_sticker")
+# Always in the prompt: read/write/edit files and memory. The sticker is NOT always shown any more (V5 B9, the user:
+# "only if necessary or she feels like it"): it comes in when the user talks about stickers / emoji / reactions, and
+# tool_search finds it any time.
+ALWAYS = ("read_local_file", "write_local_file", "edit_local_file", "remember", "recall_memory")
 
 _F = re.IGNORECASE
 # Office wording. A family fires on the noun alone (read) or on noun + intent verb (create / edit): the model then sees 2-4
@@ -69,6 +71,7 @@ FAMILIES: List[tuple] = [
     ("send", re.compile(r"\b(send|attach|share|upload|give me the file|download)\b", _F), ("send_file", "list_local_files", "find_file")),
     ("image", re.compile(r"\b(images?|pictures?|photos?|screenshots?|attached|diagram|logo|what(?:'s| is) in this)\b|"
                          r"\.(?:png|jpe?g|gif|webp|bmp)\b", _F), ("analyze_image",)),
+    ("sticker", re.compile(r"\b(stickers?|emoji|emojis|emoticons?|react(?:ion)?s?|meme)\b", _F), ("send_sticker",)),
     ("voice", re.compile(r"\b(say|speak|voice|read\s+(?:it\s+)?aloud|read\s+(?:it\s+)?out|tts|talk to me|out loud)\b", _F), ("send_tts",)),
     ("reminders", re.compile(r"\b(remind|reminders?|alarm|timer|schedule|follow[- ]?up|every\s+(?:day|week|morning|hour)|"
                              r"tomorrow|tonight|later|quiet hours|mute|check in|check-in)\b", _F),

@@ -306,22 +306,61 @@ def voice_speed(log_path: Path, last: int = 30) -> dict:
 
 @_check("Voice speed")
 def check_voice(ctx):
-    v = voice_speed(Path(ctx["runtime"]) / "logs" / "deltastream_chunks.log")
+    """V5 A1: the newest voice bench (.\\lucy.ps1 voice-bench) when there is one, else the live replies' log."""
     try:
         import sounddevice  # noqa: F401
         sd = True
     except Exception:                                           # noqa: BLE001 - also PortAudio missing
         sd = False
-    note = "" if sd else "; PC-speaker player off (pip install sounddevice)"
+    # Chat replies always play in the page (on the device you chat on); sounddevice only lets reminders speak
+    # on the PC speakers by themselves, so its absence is a note, not a warning.
+    note = "" if sd else "; reminders are not spoken aloud on the PC (optional: pip install sounddevice)"
+    from lucy import voice_bench
+    b = voice_bench.latest_summary(Path(ctx["runtime"]) / "logs" / "tts_bench")
+    if b:
+        busy = (f", chat model busy: {b['busy_rtf']} with {b['busy_stutters']} stutters"
+                if b.get("busy_rtf") is not None else "")
+        msg = (f"bench {b['when']} ({b['setting']}, {b['text']}): {b['rtf']} s per 1 s of audio, first sound "
+               f"{b['ttfb_ms']} ms, {b['stutters']} stutters{busy}{note}")
+        if b["stutters"] or (b.get("rtf") or 0) > 1.0:
+            return FAIL, msg, ("The voice stutters even with the GPU to itself: see 'GPU memory' above (full?), then run "
+                               "the bench again and send it to Claude.")
+        if (b.get("busy_stutters") or 0) > 0 or (b.get("rtf") or 0) > 0.85:
+            return WARN, msg, "Smooth alone, but tight while the chat model writes: expect a short pause right after she starts."
+        return PASS, msg, ""
+    v = voice_speed(Path(ctx["runtime"]) / "logs" / "deltastream_chunks.log")
     if not v["n"]:
-        return (PASS if sd else WARN), "no voice measured yet" + note, \
-            "" if sd else "Install sounddevice for the gapless PC-speaker player: .venv\\Scripts\\python.exe -m pip install sounddevice"
+        return PASS, "no voice measured yet (.\\lucy.ps1 voice-bench measures it)" + note, ""
     msg = f"median {v['median']} s per 1 s of audio over the last {v['n']} replies{note}"
     if v["median"] > 1.0:
-        return FAIL, msg, "The voice is made slower than it plays: GPU memory full? Try the 4B or a smaller chat context."
+        return FAIL, msg, ("The voice is made slower than it plays: see 'GPU memory' above (full?). Try the 4B or a "
+                           "smaller chat context.")
     if v["median"] > 0.8:
-        return WARN, msg, "Close to the limit: expect small gaps. GPU memory full? (Task Manager > GPU)"
-    return (PASS if sd else WARN), msg, "" if sd else "pip install sounddevice (gapless PC-speaker player)"
+        return WARN, msg, "Close to the limit: expect small gaps. Run .\\lucy.ps1 voice-bench and send the report to Claude."
+    return PASS, msg, ""
+
+
+LOW_GPU_MIB = 1500
+
+
+@_check("GPU memory")
+def check_gpu(ctx):
+    """V5 B7: free GPU memory and the programs holding the most of it (a game or a second model makes the voice
+    and the chat model slow, or makes a model fall back to the CPU)."""
+    from lucy import gpu_usage
+    dev = gpu_usage.device_memory()
+    top = gpu_usage.holders(gpu_usage.process_memory())
+    who = ", ".join(f"{h['name']} {h['mib']} MiB" for h in top) if top else ""
+    if not dev:
+        if who:
+            return PASS, f"programs using the GPU: {who}", ""
+        return PASS, "GPU memory not readable here (needs llama-server --list-devices)", ""
+    used = dev["total_mib"] - dev["free_mib"]
+    msg = f"{dev['name']}: {dev['free_mib']} of {dev['total_mib']} MiB free ({used} MiB used)" + (f"; biggest: {who}" if who else "")
+    if dev["free_mib"] < LOW_GPU_MIB:
+        return WARN, msg, ("Little GPU memory left: models load slower, may spill to system memory, and the voice can "
+                           "stutter. Close the biggest program above, or use the 4B / a smaller context.")
+    return PASS, msg, ""
 
 
 @_check("Lucy Avatar")
@@ -340,7 +379,7 @@ def check_avatar(ctx):
 
 CHECKS = [check_python, check_packages, check_key, check_bind, check_core, check_models, check_permissions,
           check_seal, check_audit, check_skills, check_pin, check_secrets, check_backups, check_disk, check_logs, check_databases, check_extras,
-          check_sandbox, check_voice, check_avatar]
+          check_sandbox, check_gpu, check_voice, check_avatar]
 
 
 def run_all(checks=None) -> list[dict]:

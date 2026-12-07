@@ -29,7 +29,9 @@ SYNONYMS = {
     "nodding": "nod", "yes": "nod", "no": "shake", "headshake": "shake", "waving": "wave", "hello": "wave",
     "bye": "wave", "hop": "bounce", "look away": "lookaway", "look_away": "lookaway",
 }
-_TAG = re.compile(r"\[\s*(emotion|gesture|emote|mood)\s*[:=]\s*([A-Za-z _\-]{1,24}?)\s*\]", re.IGNORECASE)
+# "sticker" too (V5 C): with the avatar open there are no stickers, and a sticker she writes out as text
+# ("[sticker:happy]") becomes that face instead of showing up in the chat.
+_TAG = re.compile(r"\[\s*(emotion|gesture|emote|mood|sticker)\s*[:=]\s*([A-Za-z _\-]{1,24}?)\s*\]", re.IGNORECASE)
 _MAX_TAG = 40                      # an "[" that does not close within this many characters is just text
 
 
@@ -44,7 +46,7 @@ def normalize(kind: str, name: str) -> Optional[str]:
 
 def _action(kind: str, name: str) -> Optional[dict]:
     kind = kind.lower()
-    if kind in ("emotion", "emote", "mood"):
+    if kind in ("emotion", "emote", "mood", "sticker"):
         n = normalize("emotion", name)
         return {"emotion": n} if n else None
     n = normalize("gesture", name)

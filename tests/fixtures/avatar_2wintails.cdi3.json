@@ -1,0 +1,1362 @@
+{
+ "Version": 3,
+ "Parameters": [
+  {
+   "Id": "ParamWatermark",
+   "GroupId": "",
+   "Name": "Slide me!"
+  },
+  {
+   "Id": "ParamSkinNat",
+   "GroupId": "ParamGroup7",
+   "Name": "Easy Skin Tone Slider"
+  },
+  {
+   "Id": "ParamPalePalms",
+   "GroupId": "ParamGroup7",
+   "Name": "Palm Skin"
+  },
+  {
+   "Id": "ParamTip1",
+   "GroupId": "ParamGroup7",
+   "Name": "+ Tip 1 +"
+  },
+  {
+   "Id": "ParamSkinSaturation",
+   "GroupId": "ParamGroup7",
+   "Name": "Skin Saturation"
+  },
+  {
+   "Id": "ParamSkinBrightness",
+   "GroupId": "ParamGroup7",
+   "Name": "Skin Brightness"
+  },
+  {
+   "Id": "ParamSkinHue",
+   "GroupId": "ParamGroup7",
+   "Name": "Skin Hue"
+  },
+  {
+   "Id": "ParamDivider1",
+   "GroupId": "",
+   "Name": "-----HAIR-----"
+  },
+  {
+   "Id": "ParamHairHue",
+   "GroupId": "ParamGroup28",
+   "Name": "Hair Hue"
+  },
+  {
+   "Id": "ParamHairSaturation",
+   "GroupId": "ParamGroup28",
+   "Name": "Hair Saturation"
+  },
+  {
+   "Id": "ParamHairBrightness",
+   "GroupId": "ParamGroup28",
+   "Name": "Hair Brightness"
+  },
+  {
+   "Id": "ParamHairShadowTint",
+   "GroupId": "ParamGroup28",
+   "Name": "Hair Shadow Tint (for reddish hair)"
+  },
+  {
+   "Id": "ParamTip2",
+   "GroupId": "ParamGroup28",
+   "Name": "+ Tip 2 +"
+  },
+  {
+   "Id": "ParamFringeTypeStraight",
+   "GroupId": "ParamGroup29",
+   "Name": "Fringe Type (Straight)"
+  },
+  {
+   "Id": "ParamFringeTypeStraight2",
+   "GroupId": "ParamGroup29",
+   "Name": "Fringe Type (Straight)2"
+  },
+  {
+   "Id": "ParamFringeTypeStraight3",
+   "GroupId": "ParamGroup29",
+   "Name": "Fringe Type (Straight)3"
+  },
+  {
+   "Id": "ParamFringeLength",
+   "GroupId": "ParamGroup29",
+   "Name": "Fringe Length"
+  },
+  {
+   "Id": "ParamBangsTypeStraight",
+   "GroupId": "ParamGroup29",
+   "Name": "Bangs Type (Straight)"
+  },
+  {
+   "Id": "ParamBangsLengthL",
+   "GroupId": "ParamGroup29",
+   "Name": "Bangs Length L"
+  },
+  {
+   "Id": "ParamHairAccBangL1",
+   "GroupId": "ParamGroup25",
+   "Name": "Hair Acc - Bangs L1"
+  },
+  {
+   "Id": "ParamHairAccBangL1X",
+   "GroupId": "ParamGroup25",
+   "Name": "Position (X)"
+  },
+  {
+   "Id": "ParamHairAccBangL1Y",
+   "GroupId": "ParamGroup25",
+   "Name": "Position (Y)"
+  },
+  {
+   "Id": "ParamHairAccBangL1Size",
+   "GroupId": "ParamGroup25",
+   "Name": "Size"
+  },
+  {
+   "Id": "ParamHairAccBangR1",
+   "GroupId": "ParamGroup25",
+   "Name": "Hair Acc - Bangs R1"
+  },
+  {
+   "Id": "ParamHairAccBangR1X",
+   "GroupId": "ParamGroup25",
+   "Name": "Position (X)"
+  },
+  {
+   "Id": "ParamCowlick1",
+   "GroupId": "ParamGroup32",
+   "Name": "Cowlick Hair 1"
+  },
+  {
+   "Id": "ParamCowlick2",
+   "GroupId": "ParamGroup32",
+   "Name": "Cowlick Hair 2"
+  },
+  {
+   "Id": "ParamCowlick2Size",
+   "GroupId": "ParamGroup32",
+   "Name": "Cowlick Hair 2 Size"
+  },
+  {
+   "Id": "ParamSideBraids",
+   "GroupId": "ParamGroup32",
+   "Name": "Side Braids"
+  },
+  {
+   "Id": "ParamSideHairTypeL",
+   "GroupId": "ParamGroup32",
+   "Name": "Side Hair Type L"
+  },
+  {
+   "Id": "ParamSideHairTypeR",
+   "GroupId": "ParamGroup32",
+   "Name": "Side Hair Type R"
+  },
+  {
+   "Id": "ParamHairBackTypeWavy",
+   "GroupId": "ParamGroup27",
+   "Name": "Hair Back Type (Wavy)"
+  },
+  {
+   "Id": "ParamHairBackLength",
+   "GroupId": "ParamGroup27",
+   "Name": "Length (Wavy)"
+  },
+  {
+   "Id": "ParamHairBackTypeStraight",
+   "GroupId": "ParamGroup27",
+   "Name": "Hair Back Type (Straight)"
+  },
+  {
+   "Id": "ParamHairBackLength2",
+   "GroupId": "ParamGroup27",
+   "Name": "Length (Straight)"
+  },
+  {
+   "Id": "ParamHairBackTypeSpiky",
+   "GroupId": "ParamGroup27",
+   "Name": "Hair Back Type (Spiky)"
+  },
+  {
+   "Id": "ParamHairBackLength3",
+   "GroupId": "ParamGroup27",
+   "Name": "Length (Spiky)"
+  },
+  {
+   "Id": "ParamFringeTypeCurly",
+   "GroupId": "ParamGroup4",
+   "Name": "Hair Front Type  (Curly)"
+  },
+  {
+   "Id": "ParamHairFrontLengthCurly",
+   "GroupId": "ParamGroup4",
+   "Name": "Front Length (Curly)"
+  },
+  {
+   "Id": "ParamTiedType2",
+   "GroupId": "ParamGroup4",
+   "Name": "Hair Back Type (Curly)"
+  },
+  {
+   "Id": "ParamSpacebunBows",
+   "GroupId": "ParamGroup4",
+   "Name": "Bows (Spacebuns)"
+  },
+  {
+   "Id": "ParamHairBackLengthCurly",
+   "GroupId": "ParamGroup4",
+   "Name": "Back Length (Curly)"
+  },
+  {
+   "Id": "ParamAfro",
+   "GroupId": "ParamGroup4",
+   "Name": "Hair Type Afro"
+  },
+  {
+   "Id": "ParamMiniPigtailL",
+   "GroupId": "ParamGroup26",
+   "Name": "Mini Pigtail L"
+  },
+  {
+   "Id": "ParamMiniPigtailR",
+   "GroupId": "ParamGroup26",
+   "Name": "Mini Pigtail R"
+  },
+  {
+   "Id": "ParamSmallPigtailL",
+   "GroupId": "ParamGroup26",
+   "Name": "Small Pigtail L"
+  },
+  {
+   "Id": "ParamSmallPigtailR",
+   "GroupId": "ParamGroup26",
+   "Name": "Small Pigtail R"
+  },
+  {
+   "Id": "ParamPigtailLength",
+   "GroupId": "ParamGroup26",
+   "Name": "Pigtail Length"
+  },
+  {
+   "Id": "ParamPigtailAngle",
+   "GroupId": "ParamGroup26",
+   "Name": "Pigtail Angle"
+  },
+  {
+   "Id": "ParamBigHairBow",
+   "GroupId": "ParamGroup24",
+   "Name": "Big Hair Bow"
+  },
+  {
+   "Id": "ParamBigHairBowPosition",
+   "GroupId": "ParamGroup24",
+   "Name": "Big Hair Bow Position"
+  },
+  {
+   "Id": "ParamHairbandType",
+   "GroupId": "ParamGroup24",
+   "Name": "Hairband Type"
+  },
+  {
+   "Id": "ParamHairbandPosition",
+   "GroupId": "ParamGroup24",
+   "Name": "Hairband Position"
+  },
+  {
+   "Id": "ParamMaidHeadband",
+   "GroupId": "ParamGroup24",
+   "Name": "Maid Headband"
+  },
+  {
+   "Id": "ParamBald",
+   "GroupId": "ParamGroup24",
+   "Name": "Bald"
+  },
+  {
+   "Id": "ParamDivider2",
+   "GroupId": "",
+   "Name": "-----ANIMAL EARS-----"
+  },
+  {
+   "Id": "ParamAnimalEarType",
+   "GroupId": "ParamGroup11",
+   "Name": "Animal Ear Type"
+  },
+  {
+   "Id": "ParamAnimalEarSize",
+   "GroupId": "ParamGroup11",
+   "Name": "Animal Ear Size"
+  },
+  {
+   "Id": "ParamAnimalEarAngle",
+   "GroupId": "ParamGroup11",
+   "Name": "Animal Ear Angle"
+  },
+  {
+   "Id": "ParamAnimalEarFluff",
+   "GroupId": "ParamGroup11",
+   "Name": "Animal Ear Fluff"
+  },
+  {
+   "Id": "ParamEarLop",
+   "GroupId": "ParamGroup11",
+   "Name": "Ears - Lop"
+  },
+  {
+   "Id": "ParamAnimalEarSizeLop",
+   "GroupId": "ParamGroup11",
+   "Name": "Animal Ear Size (Lop)"
+  },
+  {
+   "Id": "ParamHornsForehead",
+   "GroupId": "ParamGroup22",
+   "Name": "Horns - Forehead"
+  },
+  {
+   "Id": "ParamHornY2",
+   "GroupId": "ParamGroup22",
+   "Name": "Horn Position Y (Forehead)"
+  },
+  {
+   "Id": "ParamHornX2",
+   "GroupId": "ParamGroup22",
+   "Name": "Horn Position X (Forehead)"
+  },
+  {
+   "Id": "ParamUnicornHorn",
+   "GroupId": "ParamGroup22",
+   "Name": "Horns - Unicorn"
+  },
+  {
+   "Id": "ParamUnicornLength",
+   "GroupId": "ParamGroup22",
+   "Name": "Length (Unicorn)"
+  },
+  {
+   "Id": "ParamUnicornRam",
+   "GroupId": "ParamGroup22",
+   "Name": "Horns - Ram"
+  },
+  {
+   "Id": "ParamDivider3",
+   "GroupId": "",
+   "Name": "-----WINGS/TAILS-----"
+  },
+  {
+   "Id": "ParamWingType",
+   "GroupId": "ParamGroup23",
+   "Name": "Wing Type"
+  },
+  {
+   "Id": "ParamWingSize",
+   "GroupId": "ParamGroup23",
+   "Name": "Wing Size"
+  },
+  {
+   "Id": "ParamWingPosition",
+   "GroupId": "ParamGroup23",
+   "Name": "Wing Position"
+  },
+  {
+   "Id": "ParamTailType",
+   "GroupId": "ParamGroup17",
+   "Name": "Tail Type"
+  },
+  {
+   "Id": "ParamTailUp",
+   "GroupId": "ParamGroup17",
+   "Name": "Tail Up"
+  },
+  {
+   "Id": "ParamTailSize",
+   "GroupId": "ParamGroup17",
+   "Name": "Tail Size"
+  },
+  {
+   "Id": "ParamTailPattern",
+   "GroupId": "ParamGroup17",
+   "Name": "Big Cat Tail Pattern"
+  },
+  {
+   "Id": "ParamTip4",
+   "GroupId": "ParamGroup17",
+   "Name": "+ Tip 4 +"
+  },
+  {
+   "Id": "ParamTailHue1",
+   "GroupId": "ParamGroup17",
+   "Name": "Tail Hue 1"
+  },
+  {
+   "Id": "ParamDivider4",
+   "GroupId": "",
+   "Name": "-----BODY-----"
+  },
+  {
+   "Id": "ParamBoobType",
+   "GroupId": "ParamGroup10",
+   "Name": "Boob Size"
+  },
+  {
+   "Id": "ParamBoobPhysics",
+   "GroupId": "ParamGroup10",
+   "Name": "Boob Physics"
+  },
+  {
+   "Id": "ParamShoulderSize",
+   "GroupId": "ParamGroup10",
+   "Name": "Shoulder Size"
+  },
+  {
+   "Id": "ParamWaistSize",
+   "GroupId": "ParamGroup10",
+   "Name": "Waist Size"
+  },
+  {
+   "Id": "ParamHipSize",
+   "GroupId": "ParamGroup10",
+   "Name": "Hip Size"
+  },
+  {
+   "Id": "ParamArmSize",
+   "GroupId": "ParamGroup10",
+   "Name": "Arm Size"
+  },
+  {
+   "Id": "ParamHeadSize",
+   "GroupId": "ParamGroup30",
+   "Name": "Head Size"
+  },
+  {
+   "Id": "ParamNeckLength",
+   "GroupId": "ParamGroup30",
+   "Name": "Neck Length"
+  },
+  {
+   "Id": "ParamFaceShape",
+   "GroupId": "ParamGroup30",
+   "Name": "Face Shape"
+  },
+  {
+   "Id": "ParamJawShape",
+   "GroupId": "ParamGroup30",
+   "Name": "Jaw Shape"
+  },
+  {
+   "Id": "ParamNoseY",
+   "GroupId": "ParamGroup30",
+   "Name": "Nose Y"
+  },
+  {
+   "Id": "ParamNoseType",
+   "GroupId": "ParamGroup30",
+   "Name": "Nose Type"
+  },
+  {
+   "Id": "ParamDivider5",
+   "GroupId": "",
+   "Name": "-----FACE-----"
+  },
+  {
+   "Id": "ParamEyePositionY",
+   "GroupId": "ParamGroup20",
+   "Name": "Eye Position Y"
+  },
+  {
+   "Id": "ParamEyePositionX",
+   "GroupId": "ParamGroup20",
+   "Name": "Eye Distance"
+  },
+  {
+   "Id": "ParamEyeSizeY",
+   "GroupId": "ParamGroup20",
+   "Name": "Eye Size Y"
+  },
+  {
+   "Id": "ParamEyeSizeX",
+   "GroupId": "ParamGroup20",
+   "Name": "Eye Size X"
+  },
+  {
+   "Id": "ParamEyeTilt",
+   "GroupId": "ParamGroup20",
+   "Name": "Eye Tilt"
+  },
+  {
+   "Id": "ParamEyeShape1",
+   "GroupId": "ParamGroup20",
+   "Name": "Eye Shape 1"
+  },
+  {
+   "Id": "ParamEyebrowType",
+   "GroupId": "ParamGroup31",
+   "Name": "Eyebrow Type"
+  },
+  {
+   "Id": "ParamBrowThickness",
+   "GroupId": "ParamGroup31",
+   "Name": "Eyebrow Thickness"
+  },
+  {
+   "Id": "ParamBrowHeight",
+   "GroupId": "ParamGroup31",
+   "Name": "Eyebrow Height"
+  },
+  {
+   "Id": "ParamEyebrowAngle",
+   "GroupId": "ParamGroup31",
+   "Name": "Eyebrow Angle"
+  },
+  {
+   "Id": "ParamEyebrowPositionX",
+   "GroupId": "ParamGroup31",
+   "Name": "Eyebrow Distance"
+  },
+  {
+   "Id": "ParamGlassesRound",
+   "GroupId": "ParamGroup33",
+   "Name": "Glasses (Round)"
+  },
+  {
+   "Id": "ParamGlassesLensShape",
+   "GroupId": "ParamGroup33",
+   "Name": "Glasses Lens Shape"
+  },
+  {
+   "Id": "ParamGlassesSquare",
+   "GroupId": "ParamGroup33",
+   "Name": "Glasses (Square)"
+  },
+  {
+   "Id": "ParamGlassesHeight",
+   "GroupId": "ParamGroup33",
+   "Name": "Glasses Height"
+  },
+  {
+   "Id": "ParamGlassesWidth",
+   "GroupId": "ParamGroup33",
+   "Name": "Glasses Width"
+  },
+  {
+   "Id": "ParamGlassesPosition",
+   "GroupId": "ParamGroup33",
+   "Name": "Glasses Position"
+  },
+  {
+   "Id": "ParamBlush",
+   "GroupId": "ParamGroup34",
+   "Name": "Blush"
+  },
+  {
+   "Id": "ParamLipstick",
+   "GroupId": "ParamGroup34",
+   "Name": "Lower Lipstick"
+  },
+  {
+   "Id": "ParamLipstickHL",
+   "GroupId": "ParamGroup34",
+   "Name": "Lipstick Highlight"
+  },
+  {
+   "Id": "ParamUpperLipstick",
+   "GroupId": "ParamGroup34",
+   "Name": "Upper Lipstick"
+  },
+  {
+   "Id": "ParamLipstickHue",
+   "GroupId": "ParamGroup34",
+   "Name": "Lipstick Hue"
+  },
+  {
+   "Id": "ParamLipstickBrightness",
+   "GroupId": "ParamGroup34",
+   "Name": "Lipstick Brightness"
+  },
+  {
+   "Id": "ParamMoleL",
+   "GroupId": "ParamGroup12",
+   "Name": "Mole L"
+  },
+  {
+   "Id": "ParamMoleR",
+   "GroupId": "ParamGroup12",
+   "Name": "Mole R"
+  },
+  {
+   "Id": "ParamFreckles",
+   "GroupId": "ParamGroup12",
+   "Name": "Freckles"
+  },
+  {
+   "Id": "ParamPiercingTongue",
+   "GroupId": "ParamGroup12",
+   "Name": "Piercing - Tongue"
+  },
+  {
+   "Id": "ParamPiercingBridge",
+   "GroupId": "ParamGroup12",
+   "Name": "Piercing - Bridge"
+  },
+  {
+   "Id": "ParamPiercingDermalL",
+   "GroupId": "ParamGroup12",
+   "Name": "Piercing - Dermal L"
+  },
+  {
+   "Id": "ParamSkinFangL",
+   "GroupId": "ParamGroup35",
+   "Name": "Skin Fang L"
+  },
+  {
+   "Id": "ParamSkinFangsR",
+   "GroupId": "ParamGroup35",
+   "Name": "Skin Fangs R"
+  },
+  {
+   "Id": "ParamUpperTeeth",
+   "GroupId": "ParamGroup35",
+   "Name": "Upper Teeth"
+  },
+  {
+   "Id": "ParamLowerTeeth",
+   "GroupId": "ParamGroup35",
+   "Name": "Lower Teeth"
+  },
+  {
+   "Id": "ParamTip5",
+   "GroupId": "ParamGroup35",
+   "Name": "+ Tip 5 +"
+  },
+  {
+   "Id": "ParamUpperTeethShark",
+   "GroupId": "ParamGroup35",
+   "Name": "Shark Upper Teeth"
+  },
+  {
+   "Id": "ParamShirtType",
+   "GroupId": "ParamGroup14",
+   "Name": "Shirt Type"
+  },
+  {
+   "Id": "ParamCollarType",
+   "GroupId": "ParamGroup14",
+   "Name": "Collar Type"
+  },
+  {
+   "Id": "ParamChestBowSize",
+   "GroupId": "ParamGroup14",
+   "Name": "Collar Bow Size"
+  },
+  {
+   "Id": "ParamShirtType2",
+   "GroupId": "ParamGroup14",
+   "Name": "T-shirt Type"
+  },
+  {
+   "Id": "ParamTshirtWidth",
+   "GroupId": "ParamGroup14",
+   "Name": "T-shirt Width"
+  },
+  {
+   "Id": "ParamTshirtLength",
+   "GroupId": "ParamGroup14",
+   "Name": "T-shirt Length"
+  },
+  {
+   "Id": "ParamTummyShading",
+   "GroupId": "ParamGroup36",
+   "Name": "Tummy Shading"
+  },
+  {
+   "Id": "ParamSkirtType",
+   "GroupId": "ParamGroup36",
+   "Name": "Skirt Type"
+  },
+  {
+   "Id": "ParamLongSkirtType",
+   "GroupId": "ParamGroup36",
+   "Name": "Long Skirt Type"
+  },
+  {
+   "Id": "ParamOverskirtType",
+   "GroupId": "ParamGroup36",
+   "Name": "Overskirt Type"
+  },
+  {
+   "Id": "ParamPantsType",
+   "GroupId": "ParamGroup36",
+   "Name": "Pants Type"
+  },
+  {
+   "Id": "ParamSkirtHue",
+   "GroupId": "ParamGroup36",
+   "Name": "Idol Skirt Hue"
+  },
+  {
+   "Id": "ParamSleeveType",
+   "GroupId": "ParamGroup9",
+   "Name": "Sleeve Type"
+  },
+  {
+   "Id": "ParamSleeveType2",
+   "GroupId": "ParamGroup9",
+   "Name": "Sleeve Type2"
+  },
+  {
+   "Id": "ParamTuckInSleeves1",
+   "GroupId": "ParamGroup9",
+   "Name": "Tuck in sleeves (Upper)"
+  },
+  {
+   "Id": "ParamTuckInSleeves2",
+   "GroupId": "ParamGroup9",
+   "Name": "Tuck in sleeves (Lower)"
+  },
+  {
+   "Id": "ParamTip7",
+   "GroupId": "ParamGroup9",
+   "Name": "+ Tip 7 +"
+  },
+  {
+   "Id": "ParamArmWarmers",
+   "GroupId": "ParamGroup9",
+   "Name": "Arm Warmers"
+  },
+  {
+   "Id": "ParamCardiganType",
+   "GroupId": "ParamGroup19",
+   "Name": "Cardigan Type"
+  },
+  {
+   "Id": "ParamCardiganWidth",
+   "GroupId": "ParamGroup19",
+   "Name": "Cardigan Width"
+  },
+  {
+   "Id": "ParamCardiganLength",
+   "GroupId": "ParamGroup19",
+   "Name": "Cardigan Length"
+  },
+  {
+   "Id": "ParamHoodieType",
+   "GroupId": "ParamGroup19",
+   "Name": "Hoodie Type"
+  },
+  {
+   "Id": "ParamHoodieStrings",
+   "GroupId": "ParamGroup19",
+   "Name": "Hoodie Strings"
+  },
+  {
+   "Id": "ParamHoodieLacing",
+   "GroupId": "ParamGroup19",
+   "Name": "Hoodie Lacing"
+  },
+  {
+   "Id": "ParamShoeType",
+   "GroupId": "ParamGroup18",
+   "Name": "Shoe Type"
+  },
+  {
+   "Id": "Paramtuckpants",
+   "GroupId": "ParamGroup18",
+   "Name": "Tuck pants into boots"
+  },
+  {
+   "Id": "ParamShoeSole",
+   "GroupId": "ParamGroup18",
+   "Name": "Shoe Sole"
+  },
+  {
+   "Id": "ParamThighbandTypeL",
+   "GroupId": "ParamGroup18",
+   "Name": "Thighband Type L"
+  },
+  {
+   "Id": "ParamThighbandTypeR",
+   "GroupId": "ParamGroup18",
+   "Name": "Thighband Type R"
+  },
+  {
+   "Id": "ParamLegwarmerL",
+   "GroupId": "ParamGroup18",
+   "Name": "Legwarmer L"
+  },
+  {
+   "Id": "BodyXRevToggle",
+   "GroupId": "ParamGroup5",
+   "Name": "Reverse Body Direction (X)"
+  },
+  {
+   "Id": "BodyXRevToggle2",
+   "GroupId": "ParamGroup5",
+   "Name": "Reverse Body Direction (Z)"
+  },
+  {
+   "Id": "ParamArmWavingL",
+   "GroupId": "ParamGroup5",
+   "Name": "Arm L - Waving Toggle"
+  },
+  {
+   "Id": "ParamArmsGamingToggle",
+   "GroupId": "ParamGroup5",
+   "Name": "Arms - Gaming Toggle"
+  },
+  {
+   "Id": "ParamArmLDefault",
+   "GroupId": "ParamGroup5",
+   "Name": "Arm L - Default"
+  },
+  {
+   "Id": "ParamArmRDefault",
+   "GroupId": "ParamGroup5",
+   "Name": "Arm R - Default"
+  },
+  {
+   "Id": "ParamControllerL1",
+   "GroupId": "ParamGroup37",
+   "Name": "Controller L1"
+  },
+  {
+   "Id": "ParamControllerL2",
+   "GroupId": "ParamGroup37",
+   "Name": "Controller L2"
+  },
+  {
+   "Id": "ParamControllerR1",
+   "GroupId": "ParamGroup37",
+   "Name": "Controller R1"
+  },
+  {
+   "Id": "ParamControllerR2",
+   "GroupId": "ParamGroup37",
+   "Name": "Controller R2"
+  },
+  {
+   "Id": "ParamControllerButtonL",
+   "GroupId": "ParamGroup37",
+   "Name": "Controller Button L"
+  },
+  {
+   "Id": "ParamControllerButtonR",
+   "GroupId": "ParamGroup37",
+   "Name": "Controller Button R"
+  },
+  {
+   "Id": "ParamMouthOpenY",
+   "GroupId": "ParamGroup",
+   "Name": "Mouth Open (tracking)"
+  },
+  {
+   "Id": "ParamMouthForm",
+   "GroupId": "ParamGroup",
+   "Name": "Mouth Form (tracking)"
+  },
+  {
+   "Id": "ParamAngryMouth",
+   "GroupId": "ParamGroup",
+   "Name": "Angry Mouth (toggle)"
+  },
+  {
+   "Id": "CheekPuff",
+   "GroupId": "ParamGroup",
+   "Name": "CheekPuff (tracking)"
+  },
+  {
+   "Id": "ParamJawOpen",
+   "GroupId": "ParamGroup",
+   "Name": "Jaw Open CTRL (tracking)"
+  },
+  {
+   "Id": "ParamJawOpen2",
+   "GroupId": "ParamGroup",
+   "Name": "Jaw Open (tracking)"
+  },
+  {
+   "Id": "ParamTearRoll1",
+   "GroupId": "ParamGroup16",
+   "Name": "Tear Roll 1 (do not edit)"
+  },
+  {
+   "Id": "ParamTearRoll2",
+   "GroupId": "ParamGroup16",
+   "Name": "Tear Roll 2 (do not edit)"
+  },
+  {
+   "Id": "ParamDizzyRotation",
+   "GroupId": "ParamGroup16",
+   "Name": "Dizzy Rotation (do not edit)"
+  },
+  {
+   "Id": "ParamAngleX3",
+   "GroupId": "ParamGroup3",
+   "Name": "Angle X AUG"
+  },
+  {
+   "Id": "ParamAngleYAUG",
+   "GroupId": "ParamGroup3",
+   "Name": "Angle Y AUG"
+  },
+  {
+   "Id": "ParamAngleX",
+   "GroupId": "ParamGroup3",
+   "Name": "Angle X (tracking)"
+  },
+  {
+   "Id": "ParamAngleY",
+   "GroupId": "ParamGroup3",
+   "Name": "Angle Y (tracking)"
+  },
+  {
+   "Id": "ParamAngleZ",
+   "GroupId": "ParamGroup3",
+   "Name": "Angle Z (tracking)"
+  },
+  {
+   "Id": "ParamAngleZAUG",
+   "GroupId": "ParamGroup3",
+   "Name": "Angle Z AUG"
+  },
+  {
+   "Id": "ParamWavingCTRL",
+   "GroupId": "ParamGroup8",
+   "Name": "Waving CTRL (do not edit)"
+  },
+  {
+   "Id": "ParamWavingArm",
+   "GroupId": "ParamGroup8",
+   "Name": "Waving Arm"
+  },
+  {
+   "Id": "ParamWavingElbow",
+   "GroupId": "ParamGroup8",
+   "Name": "Waving Elbow"
+  },
+  {
+   "Id": "ParamWavingWrist",
+   "GroupId": "ParamGroup8",
+   "Name": "Waving Wrist"
+  },
+  {
+   "Id": "ParamWavingSleeve",
+   "GroupId": "ParamGroup8",
+   "Name": "Waving Sleeve"
+  },
+  {
+   "Id": "ParamArmL",
+   "GroupId": "ParamGroup8",
+   "Name": "Arm L"
+  },
+  {
+   "Id": "ParamHaloZ",
+   "GroupId": "ParamGroup2",
+   "Name": "Halo Z"
+  },
+  {
+   "Id": "ParamEarringL",
+   "GroupId": "ParamGroup2",
+   "Name": "Earring L"
+  },
+  {
+   "Id": "ParamEarringR",
+   "GroupId": "ParamGroup2",
+   "Name": "Earring R"
+  },
+  {
+   "Id": "ParamNeckBell1",
+   "GroupId": "ParamGroup2",
+   "Name": "Neck Bell 1"
+  },
+  {
+   "Id": "ParamNeckBell2",
+   "GroupId": "ParamGroup2",
+   "Name": "Neck Bell 2"
+  },
+  {
+   "Id": "ParamJacketString1",
+   "GroupId": "ParamGroup2",
+   "Name": "Jacket String 1"
+  },
+  {
+   "Id": "ParamHairX1",
+   "GroupId": "ParamGroup6",
+   "Name": "Hair X1 (physics)"
+  },
+  {
+   "Id": "ParamHairX2",
+   "GroupId": "ParamGroup6",
+   "Name": "Hair X2 (physics)"
+  },
+  {
+   "Id": "ParamHairY1",
+   "GroupId": "ParamGroup6",
+   "Name": "Hair Y1 (physics)"
+  },
+  {
+   "Id": "ParamHairY2",
+   "GroupId": "ParamGroup6",
+   "Name": "Hair Y2 (physics)"
+  },
+  {
+   "Id": "ParamHairB1",
+   "GroupId": "ParamGroup6",
+   "Name": "Hair 1 (physics)"
+  },
+  {
+   "Id": "ParamHairB2",
+   "GroupId": "ParamGroup6",
+   "Name": "Hair 2 (physics)"
+  },
+  {
+   "Id": "ParamEarTwist",
+   "GroupId": "ParamGroup21",
+   "Name": "Ear Twist"
+  },
+  {
+   "Id": "ParamEarL1",
+   "GroupId": "ParamGroup21",
+   "Name": "Ear L1"
+  },
+  {
+   "Id": "ParamEarL2",
+   "GroupId": "ParamGroup21",
+   "Name": "Ear L2"
+  },
+  {
+   "Id": "ParamEarR1",
+   "GroupId": "ParamGroup21",
+   "Name": "Ear R1"
+  },
+  {
+   "Id": "ParamEarR2",
+   "GroupId": "ParamGroup21",
+   "Name": "Ear R2"
+  },
+  {
+   "Id": "ParamWingPhys1",
+   "GroupId": "ParamGroup21",
+   "Name": "Wing phys 1"
+  },
+  {
+   "Id": "ParamTailSlowCTRL",
+   "GroupId": "ParamGroup15",
+   "Name": "Tail (Slow) CTRL  (do not edit)"
+  },
+  {
+   "Id": "ParamTailFastCTRL",
+   "GroupId": "ParamGroup15",
+   "Name": "Tail (Fast) CTRL  (do not edit)"
+  },
+  {
+   "Id": "ParamTailMode",
+   "GroupId": "ParamGroup15",
+   "Name": "Tail Mode"
+  },
+  {
+   "Id": "ParamTailX",
+   "GroupId": "ParamGroup15",
+   "Name": "Tail X"
+  },
+  {
+   "Id": "Param_TailCurve",
+   "GroupId": "ParamGroup15",
+   "Name": "Tail Curve (Down)"
+  },
+  {
+   "Id": "Param_TailCurve2",
+   "GroupId": "ParamGroup15",
+   "Name": "Tail Curve (Up)"
+  },
+  {
+   "Id": "transfer",
+   "GroupId": "ParamGroup13",
+   "Name": "transfer (X)"
+  },
+  {
+   "Id": "transfer2",
+   "GroupId": "ParamGroup13",
+   "Name": "correct (X)"
+  },
+  {
+   "Id": "transfer3",
+   "GroupId": "ParamGroup13",
+   "Name": "transfer (Z)"
+  },
+  {
+   "Id": "transfer4",
+   "GroupId": "ParamGroup13",
+   "Name": "correct (Z)"
+  },
+  {
+   "Id": "ParamBodyAngleX",
+   "GroupId": "ParamGroup13",
+   "Name": "Body X (tracking)"
+  },
+  {
+   "Id": "ParamBodyAngleY",
+   "GroupId": "ParamGroup13",
+   "Name": "Body Y POS (tracking)"
+  }
+ ],
+ "ParameterGroups": [
+  {
+   "Id": "ParamGroup7",
+   "GroupId": "",
+   "Name": "Skin Tone"
+  },
+  {
+   "Id": "ParamGroup28",
+   "GroupId": "",
+   "Name": "Hair Colour"
+  },
+  {
+   "Id": "ParamGroup29",
+   "GroupId": "",
+   "Name": "Hair - Front"
+  },
+  {
+   "Id": "ParamGroup25",
+   "GroupId": "",
+   "Name": "Hair - Hairclips"
+  },
+  {
+   "Id": "ParamGroup32",
+   "GroupId": "",
+   "Name": "Hair - Sides"
+  },
+  {
+   "Id": "ParamGroup27",
+   "GroupId": "",
+   "Name": "Hair - Back"
+  },
+  {
+   "Id": "ParamGroup4",
+   "GroupId": "",
+   "Name": "Hair - Curly"
+  },
+  {
+   "Id": "ParamGroup26",
+   "GroupId": "",
+   "Name": "Hair - Pigtails/Buns/Ahoge"
+  },
+  {
+   "Id": "ParamGroup24",
+   "GroupId": "",
+   "Name": "Hair - Accessories"
+  },
+  {
+   "Id": "ParamGroup11",
+   "GroupId": "",
+   "Name": "Animal Ears"
+  },
+  {
+   "Id": "ParamGroup22",
+   "GroupId": "",
+   "Name": "Horns"
+  },
+  {
+   "Id": "ParamGroup23",
+   "GroupId": "",
+   "Name": "Wings"
+  },
+  {
+   "Id": "ParamGroup17",
+   "GroupId": "",
+   "Name": "Tails"
+  },
+  {
+   "Id": "ParamGroup10",
+   "GroupId": "",
+   "Name": "Body Proportions"
+  },
+  {
+   "Id": "ParamGroup30",
+   "GroupId": "",
+   "Name": "Head Proportions"
+  },
+  {
+   "Id": "ParamGroup20",
+   "GroupId": "",
+   "Name": "Eye Options"
+  },
+  {
+   "Id": "ParamGroup31",
+   "GroupId": "",
+   "Name": "Eyebrow Options"
+  },
+  {
+   "Id": "ParamGroup33",
+   "GroupId": "",
+   "Name": "Glasses/Eyepatches"
+  },
+  {
+   "Id": "ParamGroup34",
+   "GroupId": "",
+   "Name": "Makeup"
+  },
+  {
+   "Id": "ParamGroup12",
+   "GroupId": "",
+   "Name": "Face Markings/Piercings"
+  },
+  {
+   "Id": "ParamGroup35",
+   "GroupId": "",
+   "Name": "Teeth"
+  },
+  {
+   "Id": "ParamGroup14",
+   "GroupId": "",
+   "Name": "Clothing - Top"
+  },
+  {
+   "Id": "ParamGroup36",
+   "GroupId": "",
+   "Name": "Clothing - Bottom"
+  },
+  {
+   "Id": "ParamGroup9",
+   "GroupId": "",
+   "Name": "Clothing - Sleeves"
+  },
+  {
+   "Id": "ParamGroup19",
+   "GroupId": "",
+   "Name": "Clothing - Outer"
+  },
+  {
+   "Id": "ParamGroup18",
+   "GroupId": "",
+   "Name": "Clothing - Legs"
+  },
+  {
+   "Id": "ParamGroup5",
+   "GroupId": "",
+   "Name": "✰----TOGGLES----✰"
+  },
+  {
+   "Id": "ParamGroup37",
+   "GroupId": "",
+   "Name": "Gaming Controller"
+  },
+  {
+   "Id": "ParamGroup",
+   "GroupId": "",
+   "Name": "FACE TRACKING"
+  },
+  {
+   "Id": "ParamGroup16",
+   "GroupId": "",
+   "Name": "ANIMATIONS"
+  },
+  {
+   "Id": "ParamGroup3",
+   "GroupId": "",
+   "Name": "BODY TRACKING"
+  },
+  {
+   "Id": "ParamGroup8",
+   "GroupId": "",
+   "Name": "ARM PHYSICS"
+  },
+  {
+   "Id": "ParamGroup2",
+   "GroupId": "",
+   "Name": "PHYSICS"
+  },
+  {
+   "Id": "ParamGroup6",
+   "GroupId": "",
+   "Name": "HAIR PHYSICS"
+  },
+  {
+   "Id": "ParamGroup21",
+   "GroupId": "",
+   "Name": "KEMONOMIMI PHYSICS"
+  },
+  {
+   "Id": "ParamGroup15",
+   "GroupId": "",
+   "Name": "TAIL PHYSICS"
+  },
+  {
+   "Id": "ParamGroup13",
+   "GroupId": "",
+   "Name": "MISC"
+  }
+ ],
+ "Parts": [
+  {
+   "Id": "Part90",
+   "Name": "LEGS"
+  },
+  {
+   "Id": "Part323",
+   "Name": "TOP EARS"
+  },
+  {
+   "Id": "HOODIE",
+   "Name": "HOODIE"
+  },
+  {
+   "Id": "BOOB",
+   "Name": "Shirt BOOB"
+  },
+  {
+   "Id": "Part165",
+   "Name": "Boob Shadow (Cloth)"
+  },
+  {
+   "Id": "LEGS",
+   "Name": "LEGS"
+  },
+  {
+   "Id": "LEGS2",
+   "Name": "LEGS"
+  },
+  {
+   "Id": "Part214",
+   "Name": "HOODIE BACK"
+  },
+  {
+   "Id": "Part229",
+   "Name": "Waving HOODIE SLEEVE 2"
+  },
+  {
+   "Id": "TSHIRT",
+   "Name": "TSHIRT"
+  },
+  {
+   "Id": "Part124",
+   "Name": "IDOL SKIRT"
+  },
+  {
+   "Id": "JEANPANTS",
+   "Name": "JEANPANTS"
+  },
+  {
+   "Id": "BOOTS",
+   "Name": "BOOTS"
+  },
+  {
+   "Id": "Part9",
+   "Name": "SKIN LEG"
+  },
+  {
+   "Id": "BOOTS2",
+   "Name": "BOOTS"
+  },
+  {
+   "Id": "Part17",
+   "Name": "SKIN LEG"
+  },
+  {
+   "Id": "Part212",
+   "Name": "HOODIE BACK"
+  }
+ ]
+}

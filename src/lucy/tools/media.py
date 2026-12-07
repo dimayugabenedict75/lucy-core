@@ -206,11 +206,11 @@ _SCHEMA_SEND_STICKER = {
     "function": {
         "name": "send_sticker",
         "description": (
-            "Send one of YOUR OWN stickers to the user in the chat to express an emotion or reaction. The "
-            "stickers are real image files in Lucy_Core/assets/stickers/<Theme>/ (themes: Dark, Light) - you "
-            "do have a sticker library. Pick the emotion that fits the moment; use it naturally and "
-            "sparingly, with a short remark or none. This tool is the ONLY way to send a sticker: never "
-            "write file paths or MEDIA: lines yourself. Call it as a real tool call, not as text."),
+            "OPTIONAL, and rare: most replies have NO sticker. Send one of YOUR OWN stickers only when it really "
+            "adds something (a big moment, a joke that lands, the user asks for one) or you truly feel like it. "
+            "At most one per reply, after your answer; never write the answer again after it. The stickers are "
+            "real image files in Lucy_Core/assets/stickers/<Theme>/ (themes: Dark, Light). This tool is the ONLY "
+            "way to send a sticker: never write file paths or MEDIA: lines yourself."),
         "parameters": {
             "type": "object",
             "properties": {

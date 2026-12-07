@@ -109,6 +109,159 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             d.problems.forEach(p => fail('deep link: ' + p));
             await d.page.close();
         }
+        // V5 B4: the Tools / Audit tables fill even when the first answer is slow and empty (server still starting),
+        // and reopening Settings on the Safety tab loads them again
+        {
+            const tb = await open('/');
+            let toolCalls = 0, auditCalls = 0;
+            await tb.page.route('**/api/safety/tools', async r => {
+                toolCalls++;
+                if (toolCalls === 1) {
+                    await new Promise(res => setTimeout(res, 400));
+                    return r.fulfill({status: 200, contentType: 'application/json', body: '{"rules": [], "tools": []}'});
+                }
+                return r.continue();
+            });
+            await tb.page.route('**/api/safety/audit*', r => { auditCalls++; return r.continue(); });
+            await tb.page.click('[data-click="openSettings"]');
+            await tb.page.click('[data-click="switchSettingsTab"][data-arg="safety"]');
+            await tb.page.waitForTimeout(2600);
+            const toolRows = await tb.page.$$eval('#toolRulesBody tr', els => els.filter(e => !e.querySelector('.settings-table-empty')).length);
+            if (toolCalls < 2 || toolRows < 1) fail(`B4 tools table after a slow empty answer: calls ${toolCalls}, rows ${toolRows}`);
+            const auditBefore = auditCalls;
+            await tb.page.evaluate(() => closeSettings());
+            await tb.page.click('[data-click="openSettings"]');
+            await tb.page.waitForTimeout(500);
+            if (auditCalls <= auditBefore) fail('B4: reopening Settings on Safety did not reload the audit log');
+            tb.problems.forEach(p => fail('B4 tables: ' + p));
+            await tb.page.close();
+        }
+        // V5 B2: Settings > Skills: the switch, Remove (confirm) and Add (three in-page dialogs) reach the server
+        {
+            const sk = await open('/');
+            sk.page.on('dialog', d => d.accept());                // the Remove confirmation
+            await sk.page.click('[data-click="openSettings"]');
+            await sk.page.click('[data-click="switchSettingsTab"][data-arg="skills"]');
+            await sk.page.waitForSelector('#skillsTableBody tr[data-id="2"]', {timeout: 3000}).catch(() => {});
+            const rows = await sk.page.$$eval('#skillsTableBody tr[data-id]', els => els.map(e =>
+                [e.dataset.id, e.classList.contains('skill-off'), e.querySelector('.skill-toggle').checked]));
+            if (JSON.stringify(rows) !== JSON.stringify([['1', false, true], ['2', true, false]]))
+                fail('skills table: ' + JSON.stringify(rows));
+            await sk.page.click('#skillsTableBody tr[data-id="1"] .skill-toggle');
+            await sk.page.waitForTimeout(200);
+            await sk.page.click('#skillsTableBody tr[data-id="2"] .skill-remove');
+            await sk.page.waitForTimeout(200);
+            await sk.page.click('[data-click="addSkill"]');
+            for (const v of ['Haiku', 'poem, haiku', 'Write a three-line haiku.']) {
+                try {
+                    await sk.page.waitForSelector('.lucy-dialog-input', {timeout: 3000});
+                    await sk.page.fill('.lucy-dialog-input', v);
+                    await sk.page.press('.lucy-dialog-input', 'Enter');
+                    await sk.page.waitForTimeout(150);
+                } catch (e) { fail('add skill: no dialog for ' + v); break; }
+            }
+            await sk.page.waitForTimeout(300);
+            sk.problems.forEach(p => fail('skills: ' + p));
+            await sk.page.close();
+        }
+        // The header status line follows the server and the chat model (it said "Connected" forever before)
+        {
+            const st = await open('/');
+            await st.page.waitForTimeout(600);
+            const shown = await st.page.$eval('#statusText', e => e.textContent);
+            if (shown !== 'Lucy 4B ready') fail('status line after load: ' + shown);
+            const cases = await st.page.evaluate(() => {
+                const m = [{id: 'lucy-4b', label: 'Lucy 4B', ready: false}, {id: 'lucy-12b', label: 'Lucy 12B', ready: true}];
+                return [
+                    statusFromLlm({active: 'lucy-4b', phase: 'loading', models: m})[0],
+                    statusFromLlm({active: 'lucy-4b', phase: 'stopping', models: m})[0],
+                    statusFromLlm({active: 'lucy-4b', phase: 'sleeping', sleeping: true, models: m})[0],
+                    statusFromLlm({active: 'lucy-4b', phase: 'error', message: 'out of memory', models: m}).join('|'),
+                    statusFromLlm({active: 'lucy-4b', phase: 'idle', models: m})[0],
+                    statusFromLlm({active: 'lucy-12b', phase: 'idle', models: m})[0],
+                ];
+            });
+            const want = ['Loading Lucy 4B...', 'Unloading...', 'Lucy 4B unloaded', 'Model error|var(--danger)|out of memory',
+                          'Lucy 4B offline', 'Lucy 12B ready'];
+            if (JSON.stringify(cases) !== JSON.stringify(want)) fail('statusFromLlm: ' + JSON.stringify(cases));
+            // the server goes away: first "Connecting...", then "Disconnected"
+            await st.page.route('**/api/llm/status', r => r.abort());
+            const down = await st.page.evaluate(async () => {
+                await pollStatus(); const a = document.getElementById('statusText').textContent;
+                await pollStatus(); const b = document.getElementById('statusText').textContent;
+                return [a, b];
+            });
+            if (JSON.stringify(down) !== JSON.stringify(['Connecting...', 'Disconnected'])) fail('status when down: ' + JSON.stringify(down));
+            st.problems.forEach(p => fail('status line: ' + p));
+            await st.page.close();
+        }
+        // V5 D: every theme: readable text (contrast), no errors, no sideways scroll on a phone; the choice is kept in
+        // Lucy (it comes back after a reload with the browser's own copy gone)
+        {
+            const th = await open('/');
+            const themes = await th.page.evaluate(() => THEMES.map(t => t.id));
+            if (JSON.stringify(themes) !== JSON.stringify(['circuit', 'oilslick', 'glass', 'paper', 'minimal'])) fail('themes: ' + themes);
+            const tiles = await th.page.$$eval('#themeTiles .theme-tile', els => els.map(e => e.dataset.theme));
+            if (tiles.length !== 5) fail('theme tiles: ' + JSON.stringify(tiles));
+            for (const t of themes) {
+                const r = await th.page.evaluate(async (t) => {
+                    chooseTheme(t);
+                    await new Promise(res => setTimeout(res, 60));
+                    const probe = document.createElement('span');
+                    document.body.appendChild(probe);
+                    const rgb = (v) => { probe.style.color = ''; probe.style.color = v; return getComputedStyle(probe).color.match(/[\d.]+/g).map(Number); };
+                    const lum = (c) => { const f = (x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); };
+                        return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+                    const cs = getComputedStyle(document.documentElement);
+                    const ratio = (a, b) => { const x = lum(rgb(cs.getPropertyValue(a))), y = lum(rgb(cs.getPropertyValue(b)));
+                        return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+                    const out = {theme: document.documentElement.getAttribute('data-theme'), text: ratio('--text', '--bg-deep'),
+                        muted: ratio('--text-muted', '--bg-deep'), raised: ratio('--text', '--bg-raised'),
+                        accent: ratio('--on-accent', '--accent'), fx: getComputedStyle(document.querySelector('.fx')).display,
+                        oil: getComputedStyle(document.querySelector('.fx-oil')).display};
+                    probe.remove();
+                    return out;
+                }, t);
+                if (r.theme !== t) fail(`theme ${t}: not applied (${r.theme})`);
+                if (r.text < 7 || r.muted < 4.5 || r.raised < 7 || r.accent < 4.5)
+                    fail(`theme ${t}: contrast too low ${JSON.stringify(r)}`);
+                if ((t === 'circuit') !== (r.fx !== 'none')) fail(`theme ${t}: circuitry layer ${r.fx}`);
+                if ((t === 'oilslick') !== (r.oil !== 'none')) fail(`theme ${t}: oil layer ${r.oil}`);
+            }
+            await th.page.evaluate(() => { chooseTheme('glass'); });
+            await th.page.waitForTimeout(200);
+            await th.page.evaluate(() => localStorage.removeItem('lucy.theme'));
+            await th.page.reload();
+            await th.page.waitForTimeout(700);
+            const after = await th.page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+            if (after !== 'glass') fail('theme not kept in Lucy across a reload: ' + after);
+            for (const path of ['/health-panel', '/memory-panel']) {               // the other pages follow it
+                await th.page.evaluate(() => localStorage.setItem('lucy.theme', 'paper'));
+                await th.page.goto(base + path);
+                await th.page.waitForTimeout(300);
+                const bg = await th.page.evaluate(() => [document.documentElement.getAttribute('data-theme'), getComputedStyle(document.body).backgroundColor]);
+                if (bg[0] !== 'paper' || bg[1] !== 'rgb(245, 239, 228)') fail(`${path}: does not follow the theme ${JSON.stringify(bg)}`);
+            }
+            if (th.problems.length) fail('themes: ' + th.problems.join(' | '));
+            await th.page.close();
+            const ph = await open('/', {width: 390, height: 844});
+            for (const t of themes) {
+                const wide = await ph.page.evaluate(async (t) => { applyTheme(t); await new Promise(r => setTimeout(r, 50));
+                    return document.documentElement.scrollWidth - window.innerWidth; }, t);
+                if (wide > 1) fail(`theme ${t} on a phone: scrolls sideways by ${wide}px`);
+            }
+            await ph.page.evaluate(() => chooseTheme('circuit'));                     // leave the stub as it was
+            await ph.page.close();
+        }
+        // V5: Chat / Voice / Video line up (the desktop app's Chromium did not centre the <button> tabs' content)
+        {
+            const mt = await open('/');
+            const tops = await mt.page.$$eval('.mode-tab .ico', els => els.map(e => Math.round(e.getBoundingClientRect().top)));
+            const faces = await mt.page.$$eval('.mode-tab .mode-face', els => els.map(e => Math.round(e.getBoundingClientRect().height)));
+            if (tops.length !== 3 || Math.max(...tops) - Math.min(...tops) > 1) fail('mode tabs: icons not level ' + JSON.stringify(tops));
+            if (faces.some(h => h < 64)) fail('mode tabs: a face does not fill its tab ' + JSON.stringify(faces));
+            await mt.page.close();
+        }
         // D1: pinned chat first, Rename (in-page dialog, Electron has no prompt()), Pin; D3 tool rule; D4 audit; import
         {
             const d1 = await open('/');
@@ -199,6 +352,60 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
                 return m.length ? Math.max(...m) : -1;
             });
             if (!(peak > 0.3)) fail('avatar: the mouth did not follow the voice (peak ' + peak + ')');
+            // V5 A2: a chunk that comes inline ({"pcm": base64}) plays the same way; a stutter inside a reply counts
+            // once, fades instead of clicking, and makes the next restart wait longer (0.8 s -> 1.2 s)
+            const v5 = await av.page.evaluate(async () => {
+                const mk = (ms) => {
+                    const n = Math.round(24 * ms), b = new Uint8Array(n * 2);
+                    for (let i = 0; i < n; i++) {
+                        const v = Math.round(12000 * Math.sin(2 * Math.PI * 220 * i / 24000));
+                        b[2 * i] = v & 255; b[2 * i + 1] = (v >> 8) & 255;
+                    }
+                    let s = '';
+                    for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+                    return btoa(s);
+                };
+                hushSpeech();
+                await new Promise(r => setTimeout(r, 50));
+                const s0 = Object.assign({}, window.__pcmStats);
+                await playPcmBase64(mk(200), 24000);
+                await new Promise(r => setTimeout(r, 1300));      // 0.8 s lead + 0.2 s of sound + 0.3 s dry
+                await playPcmBase64(mk(200), 24000);
+                const s1 = Object.assign({}, window.__pcmStats);
+                return {chunks: s1.chunks - s0.chunks, underruns: s1.underruns - s0.underruns, resume: s1.resume};
+            });
+            if (v5.chunks !== 2 || v5.underruns !== 1 || Math.abs(v5.resume - 1.2) > 0.01)
+                fail('V5 inline pcm / stutter lead: ' + JSON.stringify(v5));
+            // V5 B0: pauses only between sentences. A new piece waits at its start when the voice is behind, so it
+            // never runs dry mid-sentence; that wait is not counted as a stutter.
+            const b0 = await av.page.evaluate(async () => {
+                const mk = (ms) => {
+                    const n = Math.round(24 * ms), b = new Uint8Array(n * 2);
+                    let s = '';
+                    for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+                    return btoa(s);
+                };
+                const pure = [_pcmPieceHold(200, 0.96, 1.2), _pcmPieceHold(200, 0.96, 0.9), _pcmPieceHold(5000, 0.96, 1.5),
+                              _pcmPieceHold(0, 0.96, 1.5)];
+                const out = {pure: pure.map(x => Math.round(x * 100) / 100)};
+                for (const rate of [1.3, 0.9]) {
+                    hushSpeech();
+                    await new Promise(r => setTimeout(r, 50));
+                    const u0 = window.__pcmStats.underruns;
+                    await playPcmBase64(mk(300), 24000, 40);              // piece 1 (a new reply)
+                    _pcmRate = rate;                                      // the voice runs behind (1.3) or ahead (0.9)
+                    await playPcmBase64(mk(300), 24000, 200);             // piece 2 arrives while piece 1 is queued
+                    out['hold@' + rate] = Math.round(window.__pcmStats.lastHold * 100) / 100;
+                    out['stutters@' + rate] = window.__pcmStats.underruns - u0;
+                }
+                hushSpeech();
+                return out;
+            });
+            // the exact wait depends on how much of piece 1 is still queued (machine speed): only "clearly waits" is checked
+            const b0want = {pure: [1.2, 0, 2.5, 0]};
+            if (JSON.stringify(b0.pure) !== JSON.stringify(b0want.pure) || b0['stutters@1.3'] !== 0 ||
+                b0['hold@0.9'] !== 0 || !(b0['hold@1.3'] > 0.5 && b0['hold@1.3'] <= 2.5))
+                fail('B0 sentence holds: ' + JSON.stringify(b0));
             // V4 phase 2: send a message; the stub reply carries [emotion:joy] as an avatar_act before its voice chunk
             await av.page.evaluate(() => {
                 window.__joyWhilePlaying = null;
@@ -215,7 +422,7 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             await av.page.fill('#avatarChatInput', 'I got the job!');
             await av.page.press('#avatarChatInput', 'Enter');
             await av.page.waitForTimeout(1800);
-            const bubbles = await av.page.$$eval('#avatarChatLog .avatar-msg', els => els.map(e => [e.className, e.textContent]));
+            const bubbles = await av.page.$$eval('#avatarChatLog .avatar-msg', els => els.map(e => [e.className, e.textContent.trim()]));
             if (bubbles.length !== 2 || !bubbles[0][0].includes('user') || bubbles[1][1] !== 'That is wonderful! Well done.')
                 fail('avatar mini chat: ' + JSON.stringify(bubbles));
             const painted = await av.page.evaluate(() => {
@@ -239,6 +446,89 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             await av.page.waitForTimeout(300);
             const sends = await av.page.evaluate(() => avatarIsOpen());
             if (!sends) fail('avatar: avatarIsOpen() is false while open');
+            // V5 C: Customize = the look editor in place of the mini chat; live preview, undo, save, default per model
+            await av.page.click('#lookToggle');
+            await av.page.waitForSelector('#lookTabs .look-tab', {timeout: 3000}).catch(() => {});
+            const tabs = await av.page.$$eval('#lookTabs .look-tab', els => els.map(e => e.textContent));
+            if (JSON.stringify(tabs.slice(0, 4)) !== JSON.stringify(['Hair', 'Face & eyes', 'Clothing', 'Body & extras']))
+                fail('look editor tabs: ' + JSON.stringify(tabs));
+            if (await av.page.$eval('#avatarLook', e => e.classList.contains('collapsed'))) fail('Customize panel did not open');
+            if (await av.page.$eval('#avatarChat', e => e.classList.contains('collapsed'))) fail('the chat panel closed with Customize');
+            // round 3: no item pictures yet -> the banner; the renderer makes them, the cards then show pictures
+            await av.page.waitForSelector('#lookMakePictures', {timeout: 3000}).catch(() => fail('no "Make item pictures" banner'));
+            await av.page.click('#lookMakePictures');
+            await av.page.waitForSelector('#lookMakePictures', {state: 'detached', timeout: 8000}).catch(() => {});
+            const madeRows = await av.page.evaluate(() => document.getElementById('avatarFrame').contentWindow.__rows.map(r => r.param));
+            if (!madeRows.includes('ParamShirtType')) fail('item pictures: the renderer was not asked for the shirt row ' + JSON.stringify(madeRows));
+            if (await av.page.$('#lookMakePictures')) fail('item pictures: the banner is still there after making them');
+            await av.page.$eval('input[data-id="ParamHairHue"]', el => {
+                el.value = '0.8'; el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('change'));
+            });
+            await av.page.waitForTimeout(300);
+            await av.page.click('#lookTabs .look-tab:nth-child(3)');                    // Clothing
+            await av.page.$eval('.look-item-row[data-param="ParamShirtType"]', r => { r.closest('details').open = true; });
+            const cards = await av.page.$$eval('.look-item-row[data-param="ParamShirtType"] .look-card-btn',
+                els => els.map(b => [b.dataset.value, !!b.querySelector('img'), b.textContent.trim()]));
+            if (cards[0][2] !== 'None' || !cards[1][1]) fail('shirt cards: ' + JSON.stringify(cards));
+            const lenScanned = await av.page.evaluate(() => document.getElementById('avatarFrame').contentWindow.__rows
+                .filter(r => r.param === 'ParamShirtType' && !r.values).length);
+            if (lenScanned !== 1) fail('the shirt was not scanned without fixed values (round 4)');
+            await av.page.$eval('input[data-tint="ParamShirtType"]', el => {          // the colour icon in the shirt row
+                el.dispatchEvent(new Event('focus'));
+                el.value = '#ff0000'; el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('change'));
+            });
+            await av.page.waitForTimeout(250);
+            if (cards.length !== 3 || cards[1][0] !== '10') fail('shirt cards: one per look (None, 10, 20) ' + JSON.stringify(cards));
+            // round 5: a combo row (Demon A / B / C): a card turns on exactly one of them, None turns all off
+            const combo = await av.page.evaluate(() => {
+                for (const id of ['PDA', 'PDB', 'PDC']) { lk.values[id] = 0; lk.base[id] = 0; lk.ranges[id] = {min: 0, max: 1}; }
+                const c = {kind: 'combo', id: 'combo:Horns - Demon', item: 'Demon Horns', meshes: ['mA', 'mB'],
+                    options: [{value: 'none', empty: true, set: {PDA: 0, PDB: 0, PDC: 0}},
+                              {value: 'A', set: {PDA: 1, PDB: 0, PDC: 0}}, {value: 'B', set: {PDA: 0, PDB: 1, PDC: 0}},
+                              {value: 'C', set: {PDA: 0, PDB: 0, PDC: 1}}]};
+                const row = lookItemRow(c);
+                document.body.appendChild(row);
+                const labels = [...row.querySelectorAll('.look-card-btn')].map(b => b.textContent.trim());
+                row.querySelector('.look-card-btn[data-value="B"]').click();
+                const afterB = ['PDA', 'PDB', 'PDC'].map(id => lk.values[id]);
+                const checked = row.querySelector('.look-card-btn[aria-checked="true"]').dataset.value;
+                row.querySelector('.look-card-btn[data-value="none"]').click();
+                const afterNone = ['PDA', 'PDB', 'PDC'].map(id => lk.values[id]);
+                row.remove();
+                lookUndo(); lookUndo();                                // leave the editor as it was
+                return {labels, afterB, checked, afterNone, tint: !!row.querySelector('input[data-tint="combo:Horns - Demon"]')};
+            });
+            if (JSON.stringify(combo.labels) !== JSON.stringify(['None', 'A', 'B', 'C']) || JSON.stringify(combo.afterB) !== '[0,1,0]'
+                || combo.checked !== 'B' || JSON.stringify(combo.afterNone) !== '[0,0,0]' || !combo.tint)
+                fail('combo row (Demon A/B/C): ' + JSON.stringify(combo));
+            await av.page.click('.look-item-row[data-param="ParamShirtType"] .look-card-btn[data-value="10"]');  // shirt 1
+            await av.page.waitForTimeout(300);
+            await av.page.click('[data-click="lookUndo"]');                           // undo the shirt
+            await av.page.waitForTimeout(300);
+            await av.page.click('[data-click="lookSaveAs"]');
+            try {
+                await av.page.waitForSelector('.lucy-dialog-input', {timeout: 3000});
+                await av.page.fill('.lucy-dialog-input', 'Gaming');
+                await av.page.press('.lucy-dialog-input', 'Enter');
+                await av.page.waitForTimeout(400);
+            } catch (e) { fail('look editor: no name dialog for Save as'); }
+            await av.page.click('#lookTabs .look-tab:nth-child(5)');                    // the Looks tab
+            const lookRows = await av.page.$$eval('#lookList .look-item', els => els.map(e => e.dataset.look));
+            if (!lookRows.includes('Rebel')) fail('Looks tab: saved looks list ' + JSON.stringify(lookRows));
+            await av.page.selectOption('#lookDefaults select[data-model="lucy-12b"]', 'Rebel');
+            await av.page.waitForTimeout(300);
+            await av.page.click('#lookTabs .look-tab:nth-child(6)');                    // Avatar: her settings live here now
+            if (!(await av.page.$eval('#lookPaneAvatar', e => !e.hidden && !!e.querySelector('[data-idle="follow_cursor"]'))))
+                fail('Avatar tab: the behaviour settings are missing');
+            await av.page.click('#lookToggle');                                         // saved: closes without asking
+            await av.page.waitForTimeout(400);
+            if (!(await av.page.$eval('#avatarLook', e => e.classList.contains('collapsed')))) fail('Customize did not collapse');
+            await av.page.click('#chatToggle');                                          // the chat collapses to a rail
+            await av.page.waitForTimeout(350);
+            if (!(await av.page.$eval('#avatarChat', e => e.classList.contains('collapsed')))) fail('Chat did not collapse');
+            await av.page.click('#chatToggle');
+            await av.page.waitForTimeout(350);
+            if (await av.page.$eval('#avatarChat', e => e.classList.contains('collapsed'))) fail('Chat did not open again');
             await av.page.keyboard.press('Escape');
             await av.page.waitForTimeout(500);
             if ((await av.page.$eval('#avatarModal', e => getComputedStyle(e).display)) !== 'none') fail('avatar: Esc did not close it');
@@ -251,6 +541,16 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             await phone.page.waitForTimeout(700);
             const box = await phone.page.$eval('.avatar-modal', e => { const r = e.getBoundingClientRect(); return [r.width, r.height]; });
             if (box[0] < 380 || box[1] < 600) fail('avatar on a phone: modal is ' + box.join('x'));
+            // V5 C: on a phone both panels start closed; an open one slides over her, the backdrop closes it
+            if (!(await phone.page.$eval('#avatarChat', e => e.classList.contains('collapsed')))) fail('phone: chat open over her at start');
+            await phone.page.click('#chatToggle');
+            await phone.page.waitForTimeout(350);
+            const over = await phone.page.$eval('#avatarChat', e => getComputedStyle(e).position);
+            if (over !== 'absolute') fail('phone: the chat panel does not slide over the avatar (' + over + ')');
+            if (!(await phone.page.$eval('#avatarBackdrop', e => e.classList.contains('active')))) fail('phone: no backdrop');
+            await phone.page.click('#avatarBackdrop', {position: {x: 20, y: 300}});
+            await phone.page.waitForTimeout(350);
+            if (!(await phone.page.$eval('#avatarChat', e => e.classList.contains('collapsed')))) fail('phone: the backdrop did not close it');
             await phone.page.click('#avatarModal .token-modal-close');
             await phone.page.close();
             await av.page.close();

@@ -50,11 +50,49 @@ def vendor_ok() -> bool:
     return (v / "live2dcubismcore.min.js").is_file() and (v / "live2d-engine.js").is_file()
 
 
+def _choice_file() -> Path:
+    from lucy import paths
+    return Path(paths.RUNTIME) / "avatar" / "model.json"
+
+
+def list_models() -> list:
+    """Every model folder under lucy_avatar/models (one with a .model3.json): [{name, path}] (V5 C model picker)."""
+    root = AVATAR_DIR / "models"
+    if not root.is_dir():
+        return []
+    seen, out = set(), []
+    for m3 in sorted(root.rglob("*.model3.json")):
+        if m3.parent not in seen:
+            seen.add(m3.parent)
+            out.append({"name": m3.parent.name, "path": str(m3.parent)})
+    return out
+
+
+def choose_model(path: str) -> Path:
+    """Remember the picked model (only one from list_models), so the next start loads it."""
+    import json as _json
+    p = Path(path)
+    if str(p) not in {m["path"] for m in list_models()}:
+        raise ValueError("not a model folder under lucy_avatar\\models")
+    f = _choice_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(_json.dumps({"path": str(p)}), encoding="utf-8")
+    return p
+
+
 def find_model() -> Optional[Path]:
-    """The model folder: LUCY_AVATAR_MODEL, else the first folder under lucy_avatar/models/ with a .model3.json."""
+    """The model folder: LUCY_AVATAR_MODEL, else the one picked in the avatar window (V5 C), else the first folder
+    under lucy_avatar/models/ with a .model3.json."""
     env = os.environ.get("LUCY_AVATAR_MODEL")
     if env:
         return Path(env)
+    try:
+        import json as _json
+        picked = Path(_json.loads(_choice_file().read_text(encoding="utf-8")).get("path", ""))
+        if picked.is_dir() and any(picked.glob("*.model3.json")):
+            return picked
+    except (OSError, ValueError, TypeError):
+        pass
     root = AVATAR_DIR / "models"
     if not root.is_dir():
         return None
@@ -246,6 +284,100 @@ class Avatar:
 
 avatar = Avatar()
 
+
+# ---------------------------------------------------------------------------------------------- looks (V5 phase C)
+def looks_store():
+    from lucy import paths
+    from lucy.avatar_look import Looks
+    return Looks(Path(paths.RUNTIME) / "avatar" / "looks")
+
+
+async def bridge_params() -> list:
+    """[{id, value, min, max, default, name}] from the bridge, [] when it is not running."""
+    r = await avatar.call("GET", "/api/parameters")
+    return r.get("parameters", []) if isinstance(r, dict) else []
+
+
+_applied_for = {"chat_model": None, "look": None}
+
+
+def clothing_parts() -> list:
+    """Every part id that can carry a clothing colour on the loaded model (to clear old colours)."""
+    from lucy import avatar_look as L
+    model = find_model()
+    cdi = L.cdi3_path(model) if model else None
+    if not cdi:
+        return []
+    try:
+        return [pid for t in L.clothing_tints(L.read_parts(cdi)) for pid in t["parts"]]
+    except (OSError, ValueError):
+        return []
+
+
+def wardrobe():
+    from lucy import paths
+    from lucy.avatar_wardrobe import Wardrobe
+    return Wardrobe(Path(paths.RUNTIME) / "avatar" / "wardrobe")
+
+
+def _tint_targets(t: dict) -> list:
+    return list(t["meshes"]) if t.get("meshes") else [f"part:{p}" for p in t.get("parts", [])]
+
+
+async def apply_tints(tints: dict, clear_first: bool = True) -> int:
+    """Item colours (V5 C): {key: {"meshes" | "parts", "rgb"}} as multiply colours. Old colours go first: every mesh
+    an item colour can touch (the wardrobe) and every clothing part (round 2)."""
+    from lucy.avatar_look import clean_tints
+    if clear_first:
+        model = find_model()
+        every = ([f"part:{p}" for p in clothing_parts()] + (wardrobe().all_meshes(model.name) if model else []))
+        for i in range(0, len(every), 400):                   # in slices: a request stays small
+            await avatar.call("POST", "/api/tint", {"reset": True, "meshes": every[i:i + 400]})
+    n = 0
+    for t in clean_tints(tints).values():
+        r, g, b = t["rgb"]
+        res = await avatar.call("POST", "/api/tint", {"r": r, "g": g, "b": b, "a": 1.0, "meshes": _tint_targets(t)})
+        n += int(res.get("matched") or 0) if isinstance(res, dict) else 0
+    return n
+
+
+async def apply_look(name: str | None, values: dict | None = None, tints: dict | None = None) -> dict:
+    """Make a saved look (or the base model when name is None and values empty) her persisted look: the old persisted
+    values and clothing colours are cleared first, so nothing from the previous look is left behind."""
+    from lucy.avatar_look import look_values
+    if not avatar.running():
+        return {"ok": False, "error": "Lucy Avatar is not running"}
+    if name:
+        d = looks_store().get(name)
+        values, tints = d.get("values", {}), d.get("tints", {})
+    clean = look_values(values or {}, await bridge_params())
+    await avatar.call("POST", "/api/parameters/clear", {"persisted": True, "fade_ms": 250})
+    if clean:
+        r = await avatar.call("POST", "/api/parameters", {"values": clean, "persist": True})
+        if not r.get("ok", True):
+            return {"ok": False, "error": r.get("error", "the bridge refused the look")}
+    meshes = await apply_tints(tints or {})
+    _applied_for["look"] = name
+    return {"ok": True, "look": name, "values": len(clean), "tinted_meshes": meshes}
+
+
+async def apply_default_look(chat_model: str | None, force: bool = False) -> dict | None:
+    """The look the active chat model starts with (4B and 12B can differ: same face, other clothes / hair colour).
+    Only does something when the chat model changed since the last time (or force)."""
+    if not chat_model or not avatar.running():
+        return None
+    if not force and _applied_for["chat_model"] == chat_model:
+        return None
+    _applied_for["chat_model"] = chat_model
+    name = looks_store().default_for(chat_model)
+    if not name:
+        return None
+    try:
+        return await apply_look(name)
+    except Exception as e:                                    # noqa: BLE001 - a look never blocks a reply
+        log.warning("default look %s not applied: %s", name, e)
+        return None
+
 _LOOK = {"left": (-0.7, 0.0), "right": (0.7, 0.0), "up": (0.0, 0.6), "down": (0.0, -0.6), "user": (0.0, 0.0)}
 
 
@@ -294,6 +426,18 @@ async def act(a: dict) -> dict:
         done["look"] = await avatar.call("POST", "/api/look", body)
     ok = bool(done) and all(isinstance(v, dict) and v.get("ok", True) is not False for v in done.values())
     return {"ok": ok, **done}
+
+
+async def refresh_expression_names() -> list:
+    """V5 C polish: the avatar_act tool lists the loaded model's REAL expression toggles (not just examples)."""
+    names = await expressions()
+    if names:
+        try:
+            from lucy.tools import avatar as _tool
+            _tool.set_expression_names(names)
+        except Exception as e:                                # noqa: BLE001
+            log.debug("expression names not set: %s", e)
+    return names
 
 
 async def expressions() -> list:

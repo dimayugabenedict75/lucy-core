@@ -5714,12 +5714,58 @@ static vk_device ggml_vk_get_device(size_t idx) {
 #endif
         device->name = GGML_VK_NAME + std::to_string(idx);
 
+        // Lucy (V5 A3): GGML_VK_QUEUE_PRIORITY=high asks the driver to run this process's GPU work ahead of other
+        // programs' work (the voice ahead of the chat model's llama-server) through VK_KHR/EXT_global_priority.
+        // Only when the env var is set and the driver offers it; if the driver refuses, the device is created
+        // again without it (normal priority, as before).
+        VkDeviceQueueGlobalPriorityCreateInfoEXT lucy_queue_priority{};
+        const char * lucy_priority_ext = nullptr;
+        {
+            const char * lucy_prio_env = getenv("GGML_VK_QUEUE_PRIORITY");
+            if (lucy_prio_env != nullptr && (strcmp(lucy_prio_env, "high") == 0 || strcmp(lucy_prio_env, "realtime") == 0)) {
+                for (const auto & ext : device->physical_device.enumerateDeviceExtensionProperties()) {
+                    if (strcmp(ext.extensionName, "VK_KHR_global_priority") == 0) {
+                        lucy_priority_ext = "VK_KHR_global_priority";
+                    } else if (strcmp(ext.extensionName, "VK_EXT_global_priority") == 0 && lucy_priority_ext == nullptr) {
+                        lucy_priority_ext = "VK_EXT_global_priority";
+                    }
+                }
+                if (lucy_priority_ext != nullptr) {
+                    lucy_queue_priority.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT;
+                    lucy_queue_priority.pNext = nullptr;
+                    lucy_queue_priority.globalPriority = strcmp(lucy_prio_env, "realtime") == 0
+                        ? VK_QUEUE_GLOBAL_PRIORITY_REALTIME_EXT : VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT;
+                }
+            }
+        }
+        std::vector<vk::DeviceQueueCreateInfo> lucy_plain_queue_infos = device_queue_create_infos;
+        std::vector<const char *> lucy_plain_extensions = device_extensions;
+        if (lucy_priority_ext != nullptr) {
+            for (auto & info : device_queue_create_infos) {
+                info.pNext = &lucy_queue_priority;
+            }
+            device_extensions.push_back(lucy_priority_ext);
+        }
+
         device_create_info
             .setFlags(vk::DeviceCreateFlags())
             .setQueueCreateInfos(device_queue_create_infos)
             .setPEnabledExtensionNames(device_extensions);
         device_create_info.setPNext(&device_features2);
-        device->device = device->physical_device.createDevice(device_create_info);
+        if (lucy_priority_ext != nullptr) {
+            try {
+                device->device = device->physical_device.createDevice(device_create_info);
+                std::cerr << "ggml_vulkan: queue priority " << getenv("GGML_VK_QUEUE_PRIORITY") << " (" << lucy_priority_ext << ")" << std::endl;
+            } catch (const vk::SystemError & e) {
+                std::cerr << "ggml_vulkan: queue priority refused (" << e.what() << "), using normal priority" << std::endl;
+                device_create_info
+                    .setQueueCreateInfos(lucy_plain_queue_infos)
+                    .setPEnabledExtensionNames(lucy_plain_extensions);
+                device->device = device->physical_device.createDevice(device_create_info);
+            }
+        } else {
+            device->device = device->physical_device.createDevice(device_create_info);
+        }
 
         // Queues
         ggml_vk_create_queue(device, device->compute_queue, compute_queue_family_index, 0, { vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eTransfer }, false);

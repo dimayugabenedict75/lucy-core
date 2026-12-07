@@ -24,9 +24,11 @@ async def list_skills(_ = Depends(_api.verify_api_key)):
     Returns skills with: id, name, trigger, instructions, tools, category, source.
     """
     with _api._db_lock:
+        has_enabled = "enabled" in [r[1] for r in _api._conn.execute("PRAGMA table_info(skills)")]
         rows = _api._conn.execute(
             "SELECT skill_id, name, trigger, instructions, tools, category, source, "
-            "created_at, updated_at FROM skills ORDER BY category, name"
+            "created_at, updated_at" + (", enabled" if has_enabled else ", 1 AS enabled")
+            + " FROM skills ORDER BY category, name"
         ).fetchall()
     skills = []
     for row in rows:
@@ -46,8 +48,52 @@ async def list_skills(_ = Depends(_api.verify_api_key)):
             "source": row["source"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "enabled": bool(row["enabled"]),
         })
     return {"skills": skills}
+
+
+def _skill_name(skill_id: int) -> str:
+    with _api._db_lock:
+        row = _api._conn.execute("SELECT name FROM skills WHERE skill_id = ?", (skill_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Skill not found")
+    return row["name"]
+
+
+@router.post("/api/skills")
+async def add_skill(request: Request, _: bool = Depends(_api.verify_api_key)):
+    """V5 B2: Settings > Skills > Add. Body {name, trigger, instructions, category?}. Same as /api/skills/learn, but
+    marked as made by the user."""
+    body = await request.json()
+    name, trigger = str(body.get("name", "")).strip(), str(body.get("trigger", "")).strip()
+    instructions = str(body.get("instructions", "")).strip()
+    if not name or not trigger or not instructions:
+        raise HTTPException(status_code=400, detail="name, trigger, and instructions are required")
+    if len(name) > 80 or len(trigger) > 500 or len(instructions) > 20000:
+        raise HTTPException(status_code=400, detail="too long")
+    skill = _api._skills_manager.learn_skill(name=name, trigger=trigger, instructions=instructions, tools=[],
+                                             category=str(body.get("category") or "general")[:40], source="user")
+    _api._skills_manager.refresh_cache()
+    return {"status": "added", "skill": {"name": skill["name"], "trigger": skill["trigger"]}}
+
+
+@router.post("/api/skills/{skill_id}/enabled")
+async def set_skill_enabled(skill_id: int, request: Request, _: bool = Depends(_api.verify_api_key)):
+    """V5 B2: switch a skill on / off. Body {enabled: bool}. Off = kept, but never matched to a message."""
+    body = await request.json()
+    name = _skill_name(skill_id)
+    _api._skills_manager._db.set_enabled(name, bool(body.get("enabled")))
+    return {"status": "ok", "id": skill_id, "enabled": bool(body.get("enabled"))}
+
+
+@router.delete("/api/skills/{skill_id}")
+async def delete_skill(skill_id: int, _: bool = Depends(_api.verify_api_key)):
+    """V5 B2: remove a skill (one from definitions/*.md comes back with Import)."""
+    name = _skill_name(skill_id)
+    _api._skills_manager._db.delete(name)
+    _api._skills_manager.refresh_cache()
+    return {"status": "deleted", "id": skill_id}
 
 
 @router.get("/api/connectors")

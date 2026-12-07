@@ -19,6 +19,18 @@ from lucy.server import api as _api
 router = APIRouter()
 
 
+async def _title_after_reply(session_id: str, reply_done: asyncio.Event, timeout_s: float = 900.0) -> None:
+    """V5 B8: wait until this turn's reply is finished (or gave up), then make the title."""
+    try:
+        await asyncio.wait_for(reply_done.wait(), timeout_s)
+    except asyncio.TimeoutError:
+        pass
+    try:
+        await _api._generate_session_title(session_id)
+    except Exception as e:                                  # noqa: BLE001 - a title is never worth an error
+        _api.logger.warning(f"session title skipped: {e}")
+
+
 @router.post("/api/chat")
 async def chat_endpoint(
     request: Request,
@@ -192,11 +204,13 @@ async def chat_endpoint(
     # Check for memory-worthy fact in the user message
     memory_fact = _api.detect_memory_candidate(message)
     _api._agent_saved_turn.discard(session_id)
-    # Generate session title from first message if it's still "New Session"
-    if not _api._is_temp_session(session_id):              # the avatar's mini chat needs no title (no extra model call)
-        asyncio.create_task(_api._generate_session_title(session_id))
     reply_done = asyncio.Event()
     _api._session_inflight[session_id] = reply_done
+    # Generate the session title from the first message if it is still "New Session", AFTER the first reply (V5 B8):
+    # the title request shares the model's single slot, so asking first delayed her reply and could push the cached
+    # prompt out. The page re-reads the session list 3 s and 9 s after a reply, so the title still shows up.
+    if not _api._is_temp_session(session_id):              # the avatar's mini chat needs no title (no extra model call)
+        asyncio.create_task(_title_after_reply(session_id, reply_done))
 
     async def event_stream():
         full_response = ""
@@ -210,6 +224,9 @@ async def chat_endpoint(
                                                voice_browser=(str(voice_playback or "").lower() == "browser"),
                                                avatar_open=(str(avatar_open or "").lower() == "true")))
             async for event_data in _gen:
+                if event_data.startswith('data: {"pcm"'):          # V5 A2: voice audio, only for the page
+                    yield event_data
+                    continue
                 if event_data.startswith("data: "):
                     chunk_data = event_data[6:]
                     try:

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="circuit">
 
 <head>
     <meta charset="UTF-8">
@@ -7,11 +7,12 @@
     <title>Lucy Core</title>
     <meta name="theme-color" content="#020a18">
     <script nonce="__CSP_NONCE__">
-        // Apply the saved theme before first paint (no flash). Full logic is in chat.js.
-        try { var t = localStorage.getItem('lucy.theme'); if (t === 'light' || t === 'dark') {
-            document.documentElement.setAttribute('data-theme', t);
-            document.querySelector('meta[name="theme-color"]').setAttribute('content', t === 'light' ? '#f4f8ff' : '#020a18');
-        } } catch (e) {}
+        // Apply the last theme before first paint (no flash). The real choice is kept in Lucy (same on phone and PC);
+        // chat.js loads it right after and updates this copy. "dark" / "light" are the old values (V5 D).
+        try { var t = localStorage.getItem('lucy.theme'); t = {dark: 'circuit', light: 'paper'}[t] || t;
+            var bar = {circuit: '#020a18', oilslick: '#050507', glass: '#0b1022', paper: '#f5efe4', minimal: '#111214'};
+            if (bar[t]) { document.documentElement.setAttribute('data-theme', t);
+                document.querySelector('meta[name="theme-color"]').setAttribute('content', bar[t]); } } catch (e) {}
 
         // The logo is served from /assets/logo/lucy_logo.png when the server exposes that path.
         // If it does not, fall back to this embedded 512px copy of the same logo, so it always shows.
@@ -33,6 +34,7 @@
     <!-- Vendored with tools/vendor_fonts.py (F2); an empty stylesheet until that has run. -->
     <link rel="stylesheet" href="/vendor/fonts/fonts.css">
     <link rel="stylesheet" href="/chat.css?v=__CSS_VERSION__">
+    <link rel="stylesheet" href="/themes.css?v=__THEMES_VERSION__">
     <!-- Markdown renderer and HTML sanitizer, vendored in ui/vendor/ (served by GET /vendor/...). -->
     <script src="/vendor/marked.umd.js"></script>
     <script src="/vendor/purify.min.js"></script>
@@ -117,7 +119,7 @@
             </div>
             <div class="header-actions">
                 <span class="status-dot" id="statusDot"></span>
-                <span class="status-text" id="statusText">Connected</span>
+                <span class="status-text" id="statusText">Connecting...</span>
                 <span class="header-sep" aria-hidden="true"></span>
                 <div class="header-buttons">
                     <button id="logsBtn" class="control-btn logs" title="View server logs" aria-label="View server logs" data-click="openLogsModal">
@@ -165,6 +167,7 @@
 
         <div class="chat-stage is-empty" id="chatStage">
             <!-- Decorative circuitry. Purely visual: hidden from assistive tech and never catches clicks. -->
+            <div class="fx-oil" aria-hidden="true"><span></span><span></span><span></span></div>
             <div class="fx" aria-hidden="true">
                 <div class="fx-hex"></div>
                 <svg class="fx-corner tl" viewBox="0 0 380 280" aria-hidden="true">
@@ -331,11 +334,8 @@
                 <!-- GENERAL -->
                 <div class="settings-panel active" id="panel-general">
                     <div class="setting-group">
-                        <label for="themeSelect">Theme</label>
-                        <select id="themeSelect">
-                            <option value="light">Light</option>
-                            <option value="dark" selected>Dark</option>
-                        </select>
+                        <label id="themeLabel">Theme</label>
+                        <div class="theme-tiles" id="themeTiles" role="radiogroup" aria-labelledby="themeLabel"></div>
                     </div>
                     <div class="setting-group">
                         <label for="fontSelect">Font</label>
@@ -441,12 +441,12 @@
                                 <tr>
                                     <th>Name</th>
                                     <th>Status</th>
+                                    <th>Use</th>
                                 </tr>
                             </thead>
                             <tbody id="skillsTableBody">
                                 <tr>
-                                    <td colspan="2" class="settings-table-empty">No skills loaded yet — will sync from
-                                        skills.sqlite</td>
+                                    <td colspan="3" class="settings-table-empty">Loading skills...</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -655,26 +655,88 @@
                 <button type="button" class="token-modal-close" data-click="closeAvatar" aria-label="Close Lucy Avatar">×</button>
             </div>
             <div class="avatar-body">
+                <!-- V5 C: Customize, a collapsible panel on the left (like the main window's sidebar) -->
+                <aside class="avatar-side avatar-look collapsed" id="avatarLook" aria-label="Customize her look">
+                    <div class="side-head">
+                        <span class="side-title">Customize</span>
+                        <button type="button" class="sidebar-toggle side-toggle" id="lookToggle" data-click="toggleLookEditor"
+                                aria-expanded="false" aria-label="Customize her look" title="Customize her look"><svg class="ico side-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 17-5-5 5-5M19 17l-5-5 5-5"/></svg></button>
+                    </div>
+                    <div class="side-inner">
+                        <div class="look-tabs" id="lookTabs" role="tablist" aria-label="Look sections"></div>
+                        <div class="look-tools" id="lookTools">
+                            <button type="button" class="look-btn" data-click="lookUndo" title="Undo the last change">Undo</button>
+                            <button type="button" class="look-btn" data-click="lookSurprise" title="A random look for this section">Surprise me</button>
+                            <button type="button" class="look-btn" data-click="lookResetAll" title="Back to the model as its artist made it">Reset all</button>
+                        </div>
+                        <div class="look-body" id="lookBody"><div class="look-hint">Loading her options...</div></div>
+                        <div class="look-body look-pane" id="lookPaneLooks" hidden>
+                            <section class="look-card">
+                                <h4>Saved looks</h4>
+                                <div class="look-list" id="lookList"></div>
+                                <button type="button" class="look-btn" data-click="clickElement" data-arg="lookImportFile">Import a look...</button>
+                                <input type="file" id="lookImportFile" accept=".json,application/json" hidden data-change="lookImport" data-pass="event">
+                            </section>
+                            <section class="look-card">
+                                <h4>Each model starts in</h4>
+                                <div class="look-defaults" id="lookDefaults"></div>
+                            </section>
+                            <p class="look-note">She can only wear what her artist drew: shapes, sizes, positions and colours.</p>
+                        </div>
+                        <div class="look-body look-pane" id="lookPaneAvatar" hidden>
+                            <section class="look-card avatar-options" id="avatarOptions">
+                                <h4>Her behaviour</h4>
+                                <label><input type="checkbox" data-idle="follow_cursor" checked> Eyes follow the mouse</label>
+                                <label><input type="checkbox" data-idle="look_around" checked> Looks around</label>
+                                <label><input type="checkbox" data-idle="play_idle_motion" checked> Idle motion</label>
+                            </section>
+                            <section class="look-card" id="avatarModelCard" hidden>
+                                <h4>Model</h4>
+                                <select id="avatarModelPick" data-change="pickAvatarModel" data-pass="value" aria-label="Avatar model"></select>
+                            </section>
+                            <section class="look-card">
+                                <h4>Item pictures</h4>
+                                <p class="look-note">Made from the model itself (a few seconds). Make them again after changing the model.</p>
+                                <button type="button" class="look-btn" data-click="lookMakePictures">Make item pictures again</button>
+                            </section>
+                            <section class="look-card">
+                                <h4>View</h4>
+                                <p class="look-note">Drag to move her, scroll (or pinch) to zoom, double-click to reset.</p>
+                                <button type="button" class="look-btn" data-click="avatarResetView">Reset view</button>
+                            </section>
+                        </div>
+                        <div class="look-foot">
+                            <span class="look-wearing" id="lookWearing">Wearing: the base model</span>
+                            <button type="button" class="look-btn primary" data-click="lookSaveAs">Save as...</button>
+                        </div>
+                    </div>
+                </aside>
                 <div class="avatar-left">
                     <div class="avatar-stage">
                         <iframe id="avatarFrame" title="Lucy Avatar" src="about:blank"></iframe>
-                    </div>
-                    <div class="avatar-options" id="avatarOptions">
-                        <label><input type="checkbox" data-idle="follow_cursor" checked> Eyes follow the mouse</label>
-                        <label><input type="checkbox" data-idle="look_around" checked> Looks around</label>
-                        <label><input type="checkbox" data-idle="play_idle_motion" checked> Idle motion</label>
+                        <div class="avatar-stage-cover" id="avatarStageCover" hidden>
+                            <span id="avatarStageCoverText" aria-live="polite">Making item pictures...</span>
+                        </div>
                     </div>
                 </div>
-                <!-- V4: a temporary mini chat with her (not saved, gone when the window closes) -->
-                <div class="avatar-chat">
-                    <div class="avatar-chat-log" id="avatarChatLog" aria-live="polite">
-                        <div class="avatar-chat-hint">Talk to her here. This chat is temporary: it is not saved and is gone when you close this window.</div>
+                <!-- V4: a temporary mini chat with her (not saved, gone when the window closes); V5 C: collapsible -->
+                <aside class="avatar-side avatar-chat" id="avatarChat" aria-label="Chat with Lucy">
+                    <div class="side-head">
+                        <button type="button" class="sidebar-toggle side-toggle" id="chatToggle" data-click="toggleAvatarChat"
+                                aria-expanded="true" aria-label="Chat with her" title="Chat with her"><svg class="ico side-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 17-5-5 5-5M19 17l-5-5 5-5"/></svg></button>
+                        <span class="side-title">Chat</span>
                     </div>
-                    <div class="avatar-chat-input">
-                        <textarea id="avatarChatInput" rows="2" placeholder="Say something to Lucy..." aria-label="Message to Lucy"></textarea>
-                        <button type="button" id="avatarChatSend" class="token-modal-btn" data-click="avatarChatSend">Send</button>
+                    <div class="side-inner">
+                        <div class="avatar-chat-log" id="avatarChatLog" aria-live="polite">
+                            <div class="avatar-chat-hint">Talk to her here. This chat is temporary: it is not saved and is gone when you close this window.</div>
+                        </div>
+                        <div class="avatar-chat-input">
+                            <textarea id="avatarChatInput" rows="2" placeholder="Say something to Lucy..." aria-label="Message to Lucy"></textarea>
+                            <button type="button" id="avatarChatSend" class="token-modal-btn" data-click="avatarChatSend">Send</button>
+                        </div>
                     </div>
-                </div>
+                </aside>
+                <div class="avatar-backdrop" id="avatarBackdrop" data-click="closeAvatarDrawers"></div>
             </div>
         </div>
     </div>

@@ -21,6 +21,7 @@ import logging
 import random
 import time
 from datetime import datetime
+import datetime as _dt
 from pathlib import Path
 from typing import Callable
 
@@ -616,10 +617,18 @@ class ProactiveEngine:
                 self.store.mark_live(eid)
             self.counters["sent"] += 1
             logger.info(f"proactive: sent {kind} #{eid} to session {sid[:8] if sid else '-'}: {text[:80]!r}")
+            if getattr(self.host, "greet", None):         # V5 C: her avatar waves / reacts (if it is open)
+                asyncio.get_running_loop().create_task(self._greet(kind))
             voice = cfg["delivery"].get("voice", "off")
             if self.host.speak and (voice == "all" or (voice == "reminders" and kind in ("reminder", "task"))):
                 asyncio.get_running_loop().create_task(self._speak(text))
             return eid
+
+    async def _greet(self, kind: str) -> None:
+        try:
+            await self.host.greet(kind)
+        except Exception as e:                           # noqa: BLE001
+            logger.debug(f"proactive: avatar greeting failed: {e}")
 
     async def _speak(self, text: str) -> None:
         try:
@@ -644,7 +653,9 @@ class ProactiveEngine:
     # ================================================================== for api.py's prompt
     def now_note(self) -> str:
         dt = self.now_local()
-        note = f"Current local time: {dt.strftime('%A %Y-%m-%d %H:%M')} ({tz_label(dt)})."
+        note = f"Current local time: {dt.strftime('%A %Y-%m-%d %H:%M')} ({tz_label(dt)}). Today is {dt.strftime('%A')}."
+        if dt.hour < 5:                                # V5 B11: the 12B said "Saturday" at 02:55 on a Sunday
+            note += f" (It is after midnight, so it is already {dt.strftime('%A')}, not {(dt - _dt.timedelta(days=1)).strftime('%A')}.)"
         if self.policy.is_rest_day(dt):
             note += " Today is the user's rest day."
         return note

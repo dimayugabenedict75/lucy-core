@@ -60,12 +60,18 @@ def navigation_url(name: str, args: dict) -> str | None:
     return None
 
 
+# Tools that make sense once (or a few times) per reply, whatever the model thinks (2026-12-04: the 12B sent 9
+# stickers in one reply after being asked for "a sticker after every response").
+PER_TOOL_DEFAULT = {"send_sticker": 1, "avatar_act": 3}
+
+
 @dataclass
 class TurnLimits:
     max_calls_per_tool: int = 40
     max_calls_per_turn: int = 0
     max_navigations: int = 15
     max_destructive: int = 10
+    per_tool: dict = field(default_factory=lambda: dict(PER_TOOL_DEFAULT))   # last: callers pass the others by position
 
 
 @dataclass
@@ -83,6 +89,11 @@ class TurnGuard:
         if lim.max_calls_per_turn and self.total >= lim.max_calls_per_turn:
             return (f"Limit reached: {lim.max_calls_per_turn} tool calls in this turn. Stop calling tools and give the "
                     "user your answer with what you have (say what is left to do).")
+        cap = (lim.per_tool or {}).get(name)
+        if cap and self.counts.get(name, 0) >= cap:
+            once = "once" if cap == 1 else f"{cap} times"
+            return (f"Already done: {name} may be used {once} per reply and that is used up. Do not call it again; "
+                    "finish your answer.")
         if lim.max_calls_per_tool and self.counts.get(name, 0) >= lim.max_calls_per_tool:
             return (f"Limit reached: {name} was already used {lim.max_calls_per_tool} times in this turn. Use what you "
                     "have, try another approach, or tell the user what is left.")

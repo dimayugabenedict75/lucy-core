@@ -44,6 +44,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
         w = lambda d, f=None: self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": d, "finish_reason": f}]}).encode() + b"\n\n")
         if step.get("drop"): return
+        for piece in step.get("reasoning", []): w({"reasoning_content": piece})   # hidden reasoning (thinking models)
         for piece in step.get("content", []): w({"content": piece})
         for i, tc in enumerate(step.get("tool_calls", [])):
             w({"tool_calls": [{"index": i, "id": tc.get("id", f"c{i}"), "function": {"name": tc["name"], "arguments": tc["arguments"] if isinstance(tc["arguments"], str) else json.dumps(tc["arguments"])}}]})

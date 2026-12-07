@@ -11,6 +11,8 @@ HOW THE AUDIO BECOMES TEXT (LUCY_STT_ENGINE)
                      (llama-server logs "init_audio"), so no extra speech model or server is needed.
   "audio"            The Lucy Audio Server (port 47824) transcribes it with a dedicated ASR model
                      (POST /v1/audio/transcriptions). Needs an "asr" model in lucy_audio/server.json.
+  "asr"              A dedicated speech-recognition GGUF (e.g. Qwen3-ASR) in its own llama-server on port 47826,
+                     started on the first voice message (lucy/asr_server.py, runtime/data/asr.json; plan V5 A6).
 
 Other overrides (environment variables):
     LUCY_STT_PROMPT        the instruction given to the LLM (see DEFAULT_PROMPT)
@@ -166,11 +168,26 @@ async def _transcribe_with_audio_server(wav: bytes, language: Optional[str]) -> 
         raise HTTPException(status_code=502, detail="The audio server sent an unreadable reply.")
 
 
+# ---------------------------------------------------------------- engine: dedicated ASR llama-server (V5 A6)
+async def _transcribe_with_asr(wav: bytes) -> str:
+    import asyncio
+    from lucy import asr_server
+    try:
+        return await asyncio.to_thread(asr_server.transcribe, wav)
+    except RuntimeError as e:
+        logger.warning("STT (asr) failed: %s", e)
+        raise HTTPException(status_code=503, detail=f"Speech-to-text (asr) is not ready: {e}")
+
+
+def _engine() -> str:
+    return STT_ENGINE if STT_ENGINE in ("llm", "audio", "asr") else "llm"
+
+
 # ---------------------------------------------------------------- routes
 @router.get("/status")
 async def stt_status():
     """Which engine transcribes voice messages (handy when debugging)."""
-    return {"engine": STT_ENGINE if STT_ENGINE in ("llm", "audio") else "llm"}
+    return {"engine": _engine()}
 
 
 @router.post("")
@@ -178,7 +195,7 @@ async def transcribe(
     file: UploadFile = File(...),
     language: Optional[str] = Form(None),
 ):
-    """Turn a WAV recording into text. Returns {"text": "...", "engine": "llm" | "audio"}."""
+    """Turn a WAV recording into text. Returns {"text": "...", "engine": "llm" | "audio" | "asr"}."""
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="The recording was empty.")
@@ -187,7 +204,12 @@ async def transcribe(
     if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise HTTPException(status_code=415, detail="Only WAV audio is supported.")
 
-    engine = "audio" if STT_ENGINE == "audio" else "llm"
-    text = await (_transcribe_with_audio_server(data, language) if engine == "audio" else _transcribe_with_llm(data))
+    engine = _engine()
+    if engine == "audio":
+        text = await _transcribe_with_audio_server(data, language)
+    elif engine == "asr":
+        text = await _transcribe_with_asr(data)
+    else:
+        text = await _transcribe_with_llm(data)
     logger.info("STT ok via %s: %d bytes of audio -> %d characters", engine, len(data), len(text))
     return {"text": text, "engine": engine}

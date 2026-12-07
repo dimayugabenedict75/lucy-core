@@ -1,7 +1,7 @@
 /* ===== LUCY CORE — NEON CIRCUIT THEME ===== */
-/* Two palettes on the same structure. Dark (default): deep navy with cyan and electric-blue neon.
-   Light: the same circuitry on near-white with azure lines. The Theme setting switches
-   <html data-theme="dark|light">; everything below reads these variables.
+/* :root below is the CIRCUIT theme (deep navy, cyan and electric-blue neon). The other themes (Oilslick, Glass, Soft
+   light, Clean minimal dark) override these tokens in themes.css; <html data-theme="..."> picks one (V5 D).
+   Everything below reads these variables.
    Every variable name from the previous stylesheet is kept, so chat.js keeps working unchanged. */
 :root {
     color-scheme: dark;
@@ -86,79 +86,7 @@
     --cyan: var(--accent); /* old name, kept so nothing external breaks */
 }
 
-:root[data-theme="light"] {
-    color-scheme: light;
-
-    --bg-deep: #f4f8ff;
-    --bg-card: rgba(255, 255, 255, 0.88);
-    --bg-sunken: #eaf2fc;
-    --bg-raised: #ffffff;
-    --bg-raised-rgb: 255 255 255;
-    --bg-input: #ffffff;
-    --bg-page: radial-gradient(1100px 650px at 72% 34%, #e4f0ff 0%, rgba(228, 240, 255, 0) 62%),
-               radial-gradient(900px 600px at 8% 100%, #e9f2ff 0%, rgba(233, 242, 255, 0) 58%),
-               #f7faff;
-
-    --border-faint: rgba(20, 110, 205, 0.14);
-    --border: rgba(20, 115, 215, 0.26);
-    --border-strong: rgba(14, 120, 225, 0.46);
-
-    --text: #12294a;
-    --text-strong: #061428;
-    --text-soft: #1c3a5e;
-    --text-muted: #46627f;
-    --text-dim: #52708f;
-    --text-faint: #5f7a96;
-
-    /* primary accent: azure */
-    --accent: #0a78c4;
-    --accent-rgb: 10 120 196;
-    --accent-strong: #065a96;
-    --on-accent: #ffffff;
-    /* secondary accent: cobalt */
-    --accent2: #2f5fe0;
-    --accent2-rgb: 47 95 224;
-    --accent2-text: #2a52c4;
-
-    --line: #1796ee;
-    --line-rgb: 23 150 238;
-    --glow: 0 0 12px rgb(var(--line-rgb) / 0.22);
-
-    --ok: #08997a;
-    --ok-rgb: 8 153 122;
-    --danger: #d62839;
-    --danger-bg: #fdecee;
-    --danger-border: #f0b3ba;
-    --warn: #a35f00;
-
-    --overlay: rgba(12, 32, 58, 0.42);
-    --shadow-rgb: 16 52 96;
-    --tint-rgb: 16 70 140;
-
-    --send-bg: linear-gradient(135deg, #2fa0ff 0%, #0f63e6 100%);
-    --active-bg: linear-gradient(90deg, rgba(23, 130, 235, 0.2), rgba(23, 130, 235, 0.07));
-
-    --log-bg: #f0f6fd;
-    --log-text: #12294a;
-    --checker-a: #f3f8ff;
-    --checker-b: #e4edf8;
-    --code-inline: #0a6aa8;
-
-    --tok-plain: #1b2f47;
-    --tok-comment: #6a7d92;
-    --tok-keyword: #0a6fb8;
-    --tok-string: #14804f;
-    --tok-number: #b35a00;
-    --tok-title: #12305a;
-    --tok-builtin: #8a6500;
-    --tok-attr: #3a54c4;
-    --tok-name: #c02040;
-    --tok-meta: #3d5a80;
-
-    --hex-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='97' viewBox='0 0 56 97'%3E%3Cpath d='M28 0L56 16.17V48.5L28 64.67L0 48.5V16.17Z M28 64.67V97' fill='none' stroke='%231e8ae6' stroke-opacity='0.5' stroke-width='1'/%3E%3C/svg%3E");
-    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%230a78c4' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    --pod-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 76' preserveAspectRatio='none'%3E%3Cpath d='M0.5 75.5L62.5 13.5H300' fill='none' stroke='%231796ee' stroke-opacity='0.7' stroke-width='1' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
-}
+/* (The old Light palette is gone: V5 D replaces Light / Dark with themes, see themes.css; "light" maps to Soft light.) */
 
 /* ===== GLOBAL RESET / LAYOUT ===== */
 * {
@@ -430,11 +358,6 @@ button {
     text-shadow: 0 0 16px rgb(var(--line-rgb) / 0.5);
 }
 
-:root[data-theme="light"] .brand-word,
-:root[data-theme="light"] .hero-word {
-    text-shadow: none;
-    color: #0a2a55;
-}
 
 .sidebar-toggle {
     display: flex;
@@ -475,6 +398,7 @@ button {
 .mode-tab {
     position: relative;
     display: flex;
+    align-items: stretch;
     min-height: 66px;
     padding: 0;
     background: none;
@@ -511,6 +435,10 @@ button {
     justify-content: center;
     gap: 6px;
     width: 100%;
+    /* V5: the desktop app's Chromium does not stretch a <button>'s content (Chat, Video are buttons, Voice is a
+       label), so the face gets the tab's full height itself: the three line up in the app as in the browser */
+    min-height: 66px;
+    box-sizing: border-box;
     font-size: 13px;
     font-weight: 500;
     border-radius: 13px;
@@ -713,14 +641,121 @@ button {
     background: var(--bg-raised);                 /* the Settings window's blue (the frame is painted the same) */
 }
 
-.avatar-chat {
-    width: 340px;
+/* V5 C: the avatar window = Customize (left) | avatar | Chat (right). The side panels collapse to a thin rail like
+   the main window's sidebar; on a phone an open panel slides over the avatar (with a backdrop). */
+.avatar-body { position: relative; }
+.avatar-side {
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    border-left: 1px solid var(--border-faint);
     min-height: 0;
+    overflow: hidden;
+    transition: width 0.3s ease;
+    background: var(--bg-raised);
 }
+.avatar-look { width: 360px; border-right: 1px solid var(--border-faint); }
+.avatar-chat { width: 340px; border-left: 1px solid var(--border-faint); }
+.avatar-side.collapsed { width: 46px; }
+.side-head { display: flex; align-items: center; gap: 6px; padding: 8px 6px 4px 12px; min-height: 46px; }
+.avatar-chat .side-head { padding: 8px 12px 4px 6px; }
+.side-title { flex: 1; font-size: 13px; color: var(--text-strong); letter-spacing: 0.02em; white-space: nowrap; }
+.side-inner { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.avatar-side.collapsed .side-title, .avatar-side.collapsed .side-inner { display: none; }
+.avatar-side.collapsed .side-head { padding: 8px 6px; justify-content: center; }
+.side-chev { transition: transform 0.3s ease; }
+.avatar-look.collapsed .side-chev { transform: rotate(180deg); }       /* points right: "open" */
+.avatar-chat:not(.collapsed) .side-chev { transform: rotate(180deg); } /* points right: "close" (toward the edge) */
+.avatar-backdrop { display: none; }
+
+/* V5 C: Lucy's look (the Customize panel) */
+
+.look-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 10px 6px; }
+.look-tab { border: 1px solid var(--border-faint); background: transparent; color: var(--text-muted); border-radius: 14px;
+    padding: 4px 10px; font-size: 12.5px; cursor: pointer; }
+.look-tab[aria-selected="true"] { color: var(--text-strong); background: var(--active-bg); border-color: rgb(var(--line-rgb) / 0.65); }
+.look-tools { display: flex; gap: 6px; padding: 0 10px 8px; }
+.look-btn { border: 1px solid var(--border-faint); background: transparent; color: var(--text); border-radius: 6px;
+    padding: 4px 9px; font-size: 12.5px; cursor: pointer; }
+.look-btn:hover, .look-btn:focus-visible { border-color: rgb(var(--line-rgb) / 0.7); }
+.look-btn.primary { border-color: rgb(var(--line-rgb) / 0.7); color: var(--text-strong); }
+.look-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 10px; }
+.look-hint { color: var(--text-muted); font-size: 13px; padding: 12px 2px; }
+.look-group { border-top: 1px solid var(--border-faint); padding: 6px 0; }
+.look-group > summary { cursor: pointer; font-size: 13px; color: var(--text-strong); padding: 4px 0; display: flex;
+    justify-content: space-between; align-items: center; list-style: none; }
+.look-group > summary::-webkit-details-marker { display: none; }
+.look-ctl { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 8px; padding: 4px 0;
+    font-size: 12.5px; color: var(--text); }
+.look-ctl input[type="range"] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.look-ctl input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; }
+.look-pick { display: inline-flex; align-items: center; gap: 6px; }
+.look-pick button { width: 24px; height: 22px; border: 1px solid var(--border-faint); background: transparent;
+    color: var(--text); border-radius: 5px; cursor: pointer; }
+/* round 3: item rows (MMO-style cards) */
+.look-item-row { padding: 8px 0 6px; border-top: 1px dashed var(--border-faint); }
+.look-item-row:first-of-type { border-top: 0; }
+.look-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.look-row-name { font-size: 12.5px; color: var(--text-strong); }
+.look-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(54px, 1fr)); gap: 6px; }
+.look-card-btn { aspect-ratio: 1; border: 1px solid var(--border-faint); border-radius: 8px; background: var(--bg);
+    padding: 3px; cursor: pointer; display: flex; align-items: center; justify-content: center; color: var(--text-muted);
+    font-size: 12px; overflow: hidden; }
+.look-card-btn img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.look-card-btn:hover, .look-card-btn:focus-visible { border-color: rgb(var(--line-rgb) / 0.7); }
+.look-card-btn[aria-checked="true"] { border: 2px solid var(--accent); background: var(--active-bg); color: var(--text-strong); }
+.look-tint-wrap { display: inline-flex; align-items: center; gap: 4px; }
+.look-tint { width: 26px; height: 26px; padding: 0; border: 1px solid var(--border-faint); border-radius: 50%; background: none;
+    cursor: pointer; overflow: hidden; }
+.look-tint::-webkit-color-swatch-wrapper { padding: 0; }
+.look-tint::-webkit-color-swatch { border: 0; border-radius: 50%; }
+.look-tint-wrap:not(.tinted) .look-tint { opacity: 0.6; }
+.look-tint-clear { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 14px; padding: 0 2px; }
+.look-tint-wrap:not(.tinted) .look-tint-clear { visibility: hidden; }
+.look-swatch-btn { width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--border-faint); cursor: pointer; padding: 0; }
+.look-colour-panel { padding-top: 4px; }
+.look-colour-panel > span:first-child, .look-colour-panel > .look-swatch { display: none; }
+.look-adjust { margin-top: 6px; }
+.look-adjust > summary { cursor: pointer; font-size: 12px; color: var(--text-muted); padding: 4px 0; }
+.look-banner { display: flex; flex-direction: column; gap: 8px; padding: 10px; margin: 6px 0 8px; border-radius: 10px;
+    border: 1px dashed rgb(var(--line-rgb) / 0.6); font-size: 12.5px; color: var(--text); }
+.avatar-stage { position: relative; }
+.avatar-stage-cover { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: var(--bg); color: var(--text-strong); font-size: 14px; z-index: 3; }
+.avatar-stage-cover[hidden] { display: none; }
+.look-swatch { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border-faint); display: inline-block; }
+.look-sub { color: var(--text-muted); font-size: 11.5px; }
+.look-tab.special { border-style: dashed; }
+.look-pane[hidden] { display: none; }
+.look-card { border: 1px solid var(--border-faint); border-radius: 10px; padding: 10px; margin: 6px 0 10px;
+    display: flex; flex-direction: column; gap: 8px; }
+.look-card h4 { margin: 0; font-size: 12px; font-weight: 600; color: var(--text-strong); letter-spacing: 0.03em; }
+.look-card label { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--text); }
+.look-card select, .look-defaults select { width: 100%; min-width: 0; background: var(--bg-raised); color: var(--text);
+    border: 1px solid var(--border-faint); border-radius: 6px; padding: 5px 6px; font-size: 12.5px; }
+.look-list { display: flex; flex-direction: column; gap: 6px; }
+.look-item { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px;
+    border: 1px solid var(--border-faint); }
+.look-item.wearing { border-color: rgb(var(--line-rgb) / 0.7); background: var(--active-bg); }
+.look-item-name { flex: 1; min-width: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.look-badge { font-size: 10.5px; color: var(--text-muted); }
+.look-menu { position: relative; }
+.look-menu > summary { list-style: none; cursor: pointer; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border-faint);
+    color: var(--text-muted); font-size: 13px; line-height: 1.2; }
+.look-menu > summary::-webkit-details-marker { display: none; }
+.look-menu-items { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; display: flex; flex-direction: column;
+    background: var(--bg-raised); border: 1px solid var(--border-faint); border-radius: 8px; padding: 4px; min-width: 120px;
+    box-shadow: 0 6px 18px rgb(0 0 0 / 0.35); }
+.look-menu-items button { text-align: left; border: 0; background: transparent; color: var(--text); padding: 6px 8px;
+    border-radius: 6px; font-size: 12.5px; cursor: pointer; }
+.look-menu-items button:hover, .look-menu-items button:focus-visible { background: var(--active-bg); }
+.look-menu-items button.danger { color: var(--danger); }
+.look-empty { font-size: 12px; color: var(--text-muted); }
+.look-defaults { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-muted); }
+.look-defaults label { display: grid; grid-template-columns: 76px 1fr; gap: 8px; align-items: center; }
+.look-foot { border-top: 1px solid var(--border-faint); padding: 8px 10px; display: flex; align-items: center; gap: 8px; }
+.look-wearing { flex: 1; min-width: 0; font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.look-wearing.unsaved { color: var(--warn); }
+.look-note { margin: 0; font-size: 11px; color: var(--text-muted); }
 
 .avatar-chat-log {
     flex: 1;
@@ -793,21 +828,7 @@ button {
     background: transparent;
 }
 
-.avatar-options {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 16px;
-    padding: 8px 14px 12px;
-    font-size: 12.5px;
-    color: var(--text-muted);
-}
-
-.avatar-options label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    cursor: pointer;
-}
+.avatar-options label { cursor: pointer; }          /* V5 C: now a card in Customize > Avatar */
 
 .mode-tab#modeVideo[aria-pressed="true"] {
     background: var(--active-bg);
@@ -816,20 +837,19 @@ button {
 }
 
 @media (max-width: 768px) {
-    .avatar-body {
-        flex-direction: column;
+    .avatar-body { flex-direction: row; }
+    .avatar-side:not(.collapsed) {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        z-index: 6;
+        width: min(88vw, 360px);
+        box-shadow: 0 0 24px rgb(0 0 0 / 0.45);
     }
-
-    .avatar-left {
-        flex: 1 1 55%;
-    }
-
-    .avatar-chat {
-        width: auto;
-        flex: 1 1 45%;
-        border-left: 0;
-        border-top: 1px solid var(--border-faint);
-    }
+    .avatar-look:not(.collapsed) { left: 0; }
+    .avatar-chat:not(.collapsed) { right: 0; }
+    .avatar-side.collapsed { width: 40px; }
+    .avatar-backdrop.active { display: block; position: absolute; inset: 0; z-index: 5; background: rgb(0 0 0 / 0.35); }
 
     .token-modal.avatar-modal {
         width: 100vw;
@@ -1664,10 +1684,6 @@ button {
     color: var(--text-strong);
 }
 
-:root[data-theme="light"] .user-bubble {
-    background: linear-gradient(135deg, rgba(40, 140, 245, 0.16), rgba(20, 100, 230, 0.1)), var(--bg-raised);
-    color: var(--text-strong);
-}
 
 .message-time {
     font-size: 11.5px;
@@ -2339,6 +2355,14 @@ button {
     color: var(--text-soft);
 }
 
+/* V5 B2: Settings > Skills: on/off switch and remove */
+.skill-actions { white-space: nowrap; text-align: right; }
+.skill-actions .skill-toggle { accent-color: var(--accent); width: 16px; height: 16px; vertical-align: middle; cursor: pointer; }
+.skill-actions .skill-remove { margin-left: 10px; background: none; border: 1px solid transparent; border-radius: 6px;
+    color: var(--text-muted); cursor: pointer; padding: 2px 6px; }
+.skill-actions .skill-remove:hover, .skill-actions .skill-remove:focus-visible { color: var(--danger); border-color: var(--danger); }
+tr.skill-off td:first-child { opacity: 0.55; }
+
 .status-learned {
     background: rgb(var(--ok-rgb) / 0.12);
     color: var(--ok);
@@ -2523,9 +2547,6 @@ button {
     font-weight: 600;
 }
 
-:root[data-theme="light"] .message-bubble strong {
-    color: var(--accent2-text);
-}
 
 .message-bubble code {
     background: var(--bg-sunken);

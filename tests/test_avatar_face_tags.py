@@ -138,3 +138,13 @@ def test_a_chat_turn_with_the_avatar_open(monkeypatch):
     finally:
         srv.shutdown()
         api._delete_session_db("face-tags")
+
+
+def test_a_sticker_she_types_out_becomes_her_face():
+    """V5 C: stickers are off while the avatar is open; a '[sticker:happy]' she writes anyway is a face, not text."""
+    from lucy.server.avatar_tags import AvatarTagFilter, strip_tags
+    f = AvatarTagFilter()
+    text, acts = f.feed("Everything is running clean.\n\n[sticker:happy]")
+    rest, more = f.flush()
+    assert "[sticker" not in text + rest and acts + more == [{"emotion": "happy"}]
+    assert strip_tags("Ok. [sticker:thinking]").strip() == "Ok."

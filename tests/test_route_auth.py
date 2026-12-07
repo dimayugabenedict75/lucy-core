@@ -18,6 +18,7 @@ PUBLIC = {
     ("POST", "/login"): "sign-in (checks the key itself, rate limited)",
     ("GET", "/logout"): "clears the session cookie",
     ("GET", "/chat.css"): "static asset",
+    ("GET", "/themes.css"): "static asset (V5 D themes)",
     ("GET", "/chat.js"): "static asset, contains no secrets",
     ("GET", "/vendor/{name}"): "vendored libraries (DOMPurify, marked), fixed allowlist",
     ("GET", "/vendor/fonts/{name}"): "vendored fonts (F2), *.woff2 names and fonts.css only",

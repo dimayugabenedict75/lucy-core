@@ -96,6 +96,7 @@ async def root(request: Request):
     # an updated chat.js / chat.css is picked up on the next page load without
     # editing the version number by hand.
     html = html.replace("__CSS_VERSION__", _api._asset_version("chat.css"))
+    html = html.replace("__THEMES_VERSION__", _api._asset_version("themes.css"))
     html = html.replace("__JS_VERSION__", _api._asset_version("chat.js"))
     html = _api._proactive.inject_client(html)                   # shows what Lucy says first (toast / notification)
     return _api._page_response(request, html, new_cookie)
@@ -107,6 +108,15 @@ async def serve_css():
     css_path = _api._paths.UI_DIR / "chat.css"
     css = Path(css_path).read_text(encoding="utf-8")
     return HTMLResponse(content=css, media_type="text/css")
+
+
+@router.get("/themes.css")
+async def serve_themes_css():
+    """V5 D: the themes (Oilslick, Glass, Soft light, Clean minimal dark) over chat.css (which is Circuit)."""
+    css_path = _api._paths.UI_DIR / "themes.css"
+    if not css_path.exists():
+        return HTMLResponse(content="", media_type="text/css")
+    return HTMLResponse(content=Path(css_path).read_text(encoding="utf-8"), media_type="text/css")
 
 
 @router.get("/chat.js")

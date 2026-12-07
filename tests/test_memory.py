@@ -617,3 +617,14 @@ def test_chunking():
     assert chunk_text("   ") == []
     c = chunk_text("word " * 1000)
     assert 1 < len(c) <= 40 and all(len(x) <= 900 for x in c)
+
+
+def test_the_avatar_mini_chat_is_never_indexed(tmp_path):
+    """V5 B3: temporary means temporary: the avatar's mini chat never lands in the semantic index."""
+    from lucy.memory import semantic
+    msgs = MSGS + [("avatar-tmp-abc", "user", "my graphics driver keeps crashing with vulkan again today")]
+    idx, _ = mk_sem(tmp_path, msgs)
+    assert idx.index_pending()["msg"] == 3 and idx.counts() == {"msg": 3}
+    assert all(not h["session_id"].startswith("avatar-tmp-") for h in idx.search("gpu problems", limit=5))
+    src = (pathlib.Path(__file__).resolve().parents[1] / "src/lucy/server/sessions_db.py").read_text(encoding="utf-8")
+    assert f'TEMP_PREFIX = "{semantic.TEMP_SESSION_PREFIX}"' in src           # the two prefixes stay the same

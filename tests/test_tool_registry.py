@@ -602,11 +602,19 @@ def test_cache_prompt_is_requested_from_llama_server():
     assert api.llm.request_extras().get("cache_prompt") is True
 
 
-def test_default_order_keeps_everything_that_never_changes_in_front_of_the_facts():
+def test_the_default_order_is_late_so_the_whole_history_stays_cached():
     with setting(None, skills=True):
         a, b = build("hello there"), build("something else entirely")
+        order = api._prompt_order()
+    assert order == "late" and a[:-1] == b[:-1]
+
+
+def test_static_first_keeps_everything_that_never_changes_in_front_of_the_facts():
+    with setting("static_first", skills=True):
+        a, b = build("hello there"), build("something else entirely")
+        order = api._prompt_order()                  # read inside: leaving the block restores the default ("late")
     n = common_prefix(a, b)
-    assert api._prompt_order() == "static_first"
+    assert order == "static_first"
     assert n >= 3 and a[0]["content"] == api._persona_text()            # persona + memory rules + tool rules (+ digest) are identical
     assert "FACT-ABOUT" in a[n]["content"] and "FACT-ABOUT" in b[n]["content"]      # the first difference IS the recalled facts
     assert all("FACT-ABOUT" not in m["content"] and "SKILL<" not in m["content"] for m in a[:n])
@@ -630,7 +638,7 @@ def test_late_order_moves_facts_and_skills_onto_the_last_user_message():
 
 def test_an_unknown_order_falls_back_to_the_default():
     with setting("nonsense"):
-        assert api._prompt_order() == "static_first"
+        assert api._prompt_order() == "late"
 
 
 # ---------------------------------------------------------------- the tool list is part of the prompt too

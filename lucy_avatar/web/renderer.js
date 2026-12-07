@@ -169,6 +169,25 @@
     send({ t: 'reply', id: m.id, data: data || {} });
   }
 
+  function partDrawables(partIds) {
+    // indices of the drawables whose part is one of partIds or sits (at any depth) inside one of them
+    if (!M) return [];
+    const P = M.raw.parts, D = M.raw.drawables;
+    const want = new Set(partIds), pIds = Array.from(P.ids), parents = P.parentIndices;
+    const inside = new Array(pIds.length).fill(null);
+    const isIn = (i) => {
+      if (i < 0) return false;
+      if (inside[i] !== null) return inside[i];
+      inside[i] = false;                                   // guards against a (broken) cycle
+      inside[i] = want.has(pIds[i]) || (parents ? isIn(parents[i]) : false);
+      return inside[i];
+    };
+    const out = [], dp = D.parentPartIndices;
+    if (!dp) return out;
+    for (let i = 0; i < dp.length; i++) if (isIn(dp[i])) out.push(i);
+    return out;
+  }
+
   async function rpc(cmd, args) {
     switch (cmd) {
       case 'snapshot': return snapshot();
@@ -181,7 +200,14 @@
       }
       case 'visemes': return startVisemes(args);
       case 'mic': await setMic(!!args.enabled); return { enabled: !!S.lip.mic };
-      case 'tint_meshes': return { matched: engine.tintMeshes({ exact: args.exact, contains: args.contains, indices: args.indices, rgba: args.rgba || null }) };
+      case 'tint_meshes': {
+        // Lucy Core (V5 C): "part:<PartId>" in `exact` = every art mesh under that part (and its child parts), so a
+        // clothing piece can be coloured by its name in the model ("HOODIE", "JEANPANTS") instead of mesh numbers.
+        const exact = [], parts = [];
+        for (const x of args.exact || []) (String(x).startsWith('part:') ? parts : exact).push(String(x).replace(/^part:/, ''));
+        const indices = (args.indices || []).concat(parts.length ? partDrawables(parts) : []);
+        return { matched: engine.tintMeshes({ exact, contains: args.contains, indices, rgba: args.rgba || null }) };
+      }
       default: throw new Error('unknown rpc ' + cmd);
     }
   }
@@ -789,16 +815,60 @@
     return { x: (e.clientX / window.innerWidth) * 2 - 1, y: 1 - (e.clientY / window.innerHeight) * 2, region };
   }
 
+  // Lucy Core (V5 C): inside Lucy's window (no native widget window: no window.ipc) a plain drag MOVES her (pan), the
+  // wheel zooms toward the mouse anywhere, two fingers pinch-zoom on a phone, a double-click resets the view. The
+  // desktop widget keeps its behaviour (drag = move the window, Ctrl+drag = pan, wheel on her = zoom).
+  const EMBEDDED = !window.ipc;
+  const pointers = new Map();
+  let pinch = null;
+
+  function zoomAt(px, py, newSize) {
+    // keep the point under (px, py) where it is while the size changes
+    if (!M) return;
+    const { width: W, height: H } = screenSize();
+    const fit = Math.min(W / M.baseW, H / M.baseH) * 0.95;
+    const s0 = M.scale, s1 = fit * Math.pow(4, newSize / 100);
+    const cx = px - (px - M.cx) * (s1 / s0), cy = py - (py - M.cy) * (s1 / s0);
+    S.transform.size = newSize;
+    S.transform.x = (cx - W / 2) / (W / 2);
+    S.transform.y = (H / 2 - cy) / (H / 2) - S.bounceY;
+    layout();
+  }
+
+  function resetView() {
+    S.tween = null;
+    S.transform.x = 0; S.transform.y = 0; S.transform.size = 0;
+    send({ t: 'transform', transform: S.transform });
+  }
+
   let down = null;
   view.addEventListener('pointerdown', (e) => {
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (EMBEDDED && pointers.size === 2) {                 // pinch starts: no pan, no click
+      const [a, b] = [...pointers.values()];
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, size: num(S.transform.size, 0) };
+      down = null;
+      return;
+    }
     if (e.button !== 0) return;
-    down = { x: e.clientX, y: e.clientY, ctrl: e.ctrlKey, hit: hitTest(e.clientX, e.clientY), tx: S.transform.x, ty: S.transform.y };
-    if (down.ctrl) view.setPointerCapture(e.pointerId);
+    const pan = EMBEDDED || e.ctrlKey;
+    down = { x: e.clientX, y: e.clientY, ctrl: pan, moved: false, hit: hitTest(e.clientX, e.clientY), tx: S.transform.x, ty: S.transform.y };
+    if (pan) view.setPointerCapture(e.pointerId);
   });
   view.addEventListener('pointermove', (e) => {
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pointers.size >= 2) {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      S.tween = null;
+      zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, clamp(pinch.size + Math.log(d / pinch.d) / Math.log(4) * 100, -100, 100));
+      return;
+    }
     if (!down) return;
     const dx = e.clientX - down.x, dy = e.clientY - down.y;
     if (down.ctrl) {
+      if (!down.moved && Math.hypot(dx, dy) <= 4) return;  // a small wobble is still a click
+      down.moved = true;
       S.tween = null;
       const sz = screenSize();
       S.transform.x = down.tx + dx / (sz.width / 2);
@@ -807,19 +877,29 @@
     }
     if (Math.hypot(dx, dy) > 4) { const hit = down.hit; down = null; if (hit) ipc({ t: 'drag' }); }
   });
-  view.addEventListener('pointerup', (e) => {
+  const endPointer = (e) => {
+    pointers.delete(e.pointerId);
+    if (pinch) {
+      if (pointers.size < 2) { pinch = null; send({ t: 'transform', transform: S.transform }); }
+      return;
+    }
     if (!down) return;
-    if (down.ctrl) send({ t: 'transform', transform: S.transform });
-    else if (down.hit) emit('click', clickInfo(e));
+    if (down.ctrl && down.moved) send({ t: 'transform', transform: S.transform });
+    else if (down.hit && e.type === 'pointerup') emit('click', clickInfo(e));
     down = null;
-  });
+  };
+  view.addEventListener('pointerup', endPointer);
+  view.addEventListener('pointercancel', endPointer);
   view.addEventListener('wheel', (e) => {
-    if (!hitTest(e.clientX, e.clientY)) return;
+    if (!EMBEDDED && !hitTest(e.clientX, e.clientY)) return;
     e.preventDefault();
     S.tween = null;
-    S.transform.size = clamp(S.transform.size - e.deltaY * 0.05, -100, 100);
+    const size = clamp(num(S.transform.size, 0) - e.deltaY * 0.05, -100, 100);
+    if (EMBEDDED) zoomAt(e.clientX, e.clientY, size); else S.transform.size = size;
     send({ t: 'transform', transform: S.transform });
   }, { passive: false });
+  view.addEventListener('dblclick', (e) => { if (EMBEDDED) { e.preventDefault(); resetView(); } });
+  if (EMBEDDED) view.style.touchAction = 'none';            // the page must not scroll / zoom while she is dragged
   window.addEventListener('contextmenu', (e) => e.preventDefault());
   window.addEventListener('keydown', (e) => {
     if (e.key === 'F5' || (e.ctrlKey && (e.key === 'r' || e.key === 'R' || e.key === 'p' || e.key === 'P'))) e.preventDefault();
@@ -842,6 +922,165 @@
     };
   }
 
+  // ---------------------------------------------------------------- V5 C: wardrobe (item pictures, colour targets)
+  // For one picker parameter ("Shirt Type"): which art meshes change when its value changes (= the item itself:
+  // its colour target, exact, straight from the model), and a small picture of each variant, cropped to the item.
+  // Nothing is kept: the parameter values are put back right after, and the next frame draws her as before.
+  function _visibleMeshes() {
+    const D = M.raw.drawables, vis = Live2DCubismCore.Utils.hasIsVisibleBit, out = new Set();
+    for (let i = 0; i < D.count; i++) if (D.opacities[i] >= 0.05 && vis(D.dynamicFlags[i])) out.add(i);
+    return out;
+  }
+
+  function _setParamNow(id, v) {
+    const p = M.params.get(id);
+    if (!p) return false;
+    M.raw.parameters.values[p.idx] = clamp(v, p.min, p.max);
+    M.raw.update();
+    return true;
+  }
+
+  function _drawNow() {
+    const gl = engine.gl;
+    gl.viewport(0, 0, view.width, view.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    engine.draw();                                           // the same draw as every frame, just now
+  }
+
+  function _meshRect(indices) {
+    // the item's rectangle in canvas pixels (the same model-units -> pixels mapping as engine.draw)
+    const ci = engine.canvasInfo, pl = engine.place, dpr = engine.dpr || 1;
+    const s = pl.scale * dpr, X0 = pl.cx * dpr, Y0 = pl.cy * dpr, c = Math.cos(pl.rotation), sn = Math.sin(pl.rotation);
+    const ppu = ci.PixelsPerUnit, ox = ci.CanvasOriginX - ci.CanvasWidth / 2, oy = ci.CanvasOriginY - ci.CanvasHeight / 2;
+    const sx0 = X0 + s * c * ox - s * sn * oy, sy0 = Y0 + s * sn * ox + s * c * oy;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const D = M.raw.drawables;
+    for (const i of indices) {
+      const v = D.vertexPositions[i];
+      for (let k = 0; k < v.length; k += 2) {
+        const ux = v[k], uy = v[k + 1];
+        const x = s * c * ppu * ux + s * sn * ppu * uy + sx0, y = sy0 + s * sn * ppu * ux - s * c * ppu * uy;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+    }
+    return x0 < x1 && y0 < y1 ? { x0, y0, x1, y1 } : null;
+  }
+
+  function _crop(rect, size) {
+    const w = rect.x1 - rect.x0, h = rect.y1 - rect.y0, side = Math.max(w, h) * 1.12;
+    const cx = (rect.x0 + rect.x1) / 2, cy = (rect.y0 + rect.y1) / 2;
+    const out = document.createElement('canvas');
+    out.width = size; out.height = size;
+    out.getContext('2d').drawImage(view, cx - side / 2, cy - side / 2, side, side, 0, 0, size, size);
+    return out.toDataURL('image/png');
+  }
+
+  function _keyValues(param) {
+    // the artist's real variant points for this parameter (Cubism Core: parameters.keyValues), or null if unknown
+    const p = M.params.get(param), P = M.raw.parameters;
+    try {
+      const kv = P.keyValues && P.keyValues[p.idx];
+      if (kv && kv.length >= 2) return Array.from(kv).map(Number).filter((v) => v >= p.min - 1e-6 && v <= p.max + 1e-6);
+    } catch (e) { /* older Core */ }
+    return null;
+  }
+
+  function wardrobeRow(args) {
+    // Round 4: with args.values = those values (as before); without = the parameter's real variant points (or a fine
+    // sample when the Core does not tell them), and only DIFFERENT-looking variants come back: one card per look,
+    // "none" first. swaps:false = this parameter does not swap items (it only bends / resizes): it stays a slider.
+    if (!M) return { ok: false, error: 'no model' };
+    const param = String(args.param || ''), size = Math.max(32, Math.min(256, num(args.size, 96)));
+    const p = M.params.get(param);
+    if (!p) return { ok: false, error: 'unknown parameter' };
+    let values = (args.values || []).map(Number), exact = values.length >= 2, sampled = false;
+    if (!exact) {
+      values = _keyValues(param);
+      if (!values) {
+        sampled = true;
+        values = [];
+        const whole = Math.abs(p.min - Math.round(p.min)) < 1e-6 && Math.abs(p.max - Math.round(p.max)) < 1e-6 && p.max - p.min <= 120;
+        if (whole) for (let v = Math.round(p.min); v <= Math.round(p.max); v++) values.push(v);   // artists use whole numbers
+        else for (let k = 0; k <= 40; k++) values.push(p.min + (p.max - p.min) * k / 40);
+      }
+    }
+    values = [...new Set(values.map((v) => Math.round(v * 10000) / 10000))].sort((x, y) => x - y).slice(0, 80);
+    if (values.length < 2) return { ok: true, swaps: false, meshes: [], options: [] };
+    const skip = new Set(partDrawables(args.skipParts || []));           // skin / body: never part of an item
+    const P = M.raw.parameters, D = M.raw.drawables, saved = Float32Array.from(P.values);
+    try {
+      // Round 5: scan on a given outfit (the model's defaults), not on whatever she wears (that may hide this item)
+      for (const [id, v] of Object.entries(args.base || {})) {
+        const q = M.params.get(id);
+        if (q && id !== param) P.values[q.idx] = clamp(Number(v), q.min, q.max);
+      }
+      const states = values.map((v) => { _setParamNow(param, v); return { v, vis: _visibleMeshes(), op: Float32Array.from(D.opacities) }; });
+      const all = new Set(), common = new Set(states[0].vis);
+      for (const st of states) { for (const i of st.vis) all.add(i); for (const i of [...common]) if (!st.vis.has(i)) common.delete(i); }
+      const changing = [...all].filter((i) => !common.has(i) && !skip.has(i));
+      // Round 5: a model also HIDES pieces of other clothes when an item goes on (a hoodie hides the shirt sleeves,
+      // boots hide the stocking feet). Those "covered" pieces are not the item. The item's own pieces live in one
+      // folder of the model: the pieces that show with exactly one variant (and not in the barest state) are surely
+      // the item's, their deepest common folder is the item's folder, and changing pieces outside it are covered.
+      const visIn = new Map(changing.map((i) => [i, states.filter((st) => st.vis.has(i)).length]));
+      let bare = states[0], nBare = Infinity;
+      for (const st of states) {
+        const n = changing.filter((i) => st.vis.has(i)).length;
+        if (n < nBare) { bare = st; nBare = n; }
+      }
+      const PP = M.raw.parts.parentIndices, DP = D.parentPartIndices;
+      const ancestors = (pi) => { const out = []; let k = pi, guard = 0; while (k >= 0 && guard++ < 64) { out.push(k); k = PP ? PP[k] : -1; } return out; };
+      const strong = changing.filter((i) => visIn.get(i) === 1 && !bare.vis.has(i));
+      const seed = strong.length ? strong : changing.filter((i) => !bare.vis.has(i));
+      let covered = new Set();
+      let folder = -1;
+      if (seed.length && DP) {
+        let shared = ancestors(DP[seed[0]]);
+        for (const i of seed.slice(1)) { const a = new Set(ancestors(DP[i])); shared = shared.filter((x) => a.has(x)); }
+        folder = shared.length ? shared[0] : -1;                      // the deepest folder all of them share
+      }
+      if (folder >= 0) covered = new Set(changing.filter((i) => !ancestors(DP[i]).includes(folder)));
+      else covered = new Set(changing.filter((i) => bare.vis.has(i) && visIn.get(i) >= 2));   // no folder info
+      const variable = new Set(changing.filter((i) => !covered.has(i)));
+      if (!variable.size) return { ok: true, swaps: false, meshes: [], options: [], debug: { values, covered: covered.size } };
+      let keep = states;
+      if (sampled) {                                                   // in-between samples are blends: only crisp ones
+        keep = states.filter((st) => [...variable].every((i) => st.op[i] < 0.05 || st.op[i] > 0.95));
+      }
+      // one card per look: the set of item meshes it shows ("none" = shows none of them); of several values with the
+      // same look, the crispest one (fully shown / fully hidden), then the lowest
+      const blur = (st) => { let b = 0; for (const i of variable) b += Math.min(st.op[i], 1 - st.op[i]); return b; };
+      const looks = new Map();
+      for (const st of keep) {
+        const mine = [...st.vis].filter((i) => variable.has(i)).sort((x, y) => x - y);
+        const sig = mine.join(','), b = blur(st), old = looks.get(sig);
+        if (!old || b < old.blur - 1e-6) looks.set(sig, { v: st.v, mine, blur: b });
+      }
+      const ordered = [...looks.values()].sort((x, y) => (x.mine.length === 0 ? -1 : y.mine.length === 0 ? 1 : x.v - y.v));
+      if (!exact && ordered.length < 2) return { ok: true, swaps: false, meshes: [], options: [] };
+      const options = ordered.map((look) => {
+        if (!look.mine.length) return { value: look.v, empty: true };
+        _setParamNow(param, look.v);
+        _drawNow();
+        const rect = _meshRect(look.mine);
+        return rect ? { value: look.v, thumb: _crop(rect, size) } : { value: look.v, empty: true };
+      });
+      return { ok: true, swaps: true, meshes: [...variable].map((i) => D.ids[i]), options,
+               debug: { values, bare: bare.v, item: variable.size, covered: covered.size, looks: options.length } };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    } finally {
+      P.values.set(saved);
+      M.raw.update();
+    }
+  }
+
+  function partMeshIds(partIds) {
+    if (!M) return [];
+    return partDrawables(partIds || []).map((i) => M.raw.drawables.ids[i]);
+  }
+
   // Lucy Core: the chat page plays her voice and hands the mouth level in directly (same-origin iframe), so the
   // mouth follows exactly the audio the user hears. A value holds for 250 ms; the usual attack/release smoothing
   // applies. emotions / gestures go through the host API (Lucy's /api/avatar/*), not here.
@@ -851,6 +1090,9 @@
       S.lip.manualUntil = S.lip.manual > 0 ? now() + 250 : 0;
     },
     ready: () => !!M,
+    resetView,                                             // V5 C: Customize > Avatar > Reset view
+    wardrobeRow,                                           // V5 C: item pictures + colour targets per picker
+    partMeshIds,                                           // V5 C: old part-based colours -> mesh ids
     status: () => ({ loaded: !!M, connected: !!(ws && ws.readyState === 1), fps: Math.round(engine.fps || 0) }),
   };
 

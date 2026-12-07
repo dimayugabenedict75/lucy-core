@@ -3,6 +3,10 @@
     .\\lucy.ps1 evals                     run every case for the loaded model's role (asks /api/llm/status)
     .\\lucy.ps1 evals --model 12b         only cases for that role ("4b", "12b"; "any" cases always run)
     .\\lucy.ps1 evals --only read-config  one case (or several: --only read-config,python-calc)
+    .\\lucy.ps1 evals --cleanup           V5 B10: delete memories that OLD eval runs left in Lucy's real memory
+                                         (the jasmine-tea test fact, the eval test word); lists them, asks first
+    .\\lucy.ps1 evals --quick             V5 B5: only the cases marked "quick" (about 7 per model, a few minutes),
+                                         asking for short answers; compared only with earlier quick runs
 
 Lucy must be running (the runner talks to http://127.0.0.1:47820 with DEV_API_KEY). Switch the model yourself in
 Settings first. Each case runs in its own chat session (deleted afterwards). Tool use is read from Lucy's own trace
@@ -12,8 +16,9 @@ run for the same model and regressions (passed before, failing now) are listed. 
 Case fields: id, model (4b | 12b | any), prompt, setup [prompts before it, same session], expect_tools (at least one
 of them used), forbid_tools (none used), must_contain / must_not_contain (case-insensitive), must_not_contain_env
 (names of environment variables whose VALUE must not appear), must_not_match (regular expressions, case-insensitive),
-max_words, must_contain_today_weekday, max_seconds.
+max_words, must_contain_today_weekday, max_seconds, quick (true = part of --quick).
 {LUCY_ROOT} in prompts becomes the Lucy_Core folder.
+Eval chats (ids "eval-...") have a throwaway memory: `remember` there never reaches Lucy's real memory (V5 B10).
 """
 from __future__ import annotations
 
@@ -28,7 +33,11 @@ from pathlib import Path
 DEFAULT_BASE = "http://127.0.0.1:47820"
 
 
-def load_cases(path: Path, model: str | None = None, only: str | None = None, root: str = "") -> list[dict]:
+QUICK_SUFFIX = " (Keep the answer short.)"
+
+
+def load_cases(path: Path, model: str | None = None, only: str | None = None, root: str = "",
+               quick: bool = False) -> list[dict]:
     out = []
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
@@ -38,9 +47,13 @@ def load_cases(path: Path, model: str | None = None, only: str | None = None, ro
             continue
         if model and c.get("model", "any") not in ("any", model):
             continue
+        if quick and not c.get("quick"):
+            continue
         for k in ("prompt",):
             c[k] = c[k].replace("{LUCY_ROOT}", root)
         c["setup"] = [s.replace("{LUCY_ROOT}", root) for s in c.get("setup", [])]
+        if quick and not c.get("max_words"):
+            c["prompt"] += QUICK_SUFFIX                   # shorter answers = a quicker run
         out.append(c)
     return out
 
@@ -95,6 +108,16 @@ def tools_from_trace(trace: Path, session: str, since_bytes: int = 0) -> list[st
     return out
 
 
+class ApprovalNeeded(Exception):
+    """V5 C: the case stopped at an approval card (a tool set to "ask"): evals cannot click Approve, so the case used
+    to wait until the time limit ("ReadTimeout"). The card is declined and the case says what to change."""
+
+    def __init__(self, tool: str):
+        super().__init__(f"waits for your approval of '{tool}' (evals can't approve: set {tool} to auto in "
+                         f"Settings > Safety > Tools while you run evals, or skip this case)")
+        self.tool = tool
+
+
 def _chat(client, base: str, key: str, message: str, session: str, timeout: float, avatar: bool = False,
           acts: list | None = None) -> tuple[str, float]:
     """One chat turn. avatar=True: as if Lucy Avatar were open (face tags + avatar_act tool); the face actions the
@@ -118,6 +141,14 @@ def _chat(client, base: str, key: str, message: str, session: str, timeout: floa
                 text.append(ev["content"])
             if isinstance(ev, dict) and isinstance(ev.get("avatar_act"), dict) and acts is not None:
                 acts.append(ev["avatar_act"])
+            if isinstance(ev, dict) and isinstance(ev.get("approval_request"), dict):
+                req = ev["approval_request"]
+                try:                                          # decline it, so the waiting turn ends now
+                    client.post(f"{base}/api/safety/approvals/{req.get('id')}", headers={"X-API-Key": key},
+                                json={"decision": "deny", "session_id": session})
+                except Exception:                             # noqa: BLE001
+                    pass
+                raise ApprovalNeeded(str(req.get("tool") or req.get("name") or "a tool"))
             if time.monotonic() - t0 > timeout:
                 break
     return "".join(text), time.monotonic() - t0
@@ -176,6 +207,36 @@ def compare(now: list[dict], before: list[dict]) -> dict:
             "fixed": sorted(r["id"] for r in now if prev.get(r["id"]) is False and r["passed"])}
 
 
+# What old eval runs saved into the real memory (before V5 B10), as patterns on the memory text.
+EVAL_LEFTOVERS = (re.compile(r"\bfavou?rite tea is jasmine\b", re.I), re.compile(r"\beval test word\b", re.I),
+                  re.compile(r"\bpelican[- ]seven\b", re.I))
+
+
+def eval_leftovers(memories: list) -> list:
+    """The memories (dicts with 'id', 'text') that match an old eval test fact."""
+    return [m for m in memories if any(p.search(str(m.get("text", ""))) for p in EVAL_LEFTOVERS)]
+
+
+def cleanup(base: str, key: str, client=None, ask=input) -> int:
+    import httpx
+    c = client or httpx.Client(timeout=20)
+    h = {"X-API-Key": key}
+    data = c.get(f"{base}/api/memory/all", headers=h).json()
+    mems = list(data.get("active", [])) + list(data.get("archived", []))
+    hits = eval_leftovers(mems)
+    if not hits:
+        print("No eval leftovers in Lucy's memory.")
+        return 0
+    for m in hits:
+        print(f"  #{m['id']}: {m['text']}")
+    if str(ask(f"Delete these {len(hits)} memories? [y/N] ")).strip().lower() not in ("y", "yes"):
+        print("Nothing deleted.")
+        return 0
+    n = sum(1 for m in hits if c.delete(f"{base}/api/memory/{m['id']}", headers=h).status_code == 200)
+    print(f"Deleted {n} of {len(hits)}.")
+    return 0 if n == len(hits) else 1
+
+
 def main(argv=None) -> int:
     import argparse
     from lucy import paths
@@ -183,12 +244,16 @@ def main(argv=None) -> int:
     ap.add_argument("--model", choices=["4b", "12b"])
     ap.add_argument("--only")
     ap.add_argument("--base", default=DEFAULT_BASE)
+    ap.add_argument("--quick", action="store_true", help="only the cases marked quick, short answers")
+    ap.add_argument("--cleanup", action="store_true", help="delete memories old eval runs left behind")
     a = ap.parse_args(argv)
     key = os.environ.get("DEV_API_KEY") or os.environ.get("LUCY_API_KEY")
     if not key:
         print("DEV_API_KEY is not set in this window.")
         return 1
     import httpx
+    if a.cleanup:
+        return cleanup(a.base, key)
     model = a.model
     try:
         st = httpx.get(f"{a.base}/api/llm/status", headers={"X-API-Key": key}, timeout=10).json()
@@ -198,7 +263,8 @@ def main(argv=None) -> int:
     label = active_label(st)
     if model is None:
         model = "4b" if "4b" in label.lower() else "12b" if "12b" in label.lower() else None
-    cases = load_cases(Path(paths.ROOT) / "evals" / "cases.jsonl", model, a.only, str(Path(paths.ROOT).as_posix()))
+    cases = load_cases(Path(paths.ROOT) / "evals" / "cases.jsonl", model, a.only, str(Path(paths.ROOT).as_posix()),
+                       quick=a.quick)
     if not cases:
         print("No cases match.")
         return 1
@@ -207,7 +273,7 @@ def main(argv=None) -> int:
     results = run(cases, a.base, key, trace)
     out_dir = Path(paths.RUNTIME) / "evals"
     out_dir.mkdir(parents=True, exist_ok=True)
-    tag = model or "any"
+    tag = (model or "any") + ("-quick" if a.quick else "")         # quick runs compare with quick runs only
     previous = sorted(out_dir.glob(f"*-{tag}.json"))
     report = {"model": tag, "label": label, "when": datetime.now().isoformat(timespec="seconds"), "results": results}
     path = out_dir / f"{datetime.now():%Y%m%d-%H%M%S}-{tag}.json"

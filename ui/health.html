@@ -1,9 +1,16 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lucy Core - Health</title>
+<script nonce="__CSP_NONCE__">try{var t=localStorage.getItem('lucy.theme');t={dark:'circuit',light:'paper'}[t]||t;if(/^(circuit|oilslick|glass|paper|minimal)$/.test(t))document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
 <style>
 :root{--bg:#fff;--fg:#1c1c1e;--mut:#6b6b70;--card:#f4f4f6;--line:#dcdce0;--ok:#1a9b4b;--bad:#d03a3a;--warn:#c27c00;--acc:#5b5bd6}
 @media (prefers-color-scheme:dark){:root{--bg:#141416;--fg:#ececf0;--mut:#9a9aa3;--card:#1e1e22;--line:#34343a;--ok:#3ccf74;--bad:#ff6b6b;--warn:#f0b34a;--acc:#8c8cff}}
+/* V5 D: the chat page's theme (kept in Lucy, copied in this browser) */
+html[data-theme=circuit]{--bg:#020a18;--fg:#cfe6ff;--mut:#8fb0d4;--card:#061a3a;--line:rgba(47,150,255,.32);--ok:#19e6b4;--bad:#ff4d5e;--warn:#ffb020;--acc:#27d3ff;color-scheme:dark}
+html[data-theme=oilslick]{--bg:#050507;--fg:#e9e6f5;--mut:#a9a2c6;--card:#121218;--line:rgba(170,150,255,.28);--ok:#6ee7b7;--bad:#ff6b8a;--warn:#ffc46b;--acc:#7ee7c9;color-scheme:dark}
+html[data-theme=glass]{--bg:#0b1022;--fg:#e8ecff;--mut:#b0b8dd;--card:#1b2142;--line:rgba(255,255,255,.2);--ok:#5eead4;--bad:#ff7a8a;--warn:#ffd166;--acc:#a9c1ff;color-scheme:dark}
+html[data-theme=paper]{--bg:#f5efe4;--fg:#3b2f24;--mut:#6a5845;--card:#fffaf2;--line:rgba(120,86,50,.26);--ok:#2f7f53;--bad:#b8352a;--warn:#8f5c00;--acc:#a94e25;color-scheme:light}
+html[data-theme=minimal]{--bg:#111214;--fg:#d9dadf;--mut:#9fa1ab;--card:#1b1c20;--line:rgba(255,255,255,.12);--ok:#4ade80;--bad:#f87171;--warn:#fbbf24;--acc:#8ab4f8;color-scheme:dark}
 *{box-sizing:border-box}body{margin:0;padding:20px;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,Segoe UI,sans-serif;max-width:980px;margin-inline:auto}
 h1{font-size:20px;margin:0 0 4px}h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:22px 0 8px}
 .sub{color:var(--mut);margin-bottom:12px}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}

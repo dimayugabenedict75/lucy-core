@@ -49,6 +49,9 @@ class SkillsDatabase:
                     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            # V5 B2: a skill can be switched off in Settings (kept, but never matched)
+            if "enabled" not in [r[1] for r in self._conn.execute("PRAGMA table_info(skills)")]:
+                self._conn.execute("ALTER TABLE skills ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
             self._conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_skills_name ON skills(name)
             """)
@@ -63,7 +66,7 @@ class SkillsDatabase:
         self._ensure_tables()
         with self._lock:
             rows = self._conn.execute(
-                "SELECT skill_id, name, trigger, instructions, tools, category, source FROM skills"
+                "SELECT skill_id, name, trigger, instructions, tools, category, source, enabled FROM skills"
             ).fetchall()
         for row in rows:
             skill = dict(row)
@@ -75,6 +78,8 @@ class SkillsDatabase:
         """Rebuild the token -> skill_names index from the cache."""
         self._trigger_index = {}
         for name, skill in self._cache.items():
+            if not skill.get("enabled", 1):
+                continue                                  # V5 B2: switched off in Settings
             triggers = skill.get("trigger", "")
             # Split triggers on comma, pipe, or whitespace
             tokens = re.split(r'[\s,|]+', triggers.lower())
@@ -128,7 +133,9 @@ class SkillsDatabase:
             self._conn.commit()
         # Update cache — store tools as list, not YAML string
         tools_list = tools if tools is not None else []
+        old = self._cache.get(name) or {}
         skill = {
+            "enabled": old.get("enabled", 1),             # re-learning a skill keeps its on/off switch
             "name": name,
             "trigger": trigger,
             "instructions": instructions,
@@ -214,6 +221,30 @@ class SkillsDatabase:
             )
             count += 1
         return count
+
+    def set_enabled(self, name: str, enabled: bool) -> bool:
+        """V5 B2: switch a skill on or off (kept in the database either way). False if there is no such skill."""
+        self._ensure_tables()
+        with self._lock:
+            cur = self._conn.execute("UPDATE skills SET enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE name = ?",
+                                     (1 if enabled else 0, name))
+            self._conn.commit()
+        if not cur.rowcount:
+            return False
+        if name in self._cache:
+            self._cache[name]["enabled"] = 1 if enabled else 0
+        self._build_trigger_index()
+        return True
+
+    def delete(self, name: str) -> bool:
+        """V5 B2: remove a skill. A skill that came from a definitions/*.md file comes back with Import."""
+        self._ensure_tables()
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM skills WHERE name = ?", (name,))
+            self._conn.commit()
+        self._cache.pop(name, None)
+        self._build_trigger_index()
+        return bool(cur.rowcount)
 
     def close(self):
         self._conn.close()

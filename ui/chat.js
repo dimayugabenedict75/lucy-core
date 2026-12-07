@@ -199,6 +199,31 @@ let _pcmChain = Promise.resolve(); // chunks are scheduled strictly in arrival o
 let _pcmSources = [];             // scheduled/playing chunks, so a barge-in can stop them (E1)
 let _voiceAudios = new Set();     // WAV replies playing
 let _hushSeq = 0;                 // bumped by hushSpeech(): chunks fetched before it are dropped
+// V5 A2: no clicks, and a lead that grows when the voice can't keep up.
+const PCM_FADE_SEC = 0.004;       // 4 ms fade where the sound stops or starts again (an underrun): no click
+const PCM_RESUME_MAX_SEC = 2.5;   // after each stutter in one reply the restart lead grows x1.5, up to this
+const PCM_NEW_UTTERANCE_SEC = 1.5; // the queue empty this long = a new reply, not a stutter
+let _pcmResume = PCM_PREBUFFER_SEC;
+let _pcmLastGain = null;          // gain node of the last scheduled chunk (its fade-out is cancelled when the next
+let _pcmLastEnd = 0;              //   chunk joins seamlessly) and the AudioContext time it ends
+window.__pcmStats = {chunks: 0, underruns: 0, resume: PCM_PREBUFFER_SEC, lastHold: 0, sentencePauses: 0};
+// V5 B0: pauses only between sentences. Each piece of a reply (whole sentences) starts with {"piece": chars}. If the
+// voice arrives slower than it plays (the chat model still writing on the same GPU), the page waits AT THE START of
+// the piece, long enough that the whole piece then plays without running dry, instead of stopping mid-sentence.
+const PCM_SEC_PER_CHAR = 0.055;   // measured: a 902-character story = 50 s of speech (voice bench)
+const PCM_HOLD_MAX_SEC = 2.5;
+const PCM_HOLD_MARGIN_SEC = 0.15;
+let _pcmRate = 0;                 // wall seconds per second of audio, measured from chunk arrivals (0 = not yet)
+let _pcmLastArrival = 0;          // performance.now()/1000 of the previous chunk
+let _pcmLastDur = 0;              // its length in seconds
+function _pcmPieceHold(pieceChars, firstChunkSec, rate) {
+    // seconds to wait before a piece so it never runs dry: with audio arriving `rate` s per s of sound, playing D s
+    // needs a head start of rate * (D - firstChunk) - D (pure; tested in the browser test)
+    if (!(rate > 1) || !(pieceChars > 0)) return 0;
+    const dur = pieceChars * PCM_SEC_PER_CHAR;
+    const need = rate * Math.max(0, dur - firstChunkSec) - dur + PCM_HOLD_MARGIN_SEC;
+    return Math.max(0, Math.min(PCM_HOLD_MAX_SEC, need));
+}
 
 // E1 barge-in: you pressed the mic while Lucy was talking. Stop her voice here AND on the PC speakers
 // (DirectSound plays server-side), and the server stays silent for the rest of that reply.
@@ -208,6 +233,8 @@ function hushSpeech() {
     _pcmSources.forEach(src => { try { src.stop(); } catch (e) { /* already ended */ } });
     _pcmSources = [];
     _pcmFrames = 0;
+    _pcmLastGain = null;
+    _pcmResume = PCM_PREBUFFER_SEC;
     _voiceAudios.forEach(a => { try { a.pause(); } catch (e) { /* ignore */ } });
     _voiceAudios.clear();
     if (playing) fetch('/api/tts/hush', {method: 'POST', headers: authHeaders()}).catch(() => {});
@@ -239,7 +266,26 @@ function playPcmChunk(fileUrl, sampleRate, channels) {
     return _pcmChain;
 }
 
-function _schedulePcm(arrayBuffer, sampleRate) {
+// V5 A2: a voice chunk that came inline in the chat's event stream ({"pcm": base64 s16LE}); no file, no request.
+function playPcmBase64(b64, sampleRate, pieceChars) {
+    const seq = _hushSeq;
+    let ab = null;
+    try {
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        ab = bytes.buffer;
+    } catch (e) {
+        console.warn('PCM decode error:', e);
+        return _pcmChain;
+    }
+    _pcmChain = _pcmChain.then(() => {
+        if (seq === _hushSeq) _schedulePcm(ab, sampleRate || 24000, pieceChars || 0);
+    }).catch(e => console.warn('PCM playback error:', e));
+    return _pcmChain;
+}
+
+function _schedulePcm(arrayBuffer, sampleRate, pieceChars) {
     const ctx = _getAudioContext();
     const samples = new Int16Array(arrayBuffer, 0, arrayBuffer.byteLength >> 1);
     if (!samples.length) return;
@@ -249,19 +295,69 @@ function _schedulePcm(arrayBuffer, sampleRate) {
     buf.copyToChannel(f32, 0);
 
     const now = ctx.currentTime;
+    // B0: how fast is the voice arriving? (wall time between chunks / length of the chunk before)
+    const arrival = performance.now() / 1000;
+    if (_pcmLastArrival && !pieceChars && _pcmLastDur > 0 && arrival - _pcmLastArrival < 5) {
+        const inst = Math.max(0.2, Math.min(3, (arrival - _pcmLastArrival) / _pcmLastDur));
+        _pcmRate = _pcmRate ? 0.7 * _pcmRate + 0.3 * inst : inst;
+    }
+    _pcmLastArrival = arrival;
+    _pcmLastDur = buf.duration;
     let start = _pcmBaseTime + _pcmFrames / sampleRate;
-    if (_pcmFrames === 0 || start < now + 0.005) {
-        // First chunk, or the queue ran dry: restart with a prebuffer so the next chunks can arrive.
-        if (_pcmFrames > 0) {
-            console.warn(`[pcm] underrun: queue ran dry ${Math.round((now - start) * 1000)} ms ago`);
+    let resumed = false;
+    if (pieceChars > 0 && _pcmFrames > 0 && now - start < PCM_NEW_UTTERANCE_SEC) {
+        // the first chunk of a new piece: if the voice is behind, wait here (a pause between sentences)
+        const hold = _pcmPieceHold(pieceChars, buf.duration, _pcmRate);
+        const queued = Math.max(0, start - now);                // what is still playing from the piece before
+        const wait = Math.max(0, hold - queued);
+        window.__pcmStats.lastHold = wait;
+        if (start < now + 0.005 || wait > 0) {
+            if (start < now + 0.005) window.__pcmStats.sentencePauses++;   // ran out exactly at a sentence end
+            _pcmBaseTime = Math.max(start, now + 0.02) + wait;
+            _pcmFrames = 0;
+            start = _pcmBaseTime;
+            resumed = true;                                     // fade in, but it is NOT counted as a stutter
         }
-        _pcmBaseTime = now + PCM_PREBUFFER_SEC;
+    } else if (_pcmFrames === 0 || start < now + 0.005) {
+        // First chunk, or the queue ran dry: restart with a lead so the next chunks can arrive.
+        const dryFor = now - start;
+        if (_pcmFrames > 0 && dryFor < PCM_NEW_UTTERANCE_SEC) {
+            // a stutter inside a reply: the voice is slower than real time right now (e.g. the chat model is still
+            // writing on the same GPU), so wait longer this time and fade in instead of clicking
+            console.warn(`[pcm] underrun: queue ran dry ${Math.round(dryFor * 1000)} ms ago`);
+            window.__pcmStats.underruns++;
+            _pcmResume = Math.min(PCM_RESUME_MAX_SEC, _pcmResume * 1.5);
+            resumed = true;
+        } else {
+            _pcmResume = PCM_PREBUFFER_SEC;          // a new reply starts with the normal lead
+        }
+        window.__pcmStats.resume = _pcmResume;
+        // B0: a reply's first piece also waits long enough for itself when the voice is known to run behind
+        const firstHold = !resumed && pieceChars > 0 ? _pcmPieceHold(pieceChars, buf.duration, _pcmRate) : 0;
+        _pcmBaseTime = now + (resumed ? _pcmResume : Math.max(PCM_PREBUFFER_SEC, firstHold));
         _pcmFrames = 0;
         start = _pcmBaseTime;
     }
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(_voiceBus(ctx));                     // -> speakers, and tapped for Lucy Avatar's mouth (V4)
+    const gain = ctx.createGain();
+    const end = start + buf.duration;
+    if (resumed) {                                   // fade in after a gap
+        gain.gain.setValueAtTime(0, start);
+        gain.gain.linearRampToValueAtTime(1, start + PCM_FADE_SEC);
+    }
+    // fade out at the end, in case nothing follows in time; cancelled below when the next chunk joins seamlessly
+    gain.gain.setValueAtTime(1, Math.max(start + PCM_FADE_SEC, end - PCM_FADE_SEC));
+    gain.gain.linearRampToValueAtTime(0, end);
+    if (_pcmLastGain && Math.abs(_pcmLastEnd - start) < 0.002 && _pcmLastEnd - PCM_FADE_SEC > now) {
+        _pcmLastGain.gain.cancelScheduledValues(_pcmLastEnd - PCM_FADE_SEC);
+        _pcmLastGain.gain.setValueAtTime(1, _pcmLastEnd - PCM_FADE_SEC);
+    }
+    _pcmLastGain = gain;
+    _pcmLastEnd = end;
+    window.__pcmStats.chunks++;
+    src.connect(gain);
+    gain.connect(_voiceBus(ctx));                    // -> speakers, and tapped for Lucy Avatar's mouth (V4)
     src.onended = () => { _pcmSources = _pcmSources.filter(x => x !== src); };
     _pcmSources.push(src);
     src.start(start);
@@ -662,16 +758,45 @@ async function importChatFile(ev) {
 let toolRulesData = null;
 const TOOL_RULE_LABELS = {default: 'Default', auto: 'Auto', ask: 'Ask', deny: 'Off'};
 
+// V5 B4: the Tools / Audit tables once showed up empty. Now: "Loading..." right away, a time limit, up to 3 tries
+// (also when the server answers with an empty tool list, as it can while it is still starting), an answer that comes
+// late can never overwrite a newer one, and reopening Settings on the Safety tab loads them again.
+async function fetchJsonRetry(url, {tries = 3, timeoutMs = 15000, waitMs = 1500, isEmpty = null} = {}) {
+    let last = null;
+    for (let i = 0; i < tries; i++) {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), timeoutMs);
+        try {
+            const resp = await fetch(url, {headers: authHeaders(), signal: ctl.signal, cache: 'no-store'});
+            if (!resp.ok) throw new Error(resp.statusText || ('HTTP ' + resp.status));
+            const data = await resp.json();
+            if (isEmpty && isEmpty(data) && i < tries - 1) { last = data; throw new Error('empty'); }
+            return data;
+        } catch (e) {
+            last = e.name === 'AbortError' ? new Error('the server took too long') : e;
+            if (i < tries - 1) await new Promise(r => setTimeout(r, waitMs));
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    if (last && !(last instanceof Error)) return last;      // still empty after every try: show it as it is
+    throw last || new Error('no answer');
+}
+
+let toolRulesSeq = 0;
 async function loadToolRules() {
     const body = document.getElementById('toolRulesBody');
     if (!body) return;
+    const seq = ++toolRulesSeq;
+    if (!toolRulesData) body.replaceChildren(settingsEmptyRow(4, 'Loading...'));
     try {
-        const resp = await fetch('/api/safety/tools', {headers: authHeaders()});
-        if (!resp.ok) throw new Error(resp.statusText);
-        toolRulesData = await resp.json();
+        const data = await fetchJsonRetry('/api/safety/tools', {isEmpty: d => !(d && d.tools && d.tools.length)});
+        if (seq !== toolRulesSeq) return;
+        toolRulesData = data && Array.isArray(data.tools) ? data : {tools: []};
         renderToolRules();
     } catch (e) {
-        body.replaceChildren(settingsEmptyRow(4, 'Could not load the tools: ' + e.message));
+        if (seq !== toolRulesSeq) return;
+        body.replaceChildren(settingsEmptyRow(4, 'Could not load the tools: ' + e.message + ' (open the tab again to retry)'));
     }
 }
 
@@ -745,16 +870,18 @@ function queueAuditLoad() {
     auditTimer = setTimeout(loadAuditLog, 300);
 }
 
+let auditSeq = 0;
 async function loadAuditLog() {
     const body = document.getElementById('auditBody');
     if (!body) return;
     const q = document.getElementById('auditSearch').value.trim();
     const sel = document.getElementById('auditEvent');
     const params = new URLSearchParams({n: 200, q, event: sel.value});
+    const seq = ++auditSeq;                                  // B4: a late answer never overwrites a newer one
+    if (!body.querySelector('tr td:not(.settings-table-empty)')) body.replaceChildren(settingsEmptyRow(3, 'Loading...'));
     try {
-        const resp = await fetch('/api/safety/audit?' + params, {headers: authHeaders()});
-        if (!resp.ok) throw new Error(resp.statusText);
-        const data = await resp.json();
+        const data = await fetchJsonRetry('/api/safety/audit?' + params);
+        if (seq !== auditSeq) return;
         const keep = sel.value;
         sel.replaceChildren();
         [''].concat(data.events || []).forEach(ev => {
@@ -785,7 +912,8 @@ async function loadAuditLog() {
             body.appendChild(tr);
         });
     } catch (e) {
-        body.replaceChildren(settingsEmptyRow(3, 'Could not load the audit log: ' + e.message));
+        if (seq !== auditSeq) return;
+        body.replaceChildren(settingsEmptyRow(3, 'Could not load the audit log: ' + e.message + ' (open the tab again to retry)'));
     }
 }
 
@@ -1260,7 +1388,9 @@ async function sendMessage(queued) {
     const thinkingIndicator = document.createElement('div');
     thinkingIndicator.className = 'thinking-indicator active';
     thinkingIndicator.id = 'thinkingIndicator';
-    thinkingIndicator.innerHTML = '<span class="dot"></span><span>Thinking...</span>';
+    // "Reading..." until her first word: she is reading the prompt (chat, persona, tools). "Thinking..." only when
+    // the model really reasons (the server sends activity "reasoning").
+    thinkingIndicator.innerHTML = '<span class="dot"></span><span>Reading...</span>';
 
     let streamingBubble = addMessage('', false, [], now);
     const streamingRow = streamingBubble.closest('.message-row');
@@ -1289,7 +1419,7 @@ async function sendMessage(queued) {
             if (ti) {
                 ti.classList.add('active');
                 const label = ti.querySelector('span:last-child');
-                if (label) label.textContent = 'Thinking...';
+                if (label) label.textContent = 'Reading...';
             }
         }, STALL_MS);
     };
@@ -1301,7 +1431,7 @@ formData.append('message', message);
 formData.append('session_id', sendSid);
 formData.append('stream', 'true');
 formData.append('voice_mode', voiceMode ? 'true' : 'false');
-if (voiceMode && avatarIsOpen()) formData.append('voice_playback', 'browser');   // V4: her voice plays here, for lip sync
+if (voiceMode) formData.append('voice_playback', 'browser');   // V5 A2: her voice plays on the device you chat on (+ lip sync)
 if (avatarIsOpen()) formData.append('avatar_open', 'true');                        // V4: face tags + avatar_act tool
 if (deskOpts.mode) formData.append('mode', deskOpts.mode);
 if (deskOpts.reuse && deskOpts.reuse.length) formData.append('reuse_shas', JSON.stringify(deskOpts.reuse));
@@ -1377,6 +1507,8 @@ filesToSend.forEach(f => formData.append('files', f));
                             streamingBubble.textContent = `Error: ${data.error}`;
                         } else if (data.avatar_act) {
                             queueAvatarAct(data.avatar_act);       // V4: fires when that part of the reply is heard
+                        } else if (data.pcm) {
+                            playPcmBase64(data.pcm, 24000, data.piece || 0);   // V5 A2 / B0: inline voice chunk
                         } else if (data.media) {
                             const mediaPath = data.media;
                             const relativePath = pathToRelative(mediaPath);
@@ -1457,7 +1589,7 @@ filesToSend.forEach(f => formData.append('files', f));
                                         window._pendingThink = setTimeout(() => {
                                             window._pendingThink = null;
                                             window._toolShownAt = 0;
-                                            if (text && currentActivity === 'think') text.textContent = 'Thinking...';
+                                            if (text && currentActivity === 'think') text.textContent = 'Reading...';
                                         }, remaining);
                                         continue;
                                     }
@@ -1465,7 +1597,8 @@ filesToSend.forEach(f => formData.append('files', f));
                                 window._toolShownAt = (activity !== 'think') ? Date.now() : 0;
                                 if (text) {
                                     const labels = {
-                                        'think': 'Thinking...',
+                                        'think': 'Reading...',
+                                        'reasoning': 'Thinking...',
                                         'search': 'Searching...',
                                         'read': 'Reading...',
                                         'write': 'Writing...',
@@ -1551,7 +1684,6 @@ async function readFileAsDataURL(file) {
 
 // ---- Autosave (fires on every field change, no Save button needed) ----
 const AUTOSAVE_FIELDS = [
-    {id: 'themeSelect', key: 'theme'},
     {id: 'fontSelect', key: 'font'},
     {id: 'fontSizeSelect', key: 'font_size'},
     {id: 'languageSelect', key: 'language'},
@@ -1571,37 +1703,91 @@ function bindAutosave() {
     });
 }
 
-// ---- Theme (Light / Dark) ----
-// Dark = cyan neon on deep navy. Light = azure on near-white. The choice is
-// remembered in this browser (localStorage); an inline script in chat.html applies it
-// before the page paints so there is no flash of the wrong theme.
+// ---- Theme (V5 D) ----
+// Five looks over the same layout: Circuit (the old dark look) and Oilslick are the animated "premium" ones, then Glass,
+// Soft light and Clean minimal dark. The choice is kept in Lucy (/api/ui/settings), so phone and PC show the same;
+// the browser keeps a copy only so the inline script in chat.html can paint the right colours before the first request.
 const THEME_KEY = 'lucy.theme';
-const THEME_BAR_COLOR = {dark: '#020a18', light: '#f4f8ff'};   // browser/phone address bar
+const THEMES = [
+    {id: 'circuit', name: 'Circuit', badge: 'Animated', bar: '#020a18'},
+    {id: 'oilslick', name: 'Oilslick', badge: 'Animated', bar: '#050507'},
+    {id: 'glass', name: 'Glass', bar: '#0b1022'},
+    {id: 'paper', name: 'Soft light', bar: '#f5efe4'},
+    {id: 'minimal', name: 'Clean minimal dark', bar: '#111214'},
+];
+const THEME_OLD = {dark: 'circuit', light: 'paper'};
+
+function normalizeTheme(t) {
+    t = THEME_OLD[t] || t;
+    return THEMES.some(x => x.id === t) ? t : 'circuit';
+}
 
 function getSavedTheme() {
-    try {
-        const t = localStorage.getItem(THEME_KEY);
-        return (t === 'light' || t === 'dark') ? t : 'dark';
-    } catch (e) {
-        return 'dark';
-    }
+    try { return normalizeTheme(localStorage.getItem(THEME_KEY)); } catch (e) { return 'circuit'; }
 }
 
 function applyTheme(theme, persist = false) {
-    if (theme !== 'light' && theme !== 'dark') theme = 'dark';
+    theme = normalizeTheme(theme);
     document.documentElement.setAttribute('data-theme', theme);
     const bar = document.querySelector('meta[name="theme-color"]');
-    if (bar) bar.setAttribute('content', THEME_BAR_COLOR[theme]);
-    const select = document.getElementById('themeSelect');
-    if (select && select.value !== theme) select.value = theme;
+    if (bar) bar.setAttribute('content', THEMES.find(x => x.id === theme).bar);
+    document.querySelectorAll('#themeTiles .theme-tile').forEach(t => t.setAttribute('aria-checked', String(t.dataset.theme === theme)));
     if (persist) {
         try { localStorage.setItem(THEME_KEY, theme); } catch (e) { /* private mode: still applies this session */ }
     }
 }
 
+function renderThemeTiles() {
+    const box = document.getElementById('themeTiles');
+    if (!box) return;
+    box.replaceChildren();
+    const current = document.documentElement.getAttribute('data-theme') || 'circuit';
+    for (const t of THEMES) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'theme-tile tt-' + t.id;
+        b.dataset.theme = t.id;
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(t.id === current));
+        const prev = document.createElement('span');
+        prev.className = 'tt-preview';
+        const name = document.createElement('span');
+        name.className = 'tt-name';
+        name.textContent = t.name;
+        b.append(prev, name);
+        if (t.badge) {
+            const badge = document.createElement('span');
+            badge.className = 'tt-badge';
+            badge.textContent = t.badge;
+            b.appendChild(badge);
+        }
+        b.addEventListener('click', () => chooseTheme(t.id));
+        box.appendChild(b);
+    }
+}
+
+async function chooseTheme(theme) {
+    applyTheme(theme, true);
+    try {
+        const r = await fetch('/api/ui/settings', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+                                                   body: JSON.stringify({theme: normalizeTheme(theme)})});
+        if (r.ok) flashSaved();
+    } catch (e) { /* offline: this device keeps it until the next save */ }
+}
+
+async function loadThemeFromLucy() {
+    try {
+        const r = await fetch('/api/ui/settings', {headers: authHeaders(), cache: 'no-store'});
+        if (!r.ok) return;
+        const d = await r.json();
+        if (d && d.theme) applyTheme(d.theme, true);
+    } catch (e) { /* not signed in yet / offline: the local copy stays */ }
+}
+
 function saveSetting(key, value) {
     if (key === 'theme') {
-        applyTheme(value, true);
+        chooseTheme(value);
+        return;
     } else if (key === 'model' || key === 'temperature' || key === 'reasoning' || key === 'kv_cache') {
         saveLlmSetting(key, value);
         return;                       // flashSaved() is called once the server confirms
@@ -1713,6 +1899,9 @@ function openSettings() {
     loadConnectors();
     loadMcp();
     loadSafety();
+    // B4: Settings remembers its tab; reopening on Safety used to leave the tables as they were (or empty)
+    const active = document.querySelector('.settings-tab-btn.active');
+    if (active && active.dataset.tab === 'safety') { loadToolRules(); loadAuditLog(); }
 }
 
 function closeSettings() {
@@ -1735,7 +1924,7 @@ function switchSettingsTab(tab) {
     });
 }
 
-// ---- Skills (placeholder — hook up to skills.sqlite via backend later) ----
+// ---- Skills (V5 B2: add, switch on/off, remove; stored in sessions.sqlite through /api/skills) ----
 const skillsTableBody = document.getElementById('skillsTableBody');
 
 async function loadSkills() {
@@ -1751,19 +1940,32 @@ async function loadSkills() {
 function renderSkills(skills) {
     if (!skillsTableBody) return;
     if (!skills || skills.length === 0) {
-        skillsTableBody.innerHTML = '<tr><td colspan="2" class="settings-table-empty">No skills loaded yet</td></tr>';
+        skillsTableBody.innerHTML = '<tr><td colspan="3" class="settings-table-empty">No skills yet</td></tr>';
         return;
     }
     skillsTableBody.innerHTML = skills.map(s => {
         const status = s.source || 'unknown';
         const statusClass = status === 'learned' ? 'status-learned' : 'status-imported';
+        const on = s.enabled !== false;
         return `
-            <tr data-name="${escapeHtml((s.name || '').toLowerCase())}">
-                <td>${escapeHtml(s.name || '')}</td>
+            <tr data-name="${escapeHtml((s.name || '').toLowerCase())}" data-id="${Number(s.id) || 0}" class="${on ? '' : 'skill-off'}">
+                <td title="${escapeHtml(s.trigger || '')}">${escapeHtml(s.name || '')}</td>
                 <td><span class="skill-status ${statusClass}">${escapeHtml(status)}</span></td>
+                <td class="skill-actions">
+                    <label class="skill-switch" title="${on ? 'On: Lucy uses it' : 'Off: kept, but not used'}">
+                        <input type="checkbox" class="skill-toggle" ${on ? 'checked' : ''} aria-label="Use ${escapeHtml(s.name || '')}">
+                    </label>
+                    <button class="skill-remove" title="Remove" aria-label="Remove ${escapeHtml(s.name || '')}">✕</button>
+                </td>
             </tr>
         `;
     }).join('');
+    skillsTableBody.querySelectorAll('tr[data-id]').forEach(row => {
+        const id = row.dataset.id;
+        row.querySelector('.skill-toggle').addEventListener('change', e => toggleSkill(id, e.target.checked));
+        row.querySelector('.skill-remove').addEventListener('click', () => removeSkill(id, row.cells[0].textContent));
+    });
+    filterSkills();
 }
 
 function filterSkills() {
@@ -1773,20 +1975,45 @@ function filterSkills() {
     });
 }
 
-function addSkill() {
-    const query = document.getElementById('skillSearchInput').value.trim();
-    // TODO: POST to backend to add/install a skill (e.g. /api/skills)
-    console.log('Add skill requested:', query);
+async function addSkill() {
+    // in-page dialogs (the desktop app has no prompt()); the search box text is the suggested name
+    const name = (await lucyPrompt('Skill name', {value: document.getElementById('skillSearchInput').value.trim()}) || '').trim();
+    if (!name) return;
+    const trigger = (await lucyPrompt('When should Lucy use it? (words that appear in such messages, comma separated)') || '').trim();
+    if (!trigger) return;
+    const instructions = (await lucyPrompt('What should she do? (the instructions)') || '').trim();
+    if (!instructions) return;
+    try {
+        const r = await fetch('/api/skills', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                              body: JSON.stringify({name, trigger, instructions})});
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+        document.getElementById('skillSearchInput').value = '';
+        await loadSkills();
+    } catch (e) {
+        alert('Could not add the skill: ' + (e.message || e));
+    }
 }
 
-function toggleSkill(id) {
-    // TODO: POST to backend to enable/disable a skill
-    console.log('Toggle skill:', id);
+async function toggleSkill(id, enabled) {
+    try {
+        const r = await fetch(`/api/skills/${encodeURIComponent(id)}/enabled`, {method: 'POST',
+            headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: !!enabled})});
+        if (!r.ok) throw new Error(r.statusText);
+    } catch (e) {
+        alert('Could not change the skill: ' + (e.message || e));
+    }
+    await loadSkills();
 }
 
-function removeSkill(id) {
-    // TODO: DELETE to backend to remove a skill
-    console.log('Remove skill:', id);
+async function removeSkill(id, name) {
+    if (!confirm(`Remove the skill "${name || id}"?`)) return;
+    try {
+        const r = await fetch(`/api/skills/${encodeURIComponent(id)}`, {method: 'DELETE'});
+        if (!r.ok) throw new Error(r.statusText);
+    } catch (e) {
+        alert('Could not remove the skill: ' + (e.message || e));
+    }
+    await loadSkills();
 }
 
 // ---- Connectors (placeholder — tokens/config come from backend later) ----
@@ -1916,12 +2143,15 @@ async function reloadWhenServerBack() {
 async function restartServer() {
     if (!confirm('Restart Lucy Core server?')) return;
     // Desktop app: it closes this window, restarts the server and reopens the window by itself.
-    if (window.lucyDesktop) { setStatus('restarting', 'var(--warn)'); try { await window.lucyDesktop.restart(); } catch (_) {} return; }
+    statusHoldUntil = Date.now() + 60000;               // the poller says "Reconnecting..." until she is back
+    statusHoldKind = 'restart';
+    statusSawDown = false;
+    if (window.lucyDesktop) { setStatus('Restarting...', 'var(--warn)'); try { await window.lucyDesktop.restart(); } catch (_) {} return; }
     try {
         const res = await fetch(`/api/server/restart`, {method: 'POST'});
         const data = await res.json().catch(() => ({}));
         if (!res.ok) { alert(data.detail || `Restart failed (HTTP ${res.status})`); return; }
-        setStatus(data.status || 'restarting', 'var(--warn)');
+        setStatus(data.status === 'restarting' || !data.status ? 'Restarting...' : data.status, 'var(--warn)');
         reloadWhenServerBack();
     } catch (e) {
         console.error('Restart failed:', e);
@@ -1931,6 +2161,8 @@ async function restartServer() {
 async function stopServer() {
     if (!confirm('Stop Lucy Core server?')) return;
     // Desktop app: stops the server and ports, then closes the app.
+    statusHoldUntil = Date.now() + 3600000;             // stopped on purpose: keep saying so
+    statusHoldKind = 'stop';
     if (window.lucyDesktop) { setStatus('Stopping...', 'var(--danger)'); try { await window.lucyDesktop.stop(); } catch (_) {} return; }
     try {
         // The server kills its own process, so the response may never arrive —
@@ -2029,12 +2261,62 @@ async function loadVoiceStatus() {
     }
 }
 
-function setStatus(text, color) {
+function setStatus(text, color, hint) {
     const dot = document.getElementById('statusDot');
     const label = document.getElementById('statusText');
-    if (color) {dot.style.background = color; dot.style.boxShadow = `0 0 8px ${color}`;};
+    if (color) {dot.style.background = color; dot.style.boxShadow = `0 0 8px ${color}`; label.style.color = color;}
     if (text) label.textContent = text;
+    if (hint !== undefined) { label.title = hint; dot.title = hint; }
 }
+
+// The header's status line shows what is really going on (it said "Connected" forever before): the server and the
+// chat model, polled from /api/llm/status. Restart / Stop hold their own text for a while (statusHoldUntil).
+let statusHoldUntil = 0;
+let statusHoldKind = '';                              // 'restart' | 'stop'
+let statusSawDown = false;                            // the server went away during a restart (so it is back now)
+let statusTimer = 0;
+let statusFails = 0;
+function statusFromLlm(d) {
+    // -> [text, colour, hint] for one /api/llm/status answer (pure, tested in the browser test)
+    const active = (d.models || []).find(m => m.id === d.active) || {};
+    const label = active.label || d.active || 'Model';
+    const msg = d.message || '';
+    if (d.phase === 'loading') return [`Loading ${label}...`, 'var(--warn)', msg];
+    if (d.phase === 'stopping') return ['Unloading...', 'var(--warn)', msg];
+    if (d.phase === 'error') return ['Model error', 'var(--danger)', msg];
+    if (d.phase === 'sleeping' || d.sleeping) return [`${label} unloaded`, 'var(--text-muted)',
+        msg || 'It loads again when you send a message.'];
+    if (active.ready) return [`${label} ready`, 'var(--ok)', msg || `Connected; ${label} is loaded`];
+    return [`${label} offline`, 'var(--danger)', 'Connected to Lucy Core, but the model server does not answer'];
+}
+async function pollStatus() {
+    clearTimeout(statusTimer);
+    let next = 5000;
+    try {
+        const r = await fetch('/api/llm/status', {headers: authHeaders(), cache: 'no-store'});
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const d = await r.json();
+        statusFails = 0;
+        if (statusHoldKind === 'restart' && statusSawDown) { statusHoldUntil = 0; statusHoldKind = ''; statusSawDown = false; }
+        if (Date.now() >= statusHoldUntil) {
+            const [text, colour, hint] = statusFromLlm(d);
+            setStatus(text, colour, hint);
+        }
+        if (d.phase === 'loading' || d.phase === 'stopping') next = 1000;
+    } catch (e) {
+        statusFails++;
+        if (Date.now() >= statusHoldUntil) {
+            if (statusFails === 1) setStatus('Connecting...', 'var(--warn)', 'Waiting for Lucy Core');
+            else setStatus('Disconnected', 'var(--danger)', 'Lucy Core does not answer');
+        } else if (statusHoldKind === 'restart') {
+            statusSawDown = true;
+            setStatus('Reconnecting...', 'var(--warn)', 'Lucy Core is restarting');
+        }                                             // 'stop': keep "Server stopped"
+        next = 2000;
+    }
+    statusTimer = setTimeout(pollStatus, document.hidden ? Math.max(next, 15000) : next);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollStatus(); });
 
 // ---- File viewer: cards for code/text files sent through the chat ----
 // When Lucy sends a code or text file, it shows as a card (name, language, size, a short
@@ -2869,6 +3151,8 @@ document.addEventListener('mousedown', (e) => {
 renderEmojiGrid();
 
 applyTheme(getSavedTheme());
+renderThemeTiles();
+loadThemeFromLucy();
 
 // ---- Init ----
 const greetingTime = document.getElementById('greetingTime');
@@ -2877,6 +3161,7 @@ if (greetingTime) {
 }
 loadSessions();
 loadVoiceStatus();
+pollStatus();                                         // the header status line (server + chat model)
 bindAutosave();
 
 // Enter sends (or queues while a reply is running); Shift+Enter inserts a new line.
@@ -2990,6 +3275,7 @@ async function openAvatar() {
     const btn = document.getElementById('modeVideo');
     modal.style.display = 'flex';
     if (btn) btn.setAttribute('aria-pressed', 'true');
+    if (_avatarMobile()) _setPanel('avatarChat', false);      // V5 C: on a phone the avatar first fills the screen
     setAvatarStatus('Starting Lucy Avatar...');
     try { _getAudioContext(); } catch (e) { /* no Web Audio: no lip sync, she still shows */ }
     const voiceOn = (voiceToggle && voiceToggle.checked) ? Promise.resolve() : toggleVoice(true);
@@ -3012,7 +3298,7 @@ async function openAvatar() {
     _avatarReadyTimer = setInterval(() => {
         const f = document.getElementById('avatarFrame');
         const api = f && f.contentWindow && f.contentWindow.lucyAvatar;
-        if (api && api.ready && api.ready()) { setAvatarStatus(''); clearInterval(_avatarReadyTimer); avatarHookFrame(); loadAvatarIdle(); }
+        if (api && api.ready && api.ready()) { setAvatarStatus(''); clearInterval(_avatarReadyTimer); avatarHookFrame(); loadAvatarIdle(); loadAvatarModels(); avatarWearDefault().then(avatarRestorePanels); }
     }, 400);
     if (!_mouthRaf) _mouthRaf = requestAnimationFrame(_mouthLoop);
     await voiceOn;
@@ -3114,6 +3400,14 @@ function avatarChatLine(role, text) {
     return div;
 }
 
+// V5 C: her mini-chat replies render markdown like the main chat (sanitized), without MEDIA lines or a sticker she
+// typed out as text ("[sticker:happy]": stickers are off while her face is on screen; the server turns them into a face)
+function avatarBubbleText(bubble, text) {
+    const clean = String(text || '').replace(/^MEDIA:\S+.*$/gm, '').replace(/\[\s*sticker\s*[:=][^\]\n]{0,30}\]/gi, '').trim();
+    if (!clean) { bubble.textContent = '...'; return; }
+    try { bubble.innerHTML = renderMarkdown(clean); } catch (e) { bubble.textContent = clean; }
+}
+
 function avatarChatReset() {
     const log = document.getElementById('avatarChatLog');
     if (log) log.querySelectorAll('.avatar-msg, .approval-card').forEach(e => e.remove());
@@ -3175,9 +3469,11 @@ async function avatarChatSend() {
                     try { data = JSON.parse(payload); } catch (e) { continue; }
                     if (typeof data.content === 'string') {
                         shown += data.content;
-                        bubble.textContent = shown.replace(/^MEDIA:\S+.*$/gm, '').trim() || '...';
+                        avatarBubbleText(bubble, shown);       // V5 C: markdown, no written-out sticker tags
                     } else if (data.avatar_act) {
                         queueAvatarAct(data.avatar_act);
+                    } else if (data.pcm) {
+                        playPcmBase64(data.pcm, 24000, data.piece || 0);   // V5 A2 / B0
                     } else if (data.media) {
                         avatarPlayMedia(data.media);
                     } else if (data.approval_request) {
@@ -3230,8 +3526,811 @@ function avatarPaintFrame() {
     if (doc.body) doc.body.style.background = bg;
 }
 
+
+// V5 C: the model is on screen now: wear the look the loaded chat model is set to ("Lucy 4B wears" / "Lucy 12B wears").
+// (At start the server tried too, but the model was not loaded yet, so there was nothing to put it on.)
+async function avatarWearDefault() {
+    try { await fetch('/api/avatar/looks/wear-default', {method: 'POST', headers: authHeaders()}); } catch (e) { /* try next time */ }
+}
+
+// V5 C: pick another Live2D model (any folder under lucy_avatar\models); shown only when there is more than one
+async function loadAvatarModels() {
+    const sel = document.getElementById('avatarModelPick');
+    if (!sel) return;
+    try {
+        const d = await (await fetch('/api/avatar/models', {headers: authHeaders()})).json();
+        sel.replaceChildren();
+        for (const m of d.models || []) {
+            const o = document.createElement('option');
+            o.value = m.path; o.textContent = m.name; if (m.loaded) o.selected = true;
+            sel.appendChild(o);
+        }
+        document.getElementById('avatarModelCard').hidden = (d.models || []).length < 2;
+    } catch (e) { document.getElementById('avatarModelCard').hidden = true; }
+}
+
+async function pickAvatarModel(path) {
+    try {
+        const r = await fetch('/api/avatar/model', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+                                                    body: JSON.stringify({path})});
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+        if (lookIsOpen()) await loadLookEditor();              // the new model has its own options
+    } catch (e) { alert('Could not load that model: ' + (e.message || e)); }
+}
+
+// ---- V5 C: Lucy's look (the customiser) -----------------------------------------------------------------
+// The avatar window: Customize (left panel) | the avatar | Chat (right panel). Both panels collapse to a rail like the
+// main window's sidebar; on a phone an open panel slides over the avatar. Options come from /api/avatar/look/options;
+// every change is shown live (a preview the bridge does not keep); "Save as..." makes it a named look and she wears it.
+let lk = null;                        // {opts, values, base, defaults, ranges, groups, section, history, looks, touched}
+let lkPreviewTimer = null;
+const LOOK_TABS_EXTRA = ['Looks', 'Avatar'];
+const AVATAR_PANEL_PREF = 'lucy.avatarPanels';
+
+function lookIsOpen() { const p = document.getElementById('avatarLook'); return !!p && !p.classList.contains('collapsed'); }
+function _avatarMobile() { return window.matchMedia('(max-width: 768px)').matches; }
+
+function _setPanel(id, open) {
+    const panel = document.getElementById(id);
+    if (!panel) return;
+    panel.classList.toggle('collapsed', !open);
+    const btn = panel.querySelector('.side-toggle');
+    if (btn) btn.setAttribute('aria-expanded', String(open));
+    if (_avatarMobile()) {
+        if (open) {                                   // one drawer at a time on a phone
+            for (const other of ['avatarLook', 'avatarChat']) {
+                if (other === id || !document.getElementById(other)) continue;
+                if (other === 'avatarLook') closeLookEditor(); else _setPanel(other, false);
+            }
+        }
+        const anyOpen = ['avatarLook', 'avatarChat'].some(x => { const e = document.getElementById(x); return e && !e.classList.contains('collapsed'); });
+        document.getElementById('avatarBackdrop').classList.toggle('active', anyOpen);
+    } else {
+        try {
+            const pref = JSON.parse(localStorage.getItem(AVATAR_PANEL_PREF) || '{}');
+            pref[id] = open;
+            localStorage.setItem(AVATAR_PANEL_PREF, JSON.stringify(pref));
+        } catch (e) { /* no storage: fine */ }
+    }
+}
+
+function avatarRestorePanels() {
+    // desktop: as you left them (default: Chat open, Customize closed); phone: both closed, the avatar fills the screen
+    let pref = {};
+    try { pref = JSON.parse(localStorage.getItem(AVATAR_PANEL_PREF) || '{}'); } catch (e) { pref = {}; }
+    const mobile = _avatarMobile();
+    _setPanel('avatarChat', !mobile && pref.avatarChat !== false);
+    if (!mobile && pref.avatarLook) { if (!lookIsOpen()) toggleLookEditor(); } else closeLookEditor(true);
+}
+
+function toggleAvatarChat() {
+    const p = document.getElementById('avatarChat');
+    _setPanel('avatarChat', p.classList.contains('collapsed'));
+}
+
+function closeAvatarDrawers() {
+    if (lookIsOpen()) closeLookEditor();
+    _setPanel('avatarChat', false);
+}
+
+function avatarResetView() {
+    const f = document.getElementById('avatarFrame');
+    try { f.contentWindow.lucyAvatar.resetView(); } catch (e) { /* older renderer: rebuild lucy_avatar */ }
+}
+
+async function toggleLookEditor() {
+    if (lookIsOpen()) return closeLookEditor();
+    _setPanel('avatarLook', true);
+    if (!lk) await loadLookEditor();
+}
+
+async function closeLookEditor(force) {
+    const panel = document.getElementById('avatarLook');
+    if (!panel) return;
+    if (!lookIsOpen()) { if (force) lk = null; return; }
+    if (!force && lk && lookEdits().length && !confirm('Close Customize? Changes that are not saved as a look are dropped.')) return;
+    clearTimeout(lkPreviewTimer);
+    if (lk && lookEdits().length) {
+        fetch('/api/avatar/look/preview/clear', {method: 'POST', headers: authHeaders()})
+            .then(() => fetch('/api/avatar/looks/rewear', {method: 'POST', headers: authHeaders()})).catch(() => {});
+    }
+    _setPanel('avatarLook', false);
+    lk = null;
+}
+
+async function loadLookEditor() {
+    const body = document.getElementById('lookBody');
+    body.hidden = false;
+    body.innerHTML = '<div class="look-hint">Loading her options...</div>';
+    try {
+        const r = await fetch('/api/avatar/look/options', {headers: authHeaders()});
+        const opts = await r.json();
+        if (!r.ok) throw new Error(opts.detail || r.statusText);
+        const st = {opts, values: {}, base: {}, defaults: {}, ranges: {}, groups: {}, section: '', history: [], touched: {},
+                    tints: JSON.parse(JSON.stringify(opts.tints || {})), baseTints: JSON.parse(JSON.stringify(opts.tints || {}))};
+        for (const sec of opts.sections) for (const g of sec.groups) {
+            st.groups[g.name] = [];
+            for (const c of g.controls) {
+                if (c.kind === 'tint') continue;                 // clothing colours live in st.tints, not parameters
+                // a combo row / shared slider (round 5) stands for several real parameters: register those
+                const ps = c.kind === 'colour' || c.kind === 'combo' || c.ids ? Object.values(c.params) : [c];
+                for (const p of ps) {
+                    st.base[p.id] = p.value; st.values[p.id] = p.value; st.defaults[p.id] = p.default;
+                    st.ranges[p.id] = {min: p.min, max: p.max};
+                    st.groups[g.name].push(p.id);
+                }
+            }
+        }
+        st.section = (opts.sections[0] || {}).name || 'Looks';
+        lk = st;
+        lookMigrateTints();
+        renderLookTabs();
+        renderLookSection();
+        await loadLookList();
+    } catch (e) {
+        body.innerHTML = `<div class="look-hint">Could not load her options: ${escapeHtml(e.message || String(e))}</div>`;
+    }
+}
+
+function lookEdits() {
+    if (!lk) return [];
+    const out = Object.keys(lk.values).filter(id => Math.abs(lk.values[id] - lk.base[id]) > 1e-4);
+    const labels = new Set(Object.keys(lk.tints || {}).concat(Object.keys(lk.baseTints || {})));
+    for (const l of labels) {
+        const a = (lk.tints || {})[l], b = (lk.baseTints || {})[l];
+        if (JSON.stringify(a ? a.rgb : null) !== JSON.stringify(b ? b.rgb : null)) out.push('tint:' + l);
+    }
+    return out;
+}
+
+// V5 C: clothing colours (a multiply colour on a named clothing piece: white turns into the colour, black stays black)
+function _rgbToHex(rgb) {
+    return '#' + rgb.map(v => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('');
+}
+function _hexToRgb(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255].map(v => Math.round(v * 10000) / 10000);
+}
+const lkTintTimers = {};
+function lookSetTint(key, target, rgb, noHistory) {
+    // target = {meshes: [...]} (an item row, exact) or {parts: [...]} (a round 2 colour)
+    if (!lk) return;
+    if (!noHistory) lk.history.push({__tint: {[key]: lk.tints[key] ? JSON.parse(JSON.stringify(lk.tints[key])) : null}});
+    if (rgb) lk.tints[key] = Object.assign({}, target, {rgb}); else delete lk.tints[key];
+    updateLookWearing();
+    clearTimeout(lkTintTimers[key]);
+    lkTintTimers[key] = setTimeout(() => {
+        fetch('/api/avatar/look/tint', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+                                        body: JSON.stringify(Object.assign({}, target, {rgb: rgb || null}))}).catch(() => {});
+    }, 80);
+}
+
+function _tintTarget(key) {
+    if (lk.tints[key]) return lk.tints[key].meshes ? {meshes: lk.tints[key].meshes} : {parts: lk.tints[key].parts};
+    for (const sec of lk.opts.sections) for (const g of sec.groups) for (const c of g.controls)
+        if (c.kind === 'picker' && c.id === key && c.meshes) return {meshes: c.meshes};
+    return {meshes: []};
+}
+
+function updateLookWearing() {
+    const el = document.getElementById('lookWearing');
+    if (!el) return;
+    const cur = lk && lk.looks && lk.looks.current;
+    const unsaved = lookEdits().length > 0;
+    el.textContent = (cur ? `Wearing: ${cur}` : 'Wearing: the base model') + (unsaved ? ' · unsaved changes' : '');
+    el.classList.toggle('unsaved', unsaved);
+}
+
+function renderLookTabs() {
+    const tabs = document.getElementById('lookTabs');
+    tabs.replaceChildren();
+    const names = lk.opts.sections.map(s => s.name).concat(LOOK_TABS_EXTRA);
+    for (const name of names) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'look-tab' + (LOOK_TABS_EXTRA.includes(name) ? ' special' : '');
+        b.setAttribute('role', 'tab');
+        b.setAttribute('aria-selected', String(name === lk.section));
+        b.textContent = name;
+        b.addEventListener('click', () => { lk.section = name; renderLookTabs(); renderLookSection(); });
+        tabs.appendChild(b);
+    }
+}
+
+function _lookStep(id) { const r = lk.ranges[id]; return r.max - r.min > 2 ? 0.01 * (r.max - r.min) : 0.01; }
+
+function renderLookSection() {
+    const body = document.getElementById('lookBody');
+    const extra = LOOK_TABS_EXTRA.includes(lk.section);
+    document.getElementById('lookPaneLooks').hidden = lk.section !== 'Looks';
+    document.getElementById('lookPaneAvatar').hidden = lk.section !== 'Avatar';
+    document.getElementById('lookTools').hidden = extra;
+    body.hidden = extra;
+    updateLookWearing();
+    if (extra) return;
+    body.replaceChildren();
+    const sec = lk.opts.sections.find(s => s.name === lk.section);
+    if (!sec) { body.innerHTML = '<div class="look-hint">This model has no look options.</div>'; return; }
+    const wr = lk.opts.wardrobe || {};
+    if (wr.scan && !wr.ready) {                             // no item pictures yet (or only the older round 3 ones)
+        const ban = document.createElement('div');
+        ban.className = 'look-banner';
+        const p = document.createElement('span');
+        p.textContent = wr.done ? 'The item pictures need to be made again (better cards: one per look, every item).'
+                                : 'Item pictures are not made yet for this model (cards and colours need them).';
+        const go = document.createElement('button');
+        go.type = 'button';
+        go.className = 'look-btn primary';
+        go.id = 'lookMakePictures';
+        go.textContent = 'Make item pictures';
+        go.addEventListener('click', lookMakePictures);
+        ban.append(p, go);
+        body.appendChild(ban);
+    }
+    sec.groups.forEach((g, gi) => {
+        const det = document.createElement('details');
+        det.className = 'look-group';
+        if (gi < 2) det.open = true;
+        const sum = document.createElement('summary');
+        const t = document.createElement('span');
+        t.textContent = g.name;
+        const reset = document.createElement('button');
+        reset.type = 'button';
+        reset.className = 'look-btn';
+        reset.textContent = 'Reset';
+        reset.title = `Back to the base model for ${g.name}`;
+        reset.addEventListener('click', e => { e.preventDefault(); lookResetGroup(g.name); });
+        sum.append(t, reset);
+        det.appendChild(sum);
+        // round 3: each picker is an item row (cards + its colour); colour sets are rows with a colour button;
+        // switches and sliders go under "Adjust"
+        const adjust = [];
+        for (const c of g.controls) {
+            if (c.options && c.options.length >= 2) det.appendChild(lookItemRow(c));   // it swaps items: cards
+            else if (c.kind === 'colour') det.appendChild(lookColourRow(c));
+            else if (c.kind === 'tint') continue;                     // round 2 list: replaced by the item rows
+            else adjust.push(c);                                      // bends / resizes, "Hide ...", or not scanned yet
+        }
+        if (adjust.length) {
+            const more = document.createElement('details');
+            more.className = 'look-adjust';
+            const ms = document.createElement('summary');
+            ms.textContent = `Adjust (${adjust.length})`;
+            more.appendChild(ms);
+            for (const c of adjust) more.appendChild(lookControl(c));
+            det.appendChild(more);
+        }
+        body.appendChild(det);
+    });
+}
+
+// ---- item rows (MMO-style cards) ----------------------------------------------------------------------------------
+// Round 4: the cards come from the model scan (renderer wardrobeRow): one card per DIFFERENT look at the artist's real
+// variant points, "None" first. (Round 3 made a card per whole number: blends and repeats.)
+function _comboOption(c) {
+    // the card whose values match what she wears (a combo: one of A / B / C on, or none)
+    for (const o of c.options) {
+        if (Object.entries(o.set || {}).every(([id, v]) => Math.abs((lk.values[id] ?? 0) - v) < 0.05)) return o;
+    }
+    return null;
+}
+
+function _nearestOption(c) {
+    let best = null, d = Infinity;
+    for (const o of c.options || []) { const x = Math.abs(o.value - lk.values[c.id]); if (x < d) { d = x; best = o; } }
+    return best;
+}
+
+function lookTintButton(key, target, label) {
+    // the colour icon in an item row's header: a colour picker (+ x to take the colour off)
+    const wrap = document.createElement('span');
+    wrap.className = 'look-tint-wrap' + (lk.tints[key] ? ' tinted' : '');
+    const pick = document.createElement('input');
+    pick.type = 'color';
+    pick.className = 'look-tint';
+    pick.dataset.tint = key;
+    pick.title = `Colour of ${label}`;
+    pick.setAttribute('aria-label', `Colour of ${label}`);
+    pick.value = lk.tints[key] ? _rgbToHex(lk.tints[key].rgb) : '#ffffff';
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'look-tint-clear';
+    clear.textContent = '×';
+    clear.title = `No colour on ${label}`;
+    clear.setAttribute('aria-label', `Remove the colour from ${label}`);
+    pick.addEventListener('focus', () => { pick.dataset.before = JSON.stringify(lk.tints[key] || null); });
+    pick.addEventListener('input', () => { lookSetTint(key, target, _hexToRgb(pick.value), true); wrap.classList.add('tinted'); });
+    pick.addEventListener('change', () => {
+        lk.history.push({__tint: {[key]: pick.dataset.before ? JSON.parse(pick.dataset.before) : null}});
+        pick.dataset.before = JSON.stringify(lk.tints[key] || null);
+    });
+    clear.addEventListener('click', () => { lookSetTint(key, target, null); pick.value = '#ffffff'; wrap.classList.remove('tinted'); });
+    wrap.append(pick, clear);
+    return wrap;
+}
+
+function lookItemRow(c) {
+    const row = document.createElement('div');
+    row.className = 'look-item-row';
+    row.dataset.param = c.id;
+    const head = document.createElement('div');
+    head.className = 'look-row-head';
+    const name = document.createElement('span');
+    name.className = 'look-row-name';
+    name.textContent = c.item || c.name;
+    head.appendChild(name);
+    if (c.meshes && c.meshes.length) head.appendChild(lookTintButton(c.id, {meshes: c.meshes}, c.item || c.name));
+    row.appendChild(head);
+    const cards = document.createElement('div');
+    cards.className = 'look-cards';
+    cards.setAttribute('role', 'radiogroup');
+    cards.setAttribute('aria-label', c.item || c.name);
+    const mark = () => {
+        const cur = c.kind === 'combo' ? _comboOption(c) : _nearestOption(c);
+        cards.querySelectorAll('.look-card-btn').forEach(b => b.setAttribute('aria-checked', String(!!cur && b.dataset.value === String(cur.value))));
+    };
+    let n = 0;
+    for (const o of c.options) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'look-card-btn';
+        b.setAttribute('role', 'radio');
+        b.dataset.id = c.id;
+        b.dataset.value = String(o.value);
+        const label = o.empty ? 'None' : (c.kind === 'combo' ? String(o.value) : String(++n));
+        if (!o.empty && o.picture) {
+            const img = document.createElement('img');
+            img.src = o.picture;
+            img.alt = `${c.item || c.name} ${label}`;
+            img.loading = 'lazy';
+            b.appendChild(img);
+        } else {
+            const txt = document.createElement('span');
+            txt.textContent = label;
+            b.appendChild(txt);
+        }
+        b.title = `${c.item || c.name}: ${o.empty ? 'none' : label}`;
+        b.addEventListener('click', () => { lookSet(o.set ? Object.assign({}, o.set) : {[c.id]: o.value}); mark(); });
+        cards.appendChild(b);
+    }
+    mark();
+    row.appendChild(cards);
+    return row;
+}
+
+function lookColourRow(c) {
+    // a real colour set (Hue / Saturation / Brightness): a swatch button that opens its three sliders
+    const row = document.createElement('div');
+    row.className = 'look-item-row';
+    const head = document.createElement('div');
+    head.className = 'look-row-head';
+    const name = document.createElement('span');
+    name.className = 'look-row-name';
+    name.textContent = c.name;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'look-swatch-btn';
+    btn.setAttribute('aria-expanded', 'false');
+    btn.setAttribute('aria-label', `Change ${c.name}`);
+    head.append(name, btn);
+    row.appendChild(head);
+    const panel = lookControl(c);                                       // the three sliders (+ its own swatch)
+    panel.classList.add('look-colour-panel');
+    panel.hidden = true;
+    const paint = () => {
+        const f = k => { const id = c.ids[k], r = lk.ranges[id]; return (lk.values[id] - r.min) / (r.max - r.min || 1); };
+        btn.style.background = `hsl(${Math.round(f('hue') * 360)}, ${Math.round(f('saturation') * 100)}%, ${Math.round(25 + f('brightness') * 50)}%)`;
+    };
+    panel.addEventListener('input', paint);
+    btn.addEventListener('click', () => { panel.hidden = !panel.hidden; btn.setAttribute('aria-expanded', String(!panel.hidden)); });
+    paint();
+    row.appendChild(panel);
+    return row;
+}
+
+async function lookMakePictures() {
+    // the avatar renderer makes each picker's item pictures and finds its exact colour target, one row at a time
+    if (!lk) return;
+    const frame = document.getElementById('avatarFrame');
+    let api = null;
+    try { api = frame.contentWindow.lucyAvatar; } catch (e) { api = null; }
+    if (!api || typeof api.wardrobeRow !== 'function') {
+        alert('The avatar renderer is too old for item pictures: run  .\\lucy.ps1 avatar build  and open the avatar again.');
+        return;
+    }
+    const pickers = [];                                  // every setting worth scanning (round 4); combos: their members
+    for (const sec of lk.opts.sections) for (const g of sec.groups) for (const c of g.controls) {
+        if (c.scan === true) pickers.push({id: c.id});
+        else if (Array.isArray(c.scan)) for (const id of c.scan) pickers.push({id});
+    }
+    const base = Object.assign({}, lk.defaults);          // round 5: scan on the model's own default outfit
+    const cover = document.getElementById('avatarStageCover');
+    const label = document.getElementById('avatarStageCoverText');
+    cover.hidden = false;
+    let done = 0, failed = 0;
+    try {
+        // the whole model in view (a zoomed / moved view could leave items outside the picture)
+        try { if (typeof api.resetView === 'function') api.resetView(); } catch (e) { /* older renderer */ }
+        await new Promise(r => setTimeout(r, 250));
+        for (const c of pickers) {
+            label.textContent = `Making item pictures... ${done + 1} / ${pickers.length}`;
+            await new Promise(r => setTimeout(r, 0));                    // let the page show the progress
+            let res = api.wardrobeRow({param: c.id, size: 96, skipParts: lk.opts.skin_parts || [], base});
+            if (res && res.ok && res.swaps === false) {        // hidden in the default outfit? try on her own outfit
+                const again = api.wardrobeRow({param: c.id, size: 96, skipParts: lk.opts.skin_parts || []});
+                if (again && again.ok && again.swaps) res = again;
+            }
+            // a setting the renderer could not scan is still recorded (as "does not swap"): no endless banner
+            const row = res && res.ok ? {param: c.id, swaps: res.swaps !== false, meshes: res.meshes || [], options: res.options || [], debug: res.debug || null}
+                                      : {param: c.id, swaps: false, meshes: [], options: []};
+            if (!(res && res.ok)) failed++;
+            try { await _lookPost('/api/avatar/wardrobe/row', row); } catch (e) { if (res && res.ok) failed++; }
+            done++;
+        }
+    } finally {
+        cover.hidden = true;
+    }
+    if (failed) alert(`${failed} of ${pickers.length} items could not get pictures (they still work as numbered cards).`);
+    await loadLookEditorKeepTab();
+}
+
+function lookMigrateTints() {
+    // round 2 colours (by part) move onto the item rows (by exact meshes); Save keeps them that way
+    if (!lk) return;
+    let api = null;
+    try { api = document.getElementById('avatarFrame').contentWindow.lucyAvatar; } catch (e) { api = null; }
+    if (!api || typeof api.partMeshIds !== 'function') return;
+    const pickers = [];
+    for (const sec of lk.opts.sections) for (const g of sec.groups) for (const c of g.controls)
+        if (c.kind === 'picker' && c.meshes && c.meshes.length) pickers.push(c);
+    for (const [key, t] of Object.entries(lk.tints)) {
+        if (!t.parts) continue;
+        const ids = new Set(api.partMeshIds(t.parts));
+        let best = null, bestHits = 0;
+        for (const c of pickers) {
+            const hits = c.meshes.filter(m => ids.has(m)).length;
+            if (hits > bestHits) { best = c; bestHits = hits; }
+        }
+        if (best && !lk.tints[best.id]) {
+            lk.tints[best.id] = {meshes: best.meshes, rgb: t.rgb};
+            delete lk.tints[key];
+        }
+    }
+}
+
+function lookControl(c) {
+    const row = document.createElement('div');
+    row.className = 'look-ctl';
+    row.dataset.kind = c.kind;
+    const label = document.createElement('span');
+    label.textContent = c.name;
+    row.appendChild(label);
+    if (c.kind === 'switch') {
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = lk.values[c.id] > (c.min + c.max) / 2;
+        cb.setAttribute('aria-label', c.name);
+        cb.dataset.id = c.id;
+        cb.addEventListener('change', () => lookSet({[c.id]: cb.checked ? c.max : c.min}));
+        row.appendChild(cb);
+    } else if (c.kind === 'picker') {
+        const wrap = document.createElement('span');
+        wrap.className = 'look-pick';
+        const n = Math.round(c.max - c.min) + 1;
+        const show = document.createElement('span');
+        const update = () => { show.textContent = `${Math.round(lk.values[c.id] - c.min) + 1} / ${n}`; };
+        const prev = document.createElement('button');
+        prev.type = 'button'; prev.textContent = '‹'; prev.setAttribute('aria-label', `Previous ${c.name}`);
+        const next = document.createElement('button');
+        next.type = 'button'; next.textContent = '›'; next.setAttribute('aria-label', `Next ${c.name}`);
+        const step = d => {
+            let v = Math.round(lk.values[c.id]) + d;
+            if (v > c.max) v = c.min; if (v < c.min) v = c.max;
+            lookSet({[c.id]: v}); update();
+        };
+        prev.addEventListener('click', () => step(-1));
+        next.addEventListener('click', () => step(1));
+        next.dataset.id = c.id;
+        update();
+        wrap.append(prev, show, next);
+        row.appendChild(wrap);
+    } else if (c.kind === 'colour') {
+        const sw = document.createElement('span');
+        sw.className = 'look-swatch';
+        row.appendChild(sw);
+        const paint = () => {
+            const f = k => { const id = c.ids[k], r = lk.ranges[id]; return (lk.values[id] - r.min) / (r.max - r.min || 1); };
+            sw.style.background = `hsl(${Math.round(f('hue') * 360)}, ${Math.round(f('saturation') * 100)}%, ${Math.round(25 + f('brightness') * 50)}%)`;
+        };
+        for (const k of ['hue', 'saturation', 'brightness']) {
+            const id = c.ids[k];
+            const sub = document.createElement('span');
+            sub.className = 'look-sub';
+            sub.textContent = k[0].toUpperCase() + k.slice(1);
+            const r = document.createElement('input');
+            r.type = 'range'; r.min = lk.ranges[id].min; r.max = lk.ranges[id].max; r.step = _lookStep(id);
+            r.value = lk.values[id];
+            r.dataset.id = id;
+            r.setAttribute('aria-label', `${c.name}: ${k}`);
+            r.addEventListener('input', () => { lookSet({[id]: parseFloat(r.value)}, true); paint(); });
+            r.addEventListener('change', () => lookCommit());
+            row.append(sub, r);
+        }
+        paint();
+    } else if (c.ids) {                                    // round 5: one slider for several (e.g. every Demon horn's size)
+        const r = document.createElement('input');
+        r.type = 'range'; r.min = c.min; r.max = c.max; r.step = _lookStep(c.ids[0]); r.value = lk.values[c.ids[0]];
+        r.dataset.id = c.id;
+        r.setAttribute('aria-label', c.name);
+        r.addEventListener('input', () => { const v = parseFloat(r.value), ch = {}; for (const id of c.ids) ch[id] = v; lookSet(ch, true); });
+        r.addEventListener('change', () => lookCommit());
+        row.appendChild(r);
+    } else {
+        const r = document.createElement('input');
+        r.type = 'range'; r.min = c.min; r.max = c.max; r.step = _lookStep(c.id); r.value = lk.values[c.id];
+        r.dataset.id = c.id;
+        r.setAttribute('aria-label', c.name);
+        r.addEventListener('input', () => lookSet({[c.id]: parseFloat(r.value)}, true));
+        r.addEventListener('change', () => lookCommit());
+        row.appendChild(r);
+    }
+    return row;
+}
+
+let lkDrag = null;                    // a slider being dragged: one undo step for the whole drag
+function lookSet(changes, dragging) {
+    if (!lk) return;
+    if (dragging) {
+        if (!lkDrag) lkDrag = {};
+        for (const id of Object.keys(changes)) if (!(id in lkDrag)) lkDrag[id] = lk.values[id];
+    } else {
+        const old = {};
+        for (const id of Object.keys(changes)) old[id] = lk.values[id];
+        lk.history.push(old);
+    }
+    Object.assign(lk.values, changes);
+    lk.touched = lk.touched || {};
+    for (const id of Object.keys(changes)) lk.touched[id] = 1;
+    updateLookWearing();
+    lookSchedulePreview();
+}
+
+function lookCommit() {
+    if (lk && lkDrag) { lk.history.push(lkDrag); lkDrag = null; }
+}
+
+function lookSchedulePreview() {
+    clearTimeout(lkPreviewTimer);
+    lkPreviewTimer = setTimeout(lookSendPreview, 120);
+}
+
+async function lookSendPreview() {
+    if (!lk) return;
+    const values = {};                                          // every setting moved in this editor session, as it is now
+    for (const id of Object.keys(lk.touched || {})) values[id] = lk.values[id];
+    if (!Object.keys(values).length) return;
+    try {
+        await fetch('/api/avatar/look/preview', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+                                                 body: JSON.stringify({values})});
+    } catch (e) { /* the next change tries again */ }
+}
+
+function lookUndo() {
+    if (!lk || !lk.history.length) return;
+    const back = lk.history.pop();
+    if (back.__tint) {
+        for (const [key, t] of Object.entries(back.__tint)) {
+            const target = t ? (t.meshes ? {meshes: t.meshes} : {parts: t.parts}) : _tintTarget(key);
+            lookSetTint(key, target, t ? t.rgb : null, true);
+        }
+        renderLookSection();
+        return;
+    }
+    Object.assign(lk.values, back);
+    lk.touched = lk.touched || {};
+    for (const id of Object.keys(back)) lk.touched[id] = 1;
+    renderLookSection();
+    lookSchedulePreview();
+}
+
+function lookResetGroup(name) {
+    if (!lk) return;
+    const sec = lk.opts.sections.find(s => s.name === lk.section);
+    const grp = sec && sec.groups.find(x => x.name === name);
+    for (const c of (grp ? grp.controls : [])) if (c.kind === 'picker' && lk.tints[c.id]) lookSetTint(c.id, _tintTarget(c.id), null);
+    const ch = {};
+    for (const id of lk.groups[name] || []) ch[id] = lk.defaults[id];
+    lookSet(ch);
+    renderLookSection();
+}
+
+function lookResetAll() {
+    if (!lk) return;
+    for (const key of Object.keys(lk.tints || {})) lookSetTint(key, _tintTarget(key), null);
+    lookSet(Object.assign({}, lk.defaults));
+    renderLookSection();
+}
+
+function lookSurprise() {
+    // a random look for the open section, within sensible ranges (switches mostly off, sliders near the middle)
+    if (!lk) return;
+    const sec = lk.opts.sections.find(s => s.name === lk.section);
+    if (!sec) return;
+    const ch = {};
+    const mid = (r, lo, hi) => r.min + (r.max - r.min) * (lo + Math.random() * (hi - lo));
+    for (const g of sec.groups) for (const c of g.controls) {
+        if (c.kind === 'tint') continue;                   // surprise picks shapes; colours stay yours
+        if (c.options && c.options.length >= 2) {
+            const o = c.options[Math.floor(Math.random() * c.options.length)];
+            if (o.set) Object.assign(ch, o.set); else ch[c.id] = o.value;
+            continue;
+        }
+        if (c.kind === 'switch') ch[c.id] = Math.random() < 0.2 ? c.max : c.min;
+        else if (c.kind === 'picker') ch[c.id] = c.min + Math.floor(Math.random() * (Math.round(c.max - c.min) + 1));
+        else if (c.kind === 'colour') {
+            ch[c.ids.hue] = mid(lk.ranges[c.ids.hue], 0, 1);
+            ch[c.ids.saturation] = mid(lk.ranges[c.ids.saturation], 0.3, 0.8);
+            ch[c.ids.brightness] = mid(lk.ranges[c.ids.brightness], 0.35, 0.7);
+        } else ch[c.id] = mid(lk.ranges[c.id], 0.3, 0.7);
+    }
+    lookSet(ch);
+    renderLookSection();
+}
+
+async function loadLookList() {
+    const r = await fetch('/api/avatar/looks', {headers: authHeaders()});
+    const d = await r.json();
+    if (lk) lk.looks = d;
+    const list = document.getElementById('lookList');
+    list.replaceChildren();
+    if (!d.looks.length) {
+        const p = document.createElement('p');
+        p.className = 'look-empty';
+        p.textContent = 'No saved looks yet: change something, then "Save as..." below.';
+        list.appendChild(p);
+    }
+    for (const l of d.looks) {
+        const row = document.createElement('div');
+        row.className = 'look-item' + (d.current === l.name ? ' wearing' : '');
+        row.dataset.look = l.name;
+        const name = document.createElement('span');
+        name.className = 'look-item-name';
+        name.textContent = l.name;
+        row.appendChild(name);
+        if (d.current === l.name) {
+            const badge = document.createElement('span');
+            badge.className = 'look-badge';
+            badge.textContent = 'wearing';
+            row.appendChild(badge);
+        } else {
+            const wear = document.createElement('button');
+            wear.type = 'button'; wear.className = 'look-btn look-wear'; wear.textContent = 'Wear';
+            wear.addEventListener('click', () => lookWear(l.name));
+            row.appendChild(wear);
+        }
+        const menu = document.createElement('details');                  // the rarely used actions, out of the way
+        menu.className = 'look-menu';
+        const sum = document.createElement('summary');
+        sum.textContent = '⋯';
+        sum.setAttribute('aria-label', `More for ${l.name}`);
+        const items = document.createElement('div');
+        items.className = 'look-menu-items';
+        for (const [label, fn, cls] of [['Rename', lookRename], ['Duplicate', lookDuplicate], ['Export', lookExport],
+                                        ['Delete', lookDelete, 'danger']]) {
+            const b = document.createElement('button');
+            b.type = 'button'; b.textContent = label; if (cls) b.className = cls;
+            b.addEventListener('click', () => { menu.open = false; fn(l.name); });
+            items.appendChild(b);
+        }
+        menu.append(sum, items);
+        row.appendChild(menu);
+        list.appendChild(row);
+    }
+    const box = document.getElementById('lookDefaults');
+    box.replaceChildren();
+    for (const m of d.chat_models || []) {
+        const lab = document.createElement('label');
+        const span = document.createElement('span');
+        span.textContent = m.label;
+        const s2 = document.createElement('select');
+        s2.setAttribute('aria-label', `The look ${m.label} starts in`);
+        s2.dataset.model = m.id;
+        for (const name of [''].concat(d.looks.map(x => x.name))) {
+            const o = document.createElement('option'); o.value = name; o.textContent = name || '(the base model)'; s2.appendChild(o);
+        }
+        s2.value = (d.defaults || {})[m.id] || '';
+        s2.addEventListener('change', async () => {
+            try {
+                await _lookPost('/api/avatar/looks/default', {chat_model: m.id, name: s2.value || null});
+                if (m.id === d.active_chat_model) await loadLookEditorKeepTab();   // she may have changed into it
+            } catch (e) { alert('Could not set it: ' + e.message); }
+        });
+        lab.append(span, s2);
+        box.appendChild(lab);
+    }
+    updateLookWearing();
+}
+
+async function loadLookEditorKeepTab() {
+    const tab = lk ? lk.section : null;
+    await loadLookEditor();
+    if (lk && tab) { lk.section = tab; renderLookTabs(); renderLookSection(); }
+}
+
+async function _lookPost(url, body, method = 'POST') {
+    const r = await fetch(url, {method, headers: authHeaders({'Content-Type': 'application/json'}), body: body ? JSON.stringify(body) : undefined});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || r.statusText);
+    return d;
+}
+
+async function lookSaveAs() {
+    if (!lk) return;
+    const cur = lk.looks && lk.looks.current;
+    const name = ((await lucyPrompt('Name this look', {value: cur || ''})) || '').trim();
+    if (!name) return;
+    try {
+        await _lookPost('/api/avatar/looks', {name, values: Object.assign({}, lk.values), tints: lk.tints});
+        await fetch('/api/avatar/look/preview/clear', {method: 'POST', headers: authHeaders()}).catch(() => {});
+        lk.base = Object.assign({}, lk.values);           // saved and worn: nothing unsaved any more
+        lk.baseTints = JSON.parse(JSON.stringify(lk.tints));
+        lk.history = []; lk.touched = {};
+        await loadLookList();
+    } catch (e) { alert('Could not save the look: ' + e.message); }
+}
+
+async function lookWear(name) {
+    if (!name) return;
+    if (lk && lookEdits().length && !confirm('Wear the saved look? Unsaved changes are dropped.')) return;
+    try {
+        await _lookPost(`/api/avatar/looks/${encodeURIComponent(name)}/apply`);
+        await loadLookEditorKeepTab();
+    } catch (e) { alert('Could not wear it: ' + e.message); }
+}
+
+async function lookRename(name) {
+    const to = ((await lucyPrompt('New name', {value: name})) || '').trim();
+    if (!to || to === name) return;
+    try { await _lookPost(`/api/avatar/looks/${encodeURIComponent(name)}/rename`, {to}); await loadLookList(); }
+    catch (e) { alert('Could not rename it: ' + e.message); }
+}
+
+async function lookDuplicate(name) {
+    const to = ((await lucyPrompt('Name of the copy', {value: name + ' 2'})) || '').trim();
+    if (!to) return;
+    try { await _lookPost(`/api/avatar/looks/${encodeURIComponent(name)}/duplicate`, {to}); await loadLookList(); }
+    catch (e) { alert('Could not copy it: ' + e.message); }
+}
+
+async function lookDelete(name) {
+    if (!confirm(`Delete the look "${name}"?`)) return;
+    try { await _lookPost(`/api/avatar/looks/${encodeURIComponent(name)}`, null, 'DELETE'); await loadLookList(); }
+    catch (e) { alert('Could not delete it: ' + e.message); }
+}
+
+function lookExport(name) {
+    const a = document.createElement('a');
+    a.href = `/api/avatar/looks/${encodeURIComponent(name)}/export`;
+    a.download = `lucy-look-${name}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+}
+
+async function lookImport(ev) {
+    const f = ev && ev.target && ev.target.files && ev.target.files[0];
+    if (!f) return;
+    try {
+        const look = JSON.parse(await f.text());
+        await _lookPost('/api/avatar/looks/import', {look});
+        await loadLookList();
+    } catch (e) { alert('Could not import that file: ' + (e.message || e)); }
+    ev.target.value = '';
+}
+
 async function closeAvatar() {
     if (!_avatarOpen) return;
+    closeLookEditor(true);                                    // V5 C: an unsaved preview goes with the window
     _avatarOpen = false;
     if (_avatarChatAbort) { try { _avatarChatAbort.abort(); } catch (e) { /* done already */ } }
     if (_avatarChatSid) {                                     // the temporary mini chat goes away with the window
@@ -5200,6 +6299,8 @@ const UI_ACTIONS = {
     loadAuthSessions, signOutOtherSessions,
     importChatFile, renderToolRules, queueAuditLoad, loadAuditLog, exportAuditLog,
     openAvatar, closeAvatar, avatarChatSend,
+    pickAvatarModel, toggleLookEditor, toggleAvatarChat, closeAvatarDrawers, avatarResetView, lookUndo, lookSurprise,
+    lookResetAll, lookSaveAs, lookImport, lookMakePictures,
 };
 
 function runUiAction(name, el, ev) {
