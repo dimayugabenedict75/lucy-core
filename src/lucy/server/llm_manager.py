@@ -18,8 +18,8 @@ Before every load a VRAM check (llama.cpp --list-devices) compares free memory w
 if it would not fit (a game is running) the other, smaller model is loaded instead and the chosen one is retried
 at the next wake.
 
-Pinned llama.cpp: runtime/data/llama_exe.json {"llama_server": "<path>"} overrides the exe path (tools/llama_pin.py
-writes it), so a bad llama.cpp update can be rolled back without touching this file.
+Pinned llama.cpp: runtime/data/llama_exe.json {"llama_server": "<path>"} overrides the exe path (`.\\lucy.ps1 llama use TAG`
+writes it, `llama rollback` deletes it), so a bad llama.cpp update can be rolled back without touching this file.
 
 Config: DEFAULT_MODELS_CFG below (edit it here). If runtime/data/llm_models.json exists it OVERRIDES
 it, so delete that file if you only edit this module.
@@ -58,7 +58,8 @@ DEFAULT_MODELS_CFG: dict[str, Any] = {
     "_help": ("Mirrors start-llm.bat. Use forward slashes in paths (C:/Users/...): a single backslash "
               "in a Python string is an escape sequence. Launch command built from this: "
               "llama_server -m <gguf> --mmproj <mmproj> -ngl <gpu_layers> -c <context_length> "
-              "<flash_attn_args> --cache-type-k/v <Settings KV> <reasoning flags from Settings> "
+              "--flash-attn <Settings> --cache-type-k/v <Settings KV, f16 with flash attention off> "
+              "<reasoning flags from Settings> "
               "<extra_args> --host <host> --port <model port>"),
     "llama_server": "C:/Users/dimay/AppData/Local/Microsoft/WinGet/Packages/ggml.llamacpp_Microsoft.Winget.Source_8wekyb3d8bbwe/llama-server.exe",   # winget b11829 (was D:/llama.cpp/bin)
     "host": "127.0.0.1",
@@ -79,12 +80,24 @@ DEFAULT_MODELS_CFG: dict[str, Any] = {
         {"id": "lucy-4b", "label": "Lucy 4B", "port": _ports.LLM_4B, "temperature": 0.5,
          "gguf": f"{_LLM_DIR}/Lucy-4b/Lucy-4B-it-qat-q4_0.i1-Q4_K_M.gguf",
          "mmproj": f"{_LLM_DIR}/Lucy-4b/Lucy-4B-it-qat-q4_0.mmproj-Q8_0.gguf",
-         "extra_args": ["--reasoning", "off"]},
+         # V6 B3: Gemma's sliding-window layers keep only a window of the cache, so llama.cpp could resume a chat
+         # only from 2048-token checkpoints (every chat-title call cost the 4B a ~6 s re-read). --swa-full keeps it all.
+         "extra_args": ["--reasoning", "off"], "swa_full": True},
     ],
 }
 
 DEFAULT_STATE: dict[str, Any] = {"active": "lucy-12b", "temperature": 0.7, "reasoning": False,
-                                 "kv_cache": "q8_0", "idle_unload_min": 15, "vram_learned": {}, "per_model": {}}
+                                 "kv_cache": "q8_0", "idle_unload_min": 15, "vram_learned": {}, "per_model": {},
+                                 "flash_attn": "off", "mode": "lazy"}
+# V6 E (the friend's idea): "lazy" = today's behaviour (the model unloads after idle_unload_min); "proactive" = the
+# ACTIVE model never idles out (and comes back by itself when it is asleep and nothing full-screen runs), so she can
+# speak first whenever it fits. Game mode (game_guard) still wins in both.
+MODES = ("lazy", "proactive")
+# V6 B3 (session 8 bench, RX 9060 XT, Vulkan): flash attention OFF reads the prompt much faster: 12B 1043 vs 744 t/s
+# on an empty context and 629 vs 199 t/s with 8k tokens already in it; writing is the same or better. Its cost: the
+# cache must be f16 (a q8_0 / q4_0 V cache needs flash attention), i.e. about twice the cache memory. Settings >
+# Model switches it; a model that does not load with it off is loaded with it on (see ensure_active).
+FA_CHOICES = ("off", "on")
 
 
 def _runtime_dir() -> Path:
@@ -289,6 +302,7 @@ class LLMManager:
         self.inflight = 0
         self.fallback_note = ""
         self.exe_source = "config"
+        self._fa_forced_on: set = set()                   # V6 B3: models that only loaded with flash attention on
         self.load()
 
     # -- config ---------------------------------------------------------------
@@ -310,6 +324,8 @@ class LLMManager:
             st["active"] = next(iter(self.models))
             st["temperature"] = self.models[st["active"]]["temperature"]
         st["kv_cache"] = KV_CHOICES.get(str(st["kv_cache"]).lower(), "q8_0")
+        st["flash_attn"] = "on" if str(st.get("flash_attn", "off")).lower() in ("on", "1", "true", "yes") else "off"
+        st["mode"] = str(st.get("mode", "lazy")).lower() if str(st.get("mode", "lazy")).lower() in MODES else "lazy"
         try:
             st["idle_unload_min"] = max(0, min(1440, int(st.get("idle_unload_min", 15))))
         except (TypeError, ValueError):
@@ -372,12 +388,16 @@ class LLMManager:
             "temperature": self.temperature,
             "reasoning": self.reasoning,
             "kv_cache": self.state["kv_cache"],
+            "flash_attn": self.state["flash_attn"],                      # the setting
+            "flash_attn_now": self._fa_for(self.active),                 # what the active model runs with (V6 B3)
+            "kv_now": self._kv_for(self.active),
             "phase": self.phase,
             "message": self.message,
             "sleeping": self.sleeping,
             "preferred": self.preferred,
             "fallback_note": self.fallback_note,
             "idle_unload_min": self.state["idle_unload_min"],
+            "mode": self.state.get("mode", "lazy"),                       # V6 E: lazy / proactive
             "idle_for_s": int(time.monotonic() - self.last_used),
             "exe_source": self.exe_source,
             "models": [{"id": m["id"], "label": m["label"], "port": m["port"],
@@ -421,6 +441,22 @@ class LLMManager:
                     raise ValueError("idle_unload_min must be between 0 and 1440")
                 self.state["idle_unload_min"] = m
                 self.touch()
+            if "mode" in body:                                           # V6 E: no reload needed
+                mode = str(body["mode"]).lower()
+                if mode not in MODES:
+                    raise ValueError("mode must be lazy or proactive")
+                self.state["mode"] = mode
+                self.touch()
+            if "flash_attn" in body:
+                v = body["flash_attn"]
+                fa = ("on" if v else "off") if isinstance(v, bool) else str(v).lower()
+                if fa not in FA_CHOICES:
+                    raise ValueError("flash_attn must be on or off")
+                if fa != self.state["flash_attn"] or self._fa_forced_on:
+                    self.state["flash_attn"] = fa
+                    self._fa_forced_on.clear()                           # the user asked again: try it again
+                    if "switch" not in todo and "restart" not in todo:
+                        todo.append("restart")
             if "kv_cache" in body:
                 kv = KV_CHOICES.get(str(body["kv_cache"]).lower())
                 if kv is None:
@@ -470,11 +506,27 @@ class LLMManager:
                 self.phase, self.message = "loading", f"Loading {target['label']}..."
                 proc = await asyncio.to_thread(self._launch, target)
                 self._owned.add(target["id"])
-                await self._wait_ready(target, proc)
+                try:
+                    await self._wait_ready(target, proc)
+                except RuntimeError as e:
+                    if self._fa_for(target) == "on":
+                        raise
+                    # V6 B3: flash attention off needs about twice the cache memory; if that does not load, load
+                    # this model with it on (until the setting is changed again or Lucy restarts), and say so
+                    logger.warning(f"{target['label']} did not load with flash attention off ({e}); retrying with it on")
+                    await asyncio.to_thread(stop_port, target["port"])
+                    self._fa_forced_on.add(target["id"])
+                    note = (f"{target['label']} did not fit with fast reading (flash attention off), "
+                            "so it runs with flash attention on")
+                    target, free_before = await self._fit_target(target)     # (clears fallback_note)
+                    self.fallback_note = f"{self.fallback_note}; {note}" if self.fallback_note else note
+                    proc = await asyncio.to_thread(self._launch, target)
+                    await self._wait_ready(target, proc)
                 self.phase, self.message = "idle", f"{target['label']} ready" + (f" ({self.fallback_note})" if self.fallback_note else "")
                 self.touch()
                 await self._learn_vram(target, free_before)
-                logger.info(f"{target['label']} ready on port {target['port']} (kv={self.state['kv_cache']})")
+                logger.info(f"{target['label']} ready on port {target['port']} (kv={self._kv_for(target)}, "
+                            f"flash attention {self._fa_for(target)})")
             except Exception as e:
                 self.phase, self.message = "error", str(e)
                 logger.error(f"LLM switch failed: {e}")
@@ -513,9 +565,27 @@ class LLMManager:
             logger.info(self.message)
             return True
 
+    # -- V6 B3: flash attention and the cache type a model is launched with --------------------------------------
+    def _fa_for(self, m: dict) -> str:
+        """"on" / "off" for this model now: the setting, unless this model could not load with it off."""
+        return "on" if self.state.get("flash_attn") == "on" or m["id"] in self._fa_forced_on else "off"
+
+    def _kv_for(self, m: dict) -> str:
+        """The cache type: Settings' KV choice with flash attention on; f16 with it off (a quantized V cache needs it)."""
+        return self.state["kv_cache"] if self._fa_for(m) == "on" else "f16"
+
+    def _vram_key(self, m: dict) -> str:
+        """The memory planner's key: the same as before for flash on (keeps what was learned), its own otherwise."""
+        key = f"{m['id']}:{self.cfg['context_length']}:{self._kv_for(m)}"
+        if self._fa_for(m) == "off":
+            key += ":fa-off"
+        if m.get("swa_full"):
+            key += ":swa-full"
+        return key
+
     def _need_mib(self, m: dict) -> tuple[int, bool]:
         """(MiB the model needs on the GPU, measured?). Unmeasured = just the file sizes: a floor, never an overestimate."""
-        key = f"{m['id']}:{self.cfg['context_length']}:{self.state['kv_cache']}"
+        key = self._vram_key(m)
         learned = self.state["vram_learned"].get(key)
         if learned:
             return int(learned), True
@@ -558,7 +628,7 @@ class LLMManager:
         floor = max(300, int(_mib(m["gguf"]) * 0.5))
         if used < floor:                                           # implausible: something else freed memory meanwhile
             return
-        key = f"{m['id']}:{self.cfg['context_length']}:{self.state['kv_cache']}"
+        key = self._vram_key(m)
         self.state["vram_learned"][key] = int(used)
         self._save()
         logger.info(f"{m['label']} uses about {used} MiB of GPU memory (saved for load planning)")
@@ -570,10 +640,11 @@ class LLMManager:
             raise RuntimeError(f"llama-server not found ('{exe}'). Set llama_server in {self.models_path}")
         if not Path(m["gguf"]).is_file():
             raise RuntimeError(f"{m['label']}: GGUF not found: {m['gguf']}. Edit {self.models_path}")
-        kv = self.state["kv_cache"]
+        kv = self._kv_for(m)
         argv = [resolved, "-m", m["gguf"], "--host", self.cfg["host"], "--port", str(m["port"]),
                 "-c", str(self.cfg["context_length"]), "-ngl", str(self.cfg["gpu_layers"]),
-                *self.cfg["flash_attn_args"], "--cache-type-k", kv, "--cache-type-v", kv,
+                "--flash-attn", self._fa_for(m), "--cache-type-k", kv, "--cache-type-v", kv,
+                *(["--swa-full"] if m.get("swa_full") else []),
                 *(["--reasoning", "on", "--reasoning-budget", "-1"] if self.reasoning
                   else ["--reasoning", "off", "--reasoning-budget", "0"]),
                 *self.cfg["extra_args"], *m.get("extra_args", [])]

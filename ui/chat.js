@@ -191,8 +191,18 @@ let _audioCtx = null;
 
 // Gapless scheduling state (browser fallback; the default path is server-side DirectSound).
 // Frames are counted as integers so chunk N+1 starts on exactly the sample chunk N ends on.
-const PCM_PREBUFFER_SEC = 0.80;   // lead before the first chunk of an utterance / after a stall (0.30 made a
-                                  // chop at every join on this PC: the voice is only ~1.4x faster than real time)
+const PCM_PREBUFFER_SEC = 1.00;   // lead before the first chunk of an utterance / after a stall (0.30 made a
+                                  // chop at every join on this PC; V6 C0: a whole reply needs ~0.85 s even idle)
+// V6 C3: while her text is still arriving the chat model shares the GPU and the voice runs ~9% slower than real time
+// (voice bench, 4B writing ~34 tokens/s): 0.8 s gave one stutter right after her first words, 1.1-1.2 s none.
+const PCM_WRITING_LEAD_SEC = 1.25;
+const PCM_WRITING_WINDOW_MS = 1500; // text this recent = she is still writing
+let _pcmTextAt = 0;               // performance.now() of the last text piece of a reply (main chat or avatar chat)
+function pcmNoteText() { _pcmTextAt = performance.now(); }
+function _pcmStartLead(textAgoMs) {
+    // the head start before a reply's first sound: longer while the chat model is still writing (pure; tested)
+    return textAgoMs >= 0 && textAgoMs < PCM_WRITING_WINDOW_MS ? PCM_WRITING_LEAD_SEC : PCM_PREBUFFER_SEC;
+}
 let _pcmBaseTime = 0;             // AudioContext time of scheduled frame 0
 let _pcmFrames = 0;               // frames scheduled since _pcmBaseTime
 let _pcmChain = Promise.resolve(); // chunks are scheduled strictly in arrival order
@@ -334,7 +344,9 @@ function _schedulePcm(arrayBuffer, sampleRate, pieceChars) {
         window.__pcmStats.resume = _pcmResume;
         // B0: a reply's first piece also waits long enough for itself when the voice is known to run behind
         const firstHold = !resumed && pieceChars > 0 ? _pcmPieceHold(pieceChars, buf.duration, _pcmRate) : 0;
-        _pcmBaseTime = now + (resumed ? _pcmResume : Math.max(PCM_PREBUFFER_SEC, firstHold));
+        const lead = _pcmStartLead(_pcmTextAt ? performance.now() - _pcmTextAt : -1);    // V6 C3
+        window.__pcmStats.startLead = resumed ? null : lead;
+        _pcmBaseTime = now + (resumed ? _pcmResume : Math.max(lead, firstHold));
         _pcmFrames = 0;
         start = _pcmBaseTime;
     }
@@ -1012,6 +1024,12 @@ function addMessage(text, isUser = false, files = [], timestamp = null) {
         fileGroup.style.maxWidth = '75%';
         fileGroup.style.marginTop = '4px';
         if (files.some(f => f.url && isTextFile(f.name || f.path || ''))) fileGroup.style.flexBasis = '100%';
+        if (isUser) {                                  // V6 UI: your attachments sit under your text, on your side
+            fileGroup.style.flexBasis = '100%';
+            fileGroup.style.maxWidth = '100%';
+            fileGroup.style.justifyContent = 'flex-end';
+            fileGroup.classList.add('user-files');
+        }
         files.forEach(f => {
             if (f.sticker) {                               // Lucy's stickers: shown as stickers, not as files
                 const st = document.createElement('img');
@@ -1395,10 +1413,12 @@ async function sendMessage(queued) {
     let streamingBubble = addMessage('', false, [], now);
     const streamingRow = streamingBubble.closest('.message-row');
     if (streamingRow) {
-        streamingRow.parentNode.insertBefore(thinkingIndicator, streamingRow);
+        // V6: under her reply (text, approval cards, files all live inside the row), like Claude: while she is not
+        // done, the dot is the last thing of the reply.
+        streamingRow.parentNode.insertBefore(thinkingIndicator, streamingRow.nextSibling);
     }
     if (thinkingIndicator) {
-        thinkingIndicator.scrollIntoView({behavior: 'auto', block: 'start'});
+        thinkingIndicator.scrollIntoView({behavior: 'auto', block: 'nearest'});
     }
 
     let fullResponse = '';
@@ -1470,6 +1490,7 @@ filesToSend.forEach(f => formData.append('files', f));
                     try {
                         const data = JSON.parse(line.substring(6));
                         if (data.content) {
+                            pcmNoteText();                       // V6 C3: she is still writing
                             firstContentReceived = true;
                             if (window._pendingThink) {
                                 clearTimeout(window._pendingThink);
@@ -1481,7 +1502,7 @@ filesToSend.forEach(f => formData.append('files', f));
                             fullResponse += data.content;
                             streamingBubble.innerHTML = renderMarkdown(fullResponse);
                             if (thinkingIndicator.classList.contains('active')) {
-                                thinkingIndicator.scrollIntoView({behavior: 'smooth', block: 'start'});
+                                thinkingIndicator.scrollIntoView({behavior: 'smooth', block: 'nearest'});
                             } else {
                                 scrollToBottom();
                             }
@@ -1491,7 +1512,11 @@ filesToSend.forEach(f => formData.append('files', f));
                             deskTurnDone(streamingBubble, data.turn_done);
                         } else if (data.attachment) {
                             const _af = attachmentToFile(data.attachment);
-                            if (_af) getFileGroup(streamingBubble).appendChild(renderFilePreview(_af));
+                            if (_af) {
+                                const _fg = getFileGroup(streamingBubble);
+                                _fg.appendChild(renderFilePreview(_af));
+                                if (!_af.sticker) toolGroupNoteFile(_fg, _af.name || String(_af.path || '').split(/[\\/]/).pop());
+                            }
                             scrollToBottom();
                         } else if (data.approval_request) {
                             // Safety layer: the agent is waiting for your OK (Approve / Deny / Always allow).
@@ -1525,6 +1550,7 @@ filesToSend.forEach(f => formData.append('files', f));
 
                             const fileData = {path: mediaPath, name: fileName, url: fileUrl, type: mimeType};
                             pendingMedia.push(`MEDIA:${mediaPath}`);
+                            if (!/\.(wav|mp3|ogg)$/i.test(fileName)) toolGroupNoteFile(getFileGroup(streamingBubble), fileName);   // V6 UI
 
                             if (isTextFile(fileName)) {
                                 // Code / text file: show the viewer card (kept outside the bubble,
@@ -1553,7 +1579,7 @@ filesToSend.forEach(f => formData.append('files', f));
                                 audio.play().catch(e => console.warn('Voice autoplay failed:', e));
                             }
                             if (thinkingIndicator.classList.contains('active')) {
-                                thinkingIndicator.scrollIntoView({behavior: 'smooth', block: 'start'});
+                                thinkingIndicator.scrollIntoView({behavior: 'smooth', block: 'nearest'});
                             } else {
                                 scrollToBottom();
                             }
@@ -1692,6 +1718,8 @@ const AUTOSAVE_FIELDS = [
     {id: 'temperatureInput', key: 'temperature'},
     {id: 'reasoningSelect', key: 'reasoning'},
     {id: 'kvCacheSelect', key: 'kv_cache'},
+    {id: 'flashAttnSelect', key: 'flash_attn'},                  // V6 B3
+    {id: 'lucyModeSelect', key: 'mode'},                         // V6 E: lazy / proactive
     {id: 'ttsSelect', key: 'voice'},
 ];
 
@@ -1788,7 +1816,7 @@ function saveSetting(key, value) {
     if (key === 'theme') {
         chooseTheme(value);
         return;
-    } else if (key === 'model' || key === 'temperature' || key === 'reasoning' || key === 'kv_cache') {
+    } else if (key === 'model' || key === 'temperature' || key === 'reasoning' || key === 'kv_cache' || key === 'flash_attn' || key === 'mode') {
         saveLlmSetting(key, value);
         return;                       // flashSaved() is called once the server confirms
     } else {
@@ -1820,6 +1848,16 @@ function _applyLlmStatus(st) {
     if (r) r.value = st.reasoning ? 'on' : 'off';
     const kv = document.getElementById('kvCacheSelect');
     if (kv) kv.value = st.kv_cache.startsWith('q4') ? 'q4' : 'q8';
+    const lm = document.getElementById('lucyModeSelect');                      // V6 E
+    if (lm && st.mode) lm.value = st.mode === 'proactive' ? 'proactive' : 'lazy';
+    const fa = document.getElementById('flashAttnSelect');                     // V6 B3
+    if (fa && st.flash_attn) fa.value = st.flash_attn === 'on' ? 'on' : 'off';
+    const faNote = document.getElementById('flashAttnNote');
+    if (faNote && st.flash_attn) {
+        faNote.textContent = (st.flash_attn === 'off' && st.flash_attn_now === 'on')
+            ? 'Fast did not fit in GPU memory: the active model runs in Compact mode. Choose Fast again to retry.'
+            : 'Changing this reloads the active model. If Fast does not fit, Lucy loads it in Compact mode.';
+    }
 
     const label = document.getElementById('llmStatus');
     if (label) {
@@ -1916,6 +1954,7 @@ function switchSettingsTab(tab) {
     if (tab === 'evolve') loadEvolve();
     if (tab === 'overview') deskLoadOverview();
     if (tab === 'tasks') startTasksPolling(); else stopTasksPolling();
+    if (tab === 'awareness') loadAwareness();
     document.querySelectorAll('.settings-tab-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.tab === tab);
     });
@@ -3268,9 +3307,19 @@ function setAvatarStatus(text, isError) {
     el.classList.toggle('error', !!isError);
 }
 
+// V6 D0: when each step of opening Video happened (epoch ms); sent to Lucy with the renderer's own marks once she is
+// on screen (runtime/logs/avatar_timeline.jsonl, `.\\lucy.ps1 avatar timeline`).
+let _avatarMarks = {};
+function avatarMark(name) { if (!(name in _avatarMarks)) _avatarMarks[name] = Date.now(); }
+
 async function openAvatar() {
     if (_avatarOpen) return;
     _avatarOpen = true;
+    _avatarMarks = {};
+    avatarMark('click');
+    // V6 D1: her default look, fetched while the avatar starts, is handed to the renderer before her first frame
+    const lookP = fetch('/api/avatar/look-preload', {headers: authHeaders()})
+        .then(r => (r.ok ? r.json() : null)).catch(() => null);
     const modal = document.getElementById('avatarModal');
     const btn = document.getElementById('modeVideo');
     modal.style.display = 'flex';
@@ -3292,13 +3341,30 @@ async function openAvatar() {
         setAvatarStatus(res.error || 'Lucy Avatar did not start.', true);
         return;
     }
+    avatarMark('bridge_up');
     setAvatarStatus('Loading her model...');
-    document.getElementById('avatarFrame').src = '/avatar/';
+    const look = await Promise.race([lookP, new Promise(r => setTimeout(() => r(null), 2000))]);
+    const hasLook = !!(look && look.name);
+    const frame = document.getElementById('avatarFrame');
+    frame.addEventListener('load', () => {
+        const api = frame.contentWindow && frame.contentWindow.lucyAvatar;
+        if (hasLook && api && typeof api.preload === 'function') { api.preload(look); avatarMark('look_sent'); }
+    }, {once: true});
+    frame.src = avatarPageUrl(hasLook);
+    avatarMark('page_set');
     clearInterval(_avatarReadyTimer);
     _avatarReadyTimer = setInterval(() => {
         const f = document.getElementById('avatarFrame');
         const api = f && f.contentWindow && f.contentWindow.lucyAvatar;
-        if (api && api.ready && api.ready()) { setAvatarStatus(''); clearInterval(_avatarReadyTimer); avatarHookFrame(); loadAvatarIdle(); loadAvatarModels(); avatarWearDefault().then(avatarRestorePanels); }
+        if (api && api.ready && api.ready()) {
+            avatarMark('ready');
+            setAvatarStatus(''); clearInterval(_avatarReadyTimer); avatarHookFrame(); loadAvatarIdle(); loadAvatarModels();
+            // the renderer already wears the look (preload): only store it, no visible change (an older renderer
+            // build does not report it: then the look goes on the normal way)
+            const worn = typeof api.status === 'function' ? (api.status() || {}).look : null;
+            avatarWearDefault(hasLook && worn === look.name).then(avatarRestorePanels);
+            avatarSendTimeline(api);
+        }
     }, 400);
     if (!_mouthRaf) _mouthRaf = requestAnimationFrame(_mouthLoop);
     await voiceOn;
@@ -3468,6 +3534,7 @@ async function avatarChatSend() {
                     let data;
                     try { data = JSON.parse(payload); } catch (e) { continue; }
                     if (typeof data.content === 'string') {
+                        pcmNoteText();                           // V6 C3: she is still writing
                         shown += data.content;
                         avatarBubbleText(bubble, shown);       // V5 C: markdown, no written-out sticker tags
                     } else if (data.avatar_act) {
@@ -3529,8 +3596,23 @@ function avatarPaintFrame() {
 
 // V5 C: the model is on screen now: wear the look the loaded chat model is set to ("Lucy 4B wears" / "Lucy 12B wears").
 // (At start the server tried too, but the model was not loaded yet, so there was nothing to put it on.)
-async function avatarWearDefault() {
-    try { await fetch('/api/avatar/looks/wear-default', {method: 'POST', headers: authHeaders()}); } catch (e) { /* try next time */ }
+async function avatarWearDefault(quiet) {
+    const opts = {method: 'POST', headers: authHeaders()};
+    if (quiet) {                                              // V6 D1: she wears it already: store it, no fade
+        opts.headers = authHeaders({'Content-Type': 'application/json'});
+        opts.body = JSON.stringify({quiet: true});
+    }
+    try { await fetch('/api/avatar/looks/wear-default', opts); } catch (e) { /* try next time */ }
+}
+
+function avatarSendTimeline(api) {
+    // V6 D0: the page's steps + the renderer's (if it is new enough to have them), shown here and kept by Lucy
+    const marks = Object.assign({}, _avatarMarks, typeof api.timeline === 'function' ? (api.timeline() || {}) : {});
+    const t0 = marks.click || 0;
+    console.log('[avatar] opened in ' + ((marks.ready || t0) - t0) + ' ms: ' +
+        Object.entries(marks).sort((a, b) => a[1] - b[1]).map(([k, v]) => k + ' ' + (v - t0)).join(', '));
+    fetch('/api/avatar/timeline', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+                                   body: JSON.stringify({marks})}).catch(() => {});
 }
 
 // V5 C: pick another Live2D model (any folder under lucy_avatar\models); shown only when there is more than one
@@ -3569,6 +3651,13 @@ const AVATAR_PANEL_PREF = 'lucy.avatarPanels';
 
 function lookIsOpen() { const p = document.getElementById('avatarLook'); return !!p && !p.classList.contains('collapsed'); }
 function _avatarMobile() { return window.matchMedia('(max-width: 768px)').matches; }
+// V6 A1: phones get the lighter 2048 px textures (made by Lucy; the renderer falls back to the full ones).
+function avatarPageUrl(withLook) {
+    const q = [];
+    if (_avatarMobile()) q.push('tex=2048');
+    if (withLook) q.push('look=1');                  // V6 D1: the renderer waits for her look before showing her
+    return '/avatar/' + (q.length ? '?' + q.join('&') : '');
+}
 
 function _setPanel(id, open) {
     const panel = document.getElementById(id);
@@ -5087,7 +5176,57 @@ function markApprovalResolved(id, decision) {
         const row = card.querySelector('.approval-actions');
         if (row) row.textContent = APPROVAL_DONE[decision] || 'No longer pending';
         card.classList.add('resolved', decision === 'approve' || decision === 'always' ? 'yes' : 'no');
+        toolGroupAdd(card);                              // V6 UI: answered = folded away, like Claude
     });
+}
+
+// V6 UI: one folded group per reply, "Ran 3 commands, shared 1 file >": the answered approval cards and the names of
+// the files she shared. Cards still waiting for your OK stay open; shared pictures still show below the group.
+function toolGroupFor(container, before) {
+    let g = container.querySelector(':scope > details.tool-group');
+    if (!g) {
+        g = document.createElement('details');
+        g.className = 'tool-group';
+        const sum = document.createElement('summary');
+        sum.className = 'tool-group-summary';
+        const body = document.createElement('div');
+        body.className = 'tool-group-body';
+        g.append(sum, body);
+        container.insertBefore(g, before || null);
+    }
+    return g;
+}
+function toolGroupSummary(g) {
+    const cards = g.querySelectorAll('.approval-card');
+    const ran = g.querySelectorAll('.approval-card.yes').length;
+    const no = cards.length - ran;
+    const files = g.querySelectorAll('.tool-group-file').length;
+    const parts = [];
+    if (ran) parts.push(`Ran ${ran} command${ran === 1 ? '' : 's'}`);
+    if (no) parts.push(`${no} not run`);
+    if (files) parts.push(`${parts.length ? 'shared' : 'Shared'} ${files} file${files === 1 ? '' : 's'}`);
+    g.querySelector('.tool-group-summary').textContent = parts.join(', ') || 'Activity';
+}
+function toolGroupAdd(card) {
+    const container = card.parentElement;
+    if (!container || card.closest('details.tool-group')) {
+        const g = card.closest('details.tool-group');
+        if (g) toolGroupSummary(g);
+        return;
+    }
+    const g = toolGroupFor(container, card);
+    g.querySelector('.tool-group-body').appendChild(card);
+    toolGroupSummary(g);
+}
+function toolGroupNoteFile(container, name) {
+    if (!container || !name) return;
+    const first = container.querySelector(':scope > .approval-card, :scope > .file-preview, :scope > *');
+    const g = toolGroupFor(container, container.querySelector(':scope > details.tool-group') ? null : first);
+    const line = document.createElement('div');
+    line.className = 'tool-group-file';
+    line.textContent = 'Shared ' + name;
+    g.querySelector('.tool-group-body').appendChild(line);
+    toolGroupSummary(g);
 }
 
 // "Save to memory?" prompt, sent by the server as the SSE event {memory_prompt: {fact, session}}.
@@ -6004,8 +6143,48 @@ function deskPopInput() {
 }
 
 // ---------------------------------------------------------------- 4. usage meter + model / thinking, 5. plan mode
+// V6 UI: the 4B is the dark Lucy, the 12B the light one; the button in the input bar switches between them and the
+// sidebar logo follows the loaded model (the welcome screen keeps the logo with both).
+function modelLogo(id) {
+    const s = String(id || '').toLowerCase();
+    return s.includes('12b') ? '/assets/logo/lucy_light_logo.png'
+        : s.includes('4b') ? '/assets/logo/lucy_dark_logo.png' : '/assets/logo/lucy_logo.png';
+}
+function nextModel(st) {
+    const ids = (st && st.models || []).map(m => m.id);
+    if (ids.length < 2) return null;
+    return ids[(ids.indexOf(st.active) + 1) % ids.length];
+}
+function applyModelLogos(st) {
+    if (!st) return;
+    const logo = modelLogo(st.active);
+    const brand = document.querySelector('.sidebar .brand-logo, .brand-logo');
+    if (brand && brand.getAttribute('src') !== logo) brand.setAttribute('src', logo);
+    const btn = document.getElementById('modelBtn');
+    const img = document.getElementById('modelBtnImg');
+    if (!btn || !img) return;
+    if (img.getAttribute('src') !== logo) img.setAttribute('src', logo);
+    const label = id => ((st.models || []).find(m => m.id === id) || {}).label || id;
+    const nxt = nextModel(st);
+    const busy = st.phase === 'loading' || st.phase === 'switching';
+    btn.disabled = !nxt || busy;
+    btn.classList.toggle('busy', busy);
+    btn.dataset.model = st.active || '';
+    btn.title = busy ? 'Loading ' + label(st.active) + '...'
+        : label(st.active) + (nxt ? ' (click to switch to ' + label(nxt) + ')' : '');
+    btn.setAttribute('aria-label', btn.title);
+}
+function toggleModel() {
+    const nxt = nextModel(desk.llm);
+    if (!nxt) return;
+    const btn = document.getElementById('modelBtn');
+    if (btn) { btn.disabled = true; btn.classList.add('busy'); }
+    saveLlmSetting('model', nxt);
+}
+
 function deskApplyLlm(st) {
     desk.llm = st;
+    applyModelLogos(st);
     const sel = document.getElementById('deskModel');
     if (sel) { sel.innerHTML = st.models.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join(''); sel.value = st.active; }
     const t = document.getElementById('deskThink');
@@ -6290,6 +6469,74 @@ async function signOutOtherSessions() {
 // chat.html has no inline on*="" attributes (the CSP forbids them). Controls carry data-click / data-change /
 // data-input / data-submit = an action name from UI_ACTIONS, optionally data-arg (a fixed string) or data-pass
 // (checked | value | event). Each element gets its own listener, so stopPropagation works like it did inline.
+// ---- V6 E: "Lucy is noticing" (awareness) -------------------------------------------------------------------------
+// The header chip shows that she notices (and what, on hover); one click pauses it for an hour or resumes it.
+const AW_STATE_WORDS = {flow: 'in flow', steady: 'steady', winding_down: 'winding down', pausing: 'a short pause',
+                        away: 'away', gaming: 'gaming', idle: 'idle'};
+let _aw = null;
+async function loadAwareness() {
+    try {
+        const r = await fetch('/api/proactive/awareness', {headers: authHeaders()});
+        if (!r.ok) throw new Error(r.statusText);
+        _aw = await r.json();
+    } catch (e) { _aw = null; }
+    const chip = document.getElementById('noticeChip');
+    if (chip) {
+        chip.hidden = !(_aw && _aw.enabled);
+        const paused = !!(_aw && _aw.paused_until);
+        chip.classList.toggle('paused', paused);
+        chip.classList.toggle('watching', !!(_aw && _aw.screen === 'watch') && !paused);     // V6 H
+        const txt = document.getElementById('noticeChipText');
+        if (txt) txt.textContent = paused ? 'Paused' : 'Noticing';
+        const now = (_aw && _aw.now) || {};
+        const side = (_aw && _aw.side && _aw.side.app) ? ', ' + _aw.side.app + ' on the side' : '';
+        const watching = _aw && _aw.screen === 'watch' ? ' Watching the screen.' : '';
+        chip.title = paused ? 'Noticing is paused until ' + new Date(_aw.paused_until * 1000).toLocaleTimeString() + ' (click to resume)'
+            : 'Lucy notices what you are doing' + (now.category ? ': ' + now.category + (now.state ? ', ' + (AW_STATE_WORDS[now.state] || now.state) : '') : '') + side + '.' + watching + ' (click to pause for an hour)';
+    }
+    if (!_aw) return;
+    const en = document.getElementById('awEnabled'); if (en) en.checked = !!_aw.enabled;
+    const ti = document.getElementById('awTitles'); if (ti) ti.checked = !!_aw.titles;
+    const sc = document.getElementById('awScreen'); if (sc && document.activeElement !== sc) sc.value = _aw.screen === 'watch' ? 'watch' : 'ask';
+    const pv = document.getElementById('awPrivate');
+    if (pv && document.activeElement !== pv) pv.value = (_aw.private || []).join('\n');
+    const pd = document.getElementById('awPrivateDefault');
+    if (pd) pd.textContent = 'Always private: ' + (_aw.private_default || []).join(', ');
+    const pb = document.getElementById('awPauseBtn'); if (pb) pb.textContent = _aw.paused_until ? 'Resume noticing' : 'Pause for 1 hour';
+    const nw = document.getElementById('awNow');
+    if (nw) {
+        const now = _aw.now || {};
+        nw.textContent = !_aw.enabled ? 'Noticing is off.' : _aw.paused_until ? 'Paused.'
+            : 'Right now: ' + (now.app || 'nothing yet') + (now.category ? ' (' + now.category + ')' : '') + (now.state ? ', ' + (AW_STATE_WORDS[now.state] || now.state) : '');
+    }
+}
+
+async function saveAwareness() {
+    const body = {enabled: !!document.getElementById('awEnabled').checked, titles: !!document.getElementById('awTitles').checked,
+                  screen: (document.getElementById('awScreen') || {}).value === 'watch' ? 'watch' : 'ask',
+                  private: document.getElementById('awPrivate').value.split('\n').map(x => x.trim()).filter(Boolean)};
+    try {
+        await fetch('/api/proactive/awareness', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}), body: JSON.stringify(body)});
+    } catch (e) { /* shown as it was on the next load */ }
+    loadAwareness();
+}
+
+async function toggleNoticing() {
+    const minutes = _aw && _aw.paused_until ? 0 : 60;
+    try {
+        await fetch('/api/proactive/awareness/pause', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}), body: JSON.stringify({minutes})});
+    } catch (e) { /* the next load shows the real state */ }
+    loadAwareness();
+}
+
+async function forgetNoticed() {
+    if (!confirm('Forget everything Lucy noticed so far (the activity timeline)?')) return;
+    try { await fetch('/api/proactive/awareness/forget', {method: 'POST', headers: authHeaders()}); } catch (e) { /* ignore */ }
+    loadAwareness();
+}
+setTimeout(loadAwareness, 1500);
+setInterval(loadAwareness, 30000);
+
 const UI_ACTIONS = {
     openSettings, closeSettings, closeTokenModal, closeLogsModal, filterSkills, filterConnectors,
     switchSettingsTab, stopServer, sealSafetyChanges, saveToken, runTraceReview, runReflectionNow,
@@ -6301,6 +6548,8 @@ const UI_ACTIONS = {
     openAvatar, closeAvatar, avatarChatSend,
     pickAvatarModel, toggleLookEditor, toggleAvatarChat, closeAvatarDrawers, avatarResetView, lookUndo, lookSurprise,
     lookResetAll, lookSaveAs, lookImport, lookMakePictures,
+    toggleNoticing, saveAwareness, forgetNoticed,                      // V6 E
+    toggleModel,                                                       // V6 UI
 };
 
 function runUiAction(name, el, ev) {

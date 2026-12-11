@@ -20,3 +20,4 @@ reportlab     # P3: PDF creation
 pypdf         # P3: PDF reading
 pypdfium2     # P3: PDF page -> PNG (office_render), pure pip wheel, no system tools
 huggingface_hub   # hf tool: Hub search / download / upload (uses the token from Settings > Connectors)
+openrgb-python    # V6 F: room lights through OpenRGB's SDK server (headless)

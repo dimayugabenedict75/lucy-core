@@ -48,12 +48,13 @@ DEFAULTS: dict[str, Any] = {
             "alert": ["Annoyed", "Shocked"],
             "task": ["Smug", "Confident"],
             "reminder": [],
+            "notice": ["Cozy", "Hopeful"],
         },
         "max_defer_seconds": 180,          # how long a reminder waits for a running chat reply to finish
     },
     "limits": {
         "max_per_hour": 3,                 # unprompted messages (greeting / check-in / alert); reminders are exempt
-        "max_per_day": 8,
+        "max_per_day": 12,                 # V6 E: the user chose a chatty Lucy ("often"); was 8
         "ignored_backoff": True,           # every unanswered message doubles the quiet time before the next
         "stop_after_ignored": 4,           # this many unanswered in a row -> no more check-ins until you write
     },
@@ -94,6 +95,11 @@ DEFAULTS: dict[str, Any] = {
         "default_budget": {"seconds": 1200, "tool_calls": 60, "tokens": 80000},
         "max_budget": {"seconds": 14400, "tool_calls": 600, "tokens": 800000},
         "max_runs_per_day": 8,             # started goal-runs per day (the user's "Run now" / Continue ignore the caps)
+        "idle_unlimited": True,            # V6 G: no daily caps while the user has been away this long (the user's choice)
+        "idle_unlimited_minutes": 10,
+        "self_start": True,                # V6 G: she may start small THINKING tasks herself (read tools only)
+        "self_start_max_per_day": 3,
+        "self_start_idle_minutes": 20,     # only after the user has been away this long
         "max_tool_calls_per_day": 400,
         "max_seconds_per_day": 10800,
         "max_active": 30,
@@ -110,6 +116,13 @@ DEFAULTS: dict[str, Any] = {
         "pause_on_fullscreen": True,       # ... and while a full-screen game / video / presentation runs
     },
     "llm": {"timeout_seconds": 45, "max_tokens": 200, "temperature": 0.7, "idle_before_llm_seconds": 20},
+    "notice": {                            # V6 E: she speaks at natural breakpoints of what you are doing (awareness)
+        "enabled": True,
+        "breather_minutes": 45,            # a focus block at least this long just ended -> a soft transition
+        "stretch_minutes": 110,            # a very long block with a short pause in it right now
+        "cooldown_minutes": 45,            # between two notices (x the learned factor: ignored ones wait longer)
+        "max_per_day": 10,
+    },
 }
 
 # Runtime-changeable settings (path -> validator). Anything else is yaml-only.

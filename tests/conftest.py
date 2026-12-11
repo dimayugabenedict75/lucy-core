@@ -87,6 +87,7 @@ _DB_SUFFIXES = (".sqlite", ".sqlite3", ".db")
 
 os.environ.setdefault("LUCY_EMBED", "0")
 os.environ.setdefault("LUCY_PC_STATE", "off")     # E4: a laptop on battery / a full-screen app must not hold back test jobs
+os.environ.setdefault("LUCY_AWARENESS", "off")    # V6 E: the suite never samples the real desktop (tests pass fakes)
 os.environ["DEV_API_KEY"] = "lucy-test-key-0123456789abcdef0123456789abcdef"
 os.environ.pop("LUCY_ALLOWED_HOSTS", None)
 os.environ.pop("LUCY_SECRET_BACKEND", None)

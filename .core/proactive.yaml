@@ -36,12 +36,21 @@ delivery:
   max_defer_seconds: 180      # how long a reminder waits for a running reply to finish
 
 limits:
-  max_per_hour: 3             # greetings / check-ins / alerts (reminders are exempt)
-  max_per_day: 8
+  max_per_hour: 3             # greetings / check-ins / alerts / notices (reminders are exempt)
+  max_per_day: 12             # V6 E: a chatty Lucy ("often"); was 8
   ignored_backoff: true       # each unanswered message doubles the silence before the next
   stop_after_ignored: 4       # this many unanswered in a row -> no check-ins until you write
 
 greeting: {enabled: true, min_gap_hours: 6, compose: llm}
+
+# V6 E: she speaks at natural breakpoints of what you are doing (Settings > Awareness). The model writes it; while it
+# sleeps (Lazy mode) she stays quiet. Ignored notices wait longer next time, answered ones come sooner.
+notice:
+  enabled: true
+  breather_minutes: 45        # a focus block at least this long just ended -> a soft transition
+  stretch_minutes: 110        # a very long block with a short pause in it right now
+  cooldown_minutes: 45        # between two notices
+  max_per_day: 10
 
 checkin:
   enabled: true

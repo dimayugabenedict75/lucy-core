@@ -12,7 +12,7 @@
 # ask_for_risky   - (default) file changes inside folders.write and web reading run; commands / PC control ask
 # auto_in_allowed - like ask_for_risky, plus commands run without asking when they stay inside folders.write
 # full_auto       - nothing asks except the built-in risky list, Lucy's own files (ask_paths) and injection suspects
-mode: ask_for_risky
+mode: full_auto
 
 approval_timeout_s: 300        # an unanswered approval card counts as "Deny" after this many seconds
 

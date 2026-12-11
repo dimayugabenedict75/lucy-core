@@ -175,7 +175,8 @@ LUCY_AUDIO_MODEL = "cielvox26"
 #   "browser"     - old path: PCM chunk files are sent to the web UI and played with Web Audio
 #                   (use this when you chat from a phone/another device).
 LUCY_AUDIO_PLAYBACK = os.environ.get("LUCY_AUDIO_PLAYBACK", "directsound").lower()
-LUCY_AUDIO_PREBUFFER_MS = int(os.environ.get("LUCY_AUDIO_PREBUFFER_MS", "800"))   # lead before the first sound
+LUCY_AUDIO_PREBUFFER_MS = int(os.environ.get("LUCY_AUDIO_PREBUFFER_MS", "1000"))  # lead before the first sound
+# (V6 C3: 1000 like the browser player; the voice bench found 800 one stutter short for a whole reply)
 LUCY_AUDIO_RESUME_MS = int(os.environ.get("LUCY_AUDIO_RESUME_MS", "600"))         # lead after a real underrun
 # (the player's own default is 200: a 200 ms refill after a dry spell means another dry spell right away)
 LUCY_AUDIO_SAMPLE_RATE = 24000
@@ -567,6 +568,7 @@ TOOLS.extend(_autonomy.TOOL_DEFS)        # task (P8)
 # schema of the same name in place; new ones are appended.
 from lucy.tools import registry as _tool_registry
 from lucy.tools import routing as _routing
+from lucy.server import tool_sets as _tool_sets          # V6 B2: one stable tool list per chat
 _tool_registry.default.discover()
 for _spec in _tool_registry.default.all_specs():
     _idx = next((i for i, t in enumerate(TOOLS) if t["function"]["name"] == _spec.name), None)
@@ -729,6 +731,16 @@ def _end_speech() -> None:
 # story; 8 / x runs at 1.6x real time (too slow). Override with LUCY_TTS_FRAMES_PER_EVENT / LUCY_TTS_LOOKAHEAD.
 from lucy.server.speech_pipeline import tts_stream_options as _tts_stream_options  # noqa: E402
 _TTS_STREAM_OPTIONS = _tts_stream_options()
+
+# V6 C2: short phrases play from a disk cache (server/phrase_cache.py); the key changes with the voice build/config.
+from lucy.server import phrase_cache as _phrase_cache   # noqa: E402
+_PHRASES = _phrase_cache.PhraseCache(_paths.RUNTIME / "cache" / "tts")
+
+
+def _voice_signature() -> str:
+    """The voice server's identity for the phrase cache: model, exe build, server.json (holds the voice), options."""
+    from lucy.server import voice_control as _vc
+    return _phrase_cache.signature("", LUCY_AUDIO_MODEL, _vc.LUCY_AUDIO_EXE, _vc.LUCY_AUDIO_CONFIG, _TTS_STREAM_OPTIONS)
 _TTS_FIRST_REFUSED = {"refused": False}   # set once if the running lucy_audio rejects the first-event option
 
 
@@ -1346,6 +1358,8 @@ async def _proactive_llm_complete(messages: list, opts: dict) -> str:
         payload["response_format"] = {"type": "json_schema",
                                       "json_schema": {"name": "reply", "schema": opts["json_schema"]}}
     async with httpx.AsyncClient(timeout=opts.get("timeout", 45.0)) as client:
+        from lucy.server import speed_probe as _speed
+        _speed.side_call("proactive")                      # V6 B0: may push the chat out of llama's cache
         resp = await client.post(f"{llm.api_url}/chat/completions", json=payload)
         if resp.status_code in (400, 422) and "response_format" in payload:
             logger.info(f"model refused response_format (HTTP {resp.status_code}); retrying without it")
@@ -1494,10 +1508,16 @@ async def _proactive_start():
             persona=_persona_text, llm_ready=_proactive_llm_ready, llm_complete=_proactive_llm_complete,
             run_agent=_proactive_run_agent, memory_context=_memory_manager.get_contextual_memory,
             sticker=_proactive_sticker, speak=_proactive_speak, greet=_proactive_greet, paused=lambda: _safety.get().paused,
-            job_hooks=_jobs_hooks()))
+            job_hooks=_jobs_hooks(), see=_proactive_see))
         await _proactive.start()
     except Exception as e:                                # noqa: BLE001 - Lucy must start even if this cannot
         logger.error(f"Proactive system failed to start: {e}", exc_info=True)
+
+
+async def _proactive_see(path: str, prompt: str) -> str:
+    """V6 H: the loaded model's description of a picture (watch mode); the same call as the analyze_image tool."""
+    from lucy.tools.media import _analyze_image
+    return await _analyze_image(path, prompt)
 
 
 @_on_shutdown

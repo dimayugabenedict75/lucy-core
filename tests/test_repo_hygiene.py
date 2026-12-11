@@ -117,3 +117,28 @@ def test_lucys_own_settings_always_ask_before_changes():
     ask = cfg.get("ask_paths") or []
     for need in ("{LUCY_ROOT}/runtime/data", "{LUCY_ROOT}/src", "{LUCY_ROOT}/ui", "{LUCY_ROOT}/.core"):
         assert need in ask, need
+
+
+# V6 A1: files the user deleted in session 7 are not mentioned as if they still existed (the plans and handovers are
+# history and may name them).
+DELETED_FILES = ("launch_server.bat", "HUB_TOOLS_README.md", "llama_pin.py", "install_proactive.py",
+                 "fix_timestamps.py", "after_update.py")
+
+
+def test_no_mentions_of_deleted_files():
+    hits = []
+    for top in ("src", "docs", "tools", "ui", "tests", "evals", ".core"):
+        for p in (ROOT / top).rglob("*"):
+            if not p.is_file() or p.suffix.lower() not in {".py", ".md", ".js", ".html", ".css", ".ps1", ".bat", ".yaml",
+                                                          ".json", ".txt"}:
+                continue
+            if re.match(r"(LUCY_PLAN_V\d+|HANDOVER(_V\d+)?)\.md$", p.name) or "node_modules" in p.parts \
+                    or p.name == "test_repo_hygiene.py" or "tools_user" in p.parts:
+                continue
+            text = p.read_text(encoding="utf-8", errors="replace")
+            hits += [f"{p.relative_to(ROOT)}: {name}" for name in DELETED_FILES if name in text]
+    for p in ROOT.glob("*"):
+        if p.is_file() and p.suffix.lower() in {".md", ".ps1", ".bat", ".yaml", ".txt"}:
+            text = p.read_text(encoding="utf-8", errors="replace")
+            hits += [f"{p.name}: {name}" for name in DELETED_FILES if name in text]
+    assert not hits, hits

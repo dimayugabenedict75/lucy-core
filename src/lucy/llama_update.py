@@ -6,6 +6,7 @@
     .\\lucy.ps1 llama bench [TAG]     llama-bench, current build vs TAG (default: the newest fetched one), same model:
                                      prompt reading (pp2048) and writing (tg32), flash attention on/off, KV f16/q8_0.
                                      Close Lucy first (the GPU must be free, or the numbers lie).
+    .\\lucy.ps1 llama bench TAG --model 12b   the same for the 12B (slower: a few minutes per build)
     .\\lucy.ps1 llama use TAG         point Lucy at that build (runtime\\data\\llama_exe.json); restart Lucy after
     .\\lucy.ps1 llama rollback        back to the old build (deletes llama_exe.json); restart Lucy after
     .\\lucy.ps1 llama speed           prompt-reading and writing speed INSIDE Lucy, from the llama-server logs
@@ -49,11 +50,13 @@ def vulkan_asset(release: dict) -> Optional[dict]:
 def pick_release(releases: list, now: Optional[_dt.datetime] = None, tag: Optional[str] = None,
                  min_age_days: int = MIN_AGE_DAYS) -> Optional[dict]:
     """The release to install: `tag` if given (still only if old enough), else the newest one with a Windows Vulkan
-    zip that was published at least `min_age_days` ago. Drafts and pre-releases are skipped."""
+    zip that was published at least `min_age_days` ago. Drafts are skipped. Pre-releases are NOT: llama.cpp marks
+    every build (b12345) as a pre-release; since v1.0.0 (2026-11) its binaries are published only that way (session 8:
+    skipping them meant nothing was ever found). The 14-day age is the safety rule."""
     now = now or _dt.datetime.now(_dt.timezone.utc)
     best = None
     for r in releases:
-        if r.get("draft") or r.get("prerelease") or not vulkan_asset(r):
+        if r.get("draft") or not vulkan_asset(r):
             continue
         try:
             when = _dt.datetime.fromisoformat(str(r.get("published_at", "")).replace("Z", "+00:00"))
@@ -76,9 +79,10 @@ def parse_bench(text: str) -> list:
         if not line.startswith("|"):
             continue
         cells = [c.strip() for c in line.strip("|").split("|")]
+        if "t/s" in cells and "test" in cells:         # a (new) table: llama-bench adds type_k / type_v columns only
+            header = cells                              # when they are not the default (session 8: q8_0 rows lost)
+            continue
         if header is None:
-            if "t/s" in cells and "test" in cells:
-                header = cells
             continue
         if set("".join(cells)) <= set("-: "):
             continue
@@ -196,8 +200,9 @@ def _version(exe: Path) -> str:
         return f"unknown ({e})"
 
 
-def _model_for_bench() -> Optional[str]:
-    """The 4B's GGUF (fast to bench), else the first model in Lucy's model list."""
+def _model_for_bench(which: Optional[str] = None) -> Optional[str]:
+    """The GGUF to bench: the model whose id or label has `which` ("12b"), else the 4B's (fast to bench), else the
+    first model in Lucy's model list."""
     rt = _runtime()
     try:
         cfg = json.loads((rt / "data" / "llm_models.json").read_text(encoding="utf-8"))
@@ -207,7 +212,10 @@ def _model_for_bench() -> Optional[str]:
     if not models:                                  # the file may only hold a few overrides (context_length ...)
         from lucy.server.llm_manager import DEFAULT_MODELS_CFG
         models = DEFAULT_MODELS_CFG["models"]
-    for m in sorted(models, key=lambda m: 0 if "4b" in str(m.get("id", "")).lower() else 1):
+    want = str(which or "4b").lower()
+    if which:
+        models = [m for m in models if want in (str(m.get("id", "")) + " " + str(m.get("label", ""))).lower()]
+    for m in sorted(models, key=lambda m: 0 if want in str(m.get("id", "")).lower() else 1):
         if m.get("gguf") and Path(m["gguf"]).is_file():
             return m["gguf"]
         if m.get("model") and Path(m["model"]).is_file():
@@ -235,13 +243,32 @@ def _get_json(url: str):
         return json.loads(r.read().decode("utf-8"))
 
 
+RELEASE_PAGES = 8                                                # 800 releases: llama.cpp makes several a day
+
+
+def find_release(get, tag: Optional[str] = None, now: Optional[_dt.datetime] = None,
+                 max_pages: int = RELEASE_PAGES) -> tuple[Optional[dict], int]:
+    """Page back through the releases (100 per page, newest first) until one fits pick_release. llama.cpp publishes
+    several builds a day, so the newest 100 can all be younger than 14 days (session 8: fetch found nothing).
+    Returns (release or None, how many releases were looked at)."""
+    seen = 0
+    for page in range(1, max_pages + 1):
+        batch = get(f"{API}?per_page=100&page={page}") or []
+        seen += len(batch)
+        rel = pick_release(batch, now=now, tag=tag)
+        if rel:
+            return rel, seen
+        if len(batch) < 100:                                    # the last page
+            break
+    return None, seen
+
+
 def cmd_fetch(tag: Optional[str]) -> int:
     print("Looking up llama.cpp releases ...")
-    releases = _get_json(API + "?per_page=100")
-    rel = pick_release(releases, tag=tag)
+    rel, seen = find_release(_get_json, tag=tag)
     if not rel:
         print(f"No release {'named ' + tag + ' ' if tag else ''}with a Windows Vulkan zip that is "
-              f"{MIN_AGE_DAYS}+ days old was found in the last 100 releases.")
+              f"{MIN_AGE_DAYS}+ days old was found in the last {seen} releases.")
         return 1
     asset = vulkan_asset(rel)
     dest = builds_dir() / rel["tag_name"]
@@ -266,24 +293,37 @@ def cmd_fetch(tag: Optional[str]) -> int:
     return 0
 
 
+# V6 B: a quantized V cache needs flash attention. Asking for every mix in one run (-fa 0,1 with q8_0) made llama-bench
+# stop at the first impossible mix, so only the f16 rows came out (session 8). Two runs: f16 with flash off and on,
+# then q8_0 with flash on.
+BENCH_RUNS = (["-fa", "0,1", "-ctk", "f16", "-ctv", "f16"], ["-fa", "1", "-ctk", "q8_0", "-ctv", "q8_0"])
+# Inside Lucy the 12B read at ~270 t/s with 10-14k tokens of chat, the bench said ~700 on an empty context: reading
+# slows down as the context fills. -d 0,8192 measures both (an empty context and 8k tokens already there).
+BENCH_DEPTH = ["-d", "0,8192"]
+
+
 def _run_bench(bench_exe: Path, model: str) -> str:
-    argv = [str(bench_exe), "-m", model, "-p", "2048", "-n", "32", "-fa", "0,1", "-ctk", "f16,q8_0",
-            "-ctv", "f16,q8_0", "-ngl", "999", "-r", "3", "-o", "md"]
-    p = subprocess.run(argv, capture_output=True, text=True, timeout=1800, cwd=str(bench_exe.parent),
-                       creationflags=_NOWIN)
-    return p.stdout + ("\n" + p.stderr if p.returncode else "")
+    out = []
+    for extra in BENCH_RUNS:
+        argv = [str(bench_exe), "-m", model, "-p", "2048", "-n", "32", *extra, *BENCH_DEPTH, "-ngl", "999", "-r", "3",
+                "-o", "md"]
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=1800, cwd=str(bench_exe.parent),
+                           creationflags=_NOWIN)
+        out.append(p.stdout + ("\n" + p.stderr if p.returncode else ""))
+    return "\n".join(out)
 
 
-def cmd_bench(tag: Optional[str]) -> int:
+def cmd_bench(tag: Optional[str], which: Optional[str] = None) -> int:
     builds = fetched_builds()
     new_dir = (builds_dir() / tag) if tag else (builds[-1] if builds else None)
     if not new_dir or not _exe_in(new_dir).is_file():
         print("No fetched build to compare. Run:  .\\lucy.ps1 llama fetch")
         return 1
     old_exe = configured_exe_without_pin()
-    model = _model_for_bench()
+    model = _model_for_bench(which)
     if not model:
-        print("Could not find a model GGUF in Lucy's model list (runtime\\data\\llm_models.json).")
+        print(f"Could not find {'the ' + which + ' ' if which else 'a '}model GGUF in Lucy's model list "
+              "(runtime\\data\\llm_models.json).")
         return 1
     old_bench, new_bench = _exe_in(old_exe.parent, "llama-bench"), _exe_in(new_dir, "llama-bench")
     for b in (old_bench, new_bench):
@@ -357,8 +397,13 @@ def main(argv: Optional[list] = None) -> int:
         return cmd_status()
     if cmd == "fetch":
         return cmd_fetch(rest[0] if rest else None)
-    if cmd == "bench":
-        return cmd_bench(rest[0] if rest else None)
+    if cmd == "bench":                                       # bench [TAG] [--model 12b]
+        which = None
+        if "--model" in rest:
+            i = rest.index("--model")
+            which = rest[i + 1] if i + 1 < len(rest) else None
+            rest = rest[:i] + rest[i + 2:]
+        return cmd_bench(rest[0] if rest else None, which)
     if cmd == "use" and rest:
         return cmd_use(rest[0])
     if cmd == "rollback":

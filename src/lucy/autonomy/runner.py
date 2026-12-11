@@ -406,12 +406,21 @@ class JobRunner:
                 return "not_idle"
         if needs_llm and not await self.hooks.llm_ready():
             return "model_down"
-        if job["kind"] == "goal" and not forced:
+        if job["kind"] == "goal" and not forced and not self.idle_unlimited(now):
             c, used = self.cfg, self.store.usage_since(self._midnight())
             if (used["runs"] >= int(c.get("max_runs_per_day", 8)) or used["tool_calls"] >= int(c.get("max_tool_calls_per_day", 400))
                     or used["seconds"] >= float(c.get("max_seconds_per_day", 10800))):
                 return "daily_cap"
         return None
+
+    def idle_unlimited(self, now: float) -> bool:
+        """V6 G (the user's choice: "unlimited while the PC is idle"): the daily caps do not apply while the user has
+        been away from Lucy for `idle_unlimited_minutes` (the per-job budgets, approvals and pc_state still do)."""
+        c = self.cfg
+        if not c.get("idle_unlimited", True):
+            return False
+        last = float(self.last_user_ts() or 0)
+        return not last or now - last >= float(c.get("idle_unlimited_minutes", 10)) * 60
 
     def _start(self, job: dict) -> None:
         defaults, ceiling = self._budget_defaults()

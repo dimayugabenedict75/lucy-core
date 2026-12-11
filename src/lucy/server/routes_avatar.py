@@ -305,11 +305,31 @@ async def looks_import(request: Request, _=Depends(_api.verify_api_key)):
 
 
 @router.post("/api/avatar/looks/wear-default")
-async def looks_wear_default(_=Depends(_api.verify_api_key)):
+async def looks_wear_default(request: Request, _=Depends(_api.verify_api_key)):
     """The page calls this once the model is on screen: wear the loaded chat model's default look (V5 C fix: applying
-    it at start came too early, before the model was loaded)."""
-    out = await _ac.apply_default_look(_chat_model_id(), force=True)
+    it at start came too early, before the model was loaded). {"quiet": true} (V6 D1): the renderer already wears it
+    from its first frame (preload): only store it in the bridge, no visible change."""
+    try:                                                      # no body (older pages) = the normal way
+        b = await request.json()
+    except ValueError:
+        b = None
+    quiet = bool(b.get("quiet")) if isinstance(b, dict) else False
+    out = await _ac.apply_default_look(_chat_model_id(), force=True, quiet=quiet)
     return out or {"ok": True, "look": None}
+
+
+@router.get("/api/avatar/look-preload")
+async def look_preload(_=Depends(_api.verify_api_key)):
+    """V6 D1: the default look of the loaded chat model as the renderer puts it on before her first frame."""
+    return _ac.preload_default_look(_chat_model_id())
+
+
+@router.post("/api/avatar/timeline")
+async def avatar_timeline(request: Request, _=Depends(_api.verify_api_key)):
+    """V6 D0: when each step of opening Video happened (the page's and the renderer's marks, epoch ms)."""
+    from lucy import paths as _p
+    b = await _body(request)
+    return {"ok": True, "row": _ac.save_timeline(b.get("marks") or {}, _p.RUNTIME / "logs" / "avatar_timeline.jsonl")}
 
 
 @router.post("/api/avatar/looks/base")

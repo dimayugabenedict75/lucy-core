@@ -109,6 +109,8 @@ async def _llm_title_from_query(content: str) -> Optional[str]:
     }
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
+            from lucy.server import speed_probe as _speed
+            _speed.side_call("title")                       # V6 B0: may push the chat out of llama's cache
             resp = await client.post(
                 f"{_api.llm.api_url}/chat/completions", json=payload
             )

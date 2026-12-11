@@ -30,9 +30,31 @@ Your standalone desktop widget is separate and keeps working (give it port 47830
 | `runtime\avatar\bridge.log` | the avatar's log: first place to look when she does not show |
 | `runtime\avatar\state.json` | remembered toggles and saved parameters (delete it to reset) |
 | `lucy_avatar\models\` | the model folder (another model: copy it in; set LUCY_AVATAR_MODEL to pick one) |
+| `lucy_avatar\models\<model>\.tex2048\` | lighter copies of her big textures for phones (made by Lucy; safe to delete) |
 
 The lip sync reads the voice that is playing in the page: `LIP.gain` / `LIP.gate` in `ui/chat.js` (7.0 / 0.01, the
 bridge's defaults) decide how far her mouth opens.
+
+## Her look from the first frame (V6)
+
+Video used to show the base model and then change it part by part into her default look. Now the page fetches the
+default look of the loaded chat model (`GET /api/avatar/look-preload`) while the avatar starts, opens the renderer
+with `?look=1` and hands the look over (`lucyAvatar.preload(look)`). The renderer waits for it (at most 3 s) and puts
+it on in the same moment the model appears, so the first frame already wears it; Lucy then only stores the values
+in the bridge (`wear-default` with `{"quiet": true}`: no clear, no fade). A renderer from before `.\lucy.ps1 avatar
+build` does not know `preload`: then the look goes on the old way.
+
+**Timing** (`.\lucy.ps1 avatar timeline`): every opening of Video records when each step happened (click, avatar
+process up, renderer running, connected, model parsed, look on, first frame, ready) in
+`runtime\logs\avatar_timeline.jsonl`; the browser console prints a one-line summary too.
+
+## Phones: lighter textures (V6)
+
+Live2D models often ship 4096 or 8192 px textures; a phone has to download and unpack all of them. Lucy makes
+2048 px copies of the big ones in a hidden `.tex2048` folder inside the model folder (the model's own files are never
+changed) and the avatar page uses them on phone-sized screens. They are made in the background when the avatar
+starts and redone only when a texture changes; by hand: `.\lucy.ps1 avatar textures`. Until they exist the phone
+uses the full textures. The browser console line "phone textures: N of M lighter" shows what was used.
 
 ## Troubleshooting
 
