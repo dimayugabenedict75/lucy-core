@@ -173,6 +173,32 @@ class SpeechPipeline:
         self.started = False
         self._acts: dict = {}
         self._next_act = 0
+        self._filler_task: Optional[asyncio.Task] = None
+        self.filler_played: Optional[str] = None        # V6 C2: the filler's text, if one was played
+
+    # -- V6 C2: a short cached "Hmm." while she is still reading -----------------------------------------------------
+    def start_filler_timer(self, get_filler: Callable[[], Optional[tuple]], after: float) -> None:
+        """After `after` seconds, if no piece has gone to the voice yet (she is still reading, or a tool runs) and no
+        barge-in happened, put one filler's audio first. get_filler() -> (text, [media lines]) or None."""
+        async def later():
+            try:
+                await asyncio.sleep(after)
+                if self.started or self.is_hushed():
+                    return
+                got = get_filler()
+                if not got or self.started:
+                    return
+                text, media = got
+                for m in media:
+                    self._media.put_nowait(m)
+                self.filler_played = text
+            except asyncio.CancelledError:
+                pass
+        self._filler_task = asyncio.ensure_future(later())
+
+    def _stop_filler(self) -> None:
+        if self._filler_task is not None and not self._filler_task.done():
+            self._filler_task.cancel()
 
     # -- text side --------------------------------------------------------------------------------------------------
     def feed(self, text: str) -> None:
@@ -224,6 +250,7 @@ class SpeechPipeline:
             return
         self.pieces.append(piece)
         self.started = True
+        self._stop_filler()                              # her own words are coming: no filler any more
         self._q.put_nowait(piece)
         if self._task is None:
             self._task = asyncio.ensure_future(self._work())
@@ -260,6 +287,10 @@ class SpeechPipeline:
     async def finish(self) -> AsyncIterator[str]:
         """End of the reply: speak the rest, yield media until the worker is done, then end the speech once."""
         self.flush()
+        self._stop_filler()
+        if self._task is None:
+            for m in self.pending():                     # a filler that played although nothing else was said
+                yield m
         if self._task is not None:
             self._q.put_nowait(None)
             while not self._task.done():
@@ -277,6 +308,7 @@ class SpeechPipeline:
 
     def cancel(self) -> None:
         """The reply stopped early (error): drop the queue and stop the worker."""
+        self._stop_filler()
         if self._task is not None and not self._task.done():
             self._task.cancel()
         if self.started and self.end_stream:

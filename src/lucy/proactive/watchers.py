@@ -4,6 +4,8 @@ the engine then asks the Policy whether she is allowed to say it and has the mod
   greeting   - a chat window opened after a long absence
   checkin    - quiet for a long while in the daytime; the model decides if there is anything worth saying
   alerts     - the model failed to load, the disk is nearly full, the log has grown huge
+  notice     - V6 E: a natural breakpoint in what you are doing (a long focus block just ended, a switch to another
+               project, a short pause in a very long stretch), from the awareness timeline; never in flow or games
 
 Watchers never talk to the model or the user directly and never raise: they are cheap, synchronous looks.
 """
@@ -52,6 +54,7 @@ class Ctx:
     runtime: Path
     memory: Callable[[str], str]
     state: dict                     # watcher-private memory that lives as long as the engine
+    awareness: object = None        # V6 E: lucy.awareness.AwarenessService (None = noticing off / not available)
 
 
 def _cooling(ctx: Ctx, kind: str, key: str) -> bool:
@@ -101,6 +104,39 @@ def checkin(ctx: Ctx) -> Candidate | None:
              "rest_day": ctx.policy.is_rest_day(ctx.dt), "tail": recent_tail(msgs),
              "memory": (ctx.memory(str(last_user)[:200]) or "")[:500]}
     return Candidate("checkin", "", facts, cooldown_s=float(c["skip_cooldown_minutes"]) * 60)
+
+
+# ------------------------------------------------------------------------------------ notice (V6 E)
+def notice(ctx: Ctx) -> Candidate | None:
+    """A breakpoint worth a few words. The model writes it (silence when it is not loaded: the user's choice); the
+    moment stays fresh for 15 minutes, so a later watch tick can still say it if the model comes up in time."""
+    nc = ctx.cfg.get("notice") or {}
+    svc = ctx.awareness
+    if not nc.get("enabled", True) or svc is None or ctx.ui_clients <= 0:
+        return None
+    from lucy.awareness.service import learned_multiplier
+    events = list(reversed(ctx.store.recent_events(12, kinds=("notice",), status="sent")))   # oldest first
+    by_type: dict = {}
+    for e in events:
+        by_type.setdefault(str(e.get("key") or "").split(":")[0], []).append(e)
+    mult = {t: learned_multiplier(v, ctx.now) for t, v in by_type.items()}
+    pic = svc.picture(ctx.now, breather_min=float(nc.get("breather_minutes", 45)) * mult.get("breather", 1.0),
+                      stretch_min=float(nc.get("stretch_minutes", 110)) * mult.get("stretch", 1.0))
+    if pic is None or not pic.moment:
+        return None
+    m = pic.moment
+    if ctx.store.kv_get(f"noticed:{m['key']}"):                      # this very moment was already used
+        return None
+    cool = float(nc.get("cooldown_minutes", 45)) * 60 * mult.get(m["type"], 1.0)
+    if _cooling(ctx, "notice", ""):
+        return None
+    facts = {"name": ctx.cfg["user_name"], "type": m["type"], "why": m["why"], **m["facts"],
+             "period": period_of_day(ctx.dt), "state": pic.state}
+    if ctx.session:
+        msgs = ctx.recent(ctx.session, 6)
+        if msgs:
+            facts["tail"] = recent_tail(msgs)                         # E3: connect it with what you talked about
+    return Candidate("notice", m["key"], facts, cooldown_s=cool)
 
 
 # ------------------------------------------------------------------------------------ alerts

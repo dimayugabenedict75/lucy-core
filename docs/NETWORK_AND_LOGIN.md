@@ -49,8 +49,8 @@ Changing the key signs every browser out (their cookies stop working).
 | `127.0.0.1` / `localhost` | this PC only | this PC only |
 | any other address | that address | **refuses to start, exit code 2** |
 
-`LUCY_PORT` changes the port (default 47820). Even if Lucy is started some other way (for example
-`uvicorn ... --host 0.0.0.0` in `launch_server.bat`), it still serves only this PC while the key is weak.
+`LUCY_PORT` changes the port (default 47820). Even if Lucy is started some other way (for example a hand-typed
+`uvicorn ... --host 0.0.0.0`), it still serves only this PC while the key is weak.
 
 ## What the server checks on every request
 

@@ -37,7 +37,26 @@ from .timeparse import describe, humanize_delta, parse_when
 
 logger = logging.getLogger("lucy.core.proactive")
 
-KIND_TITLES = {"reminder": "Reminder", "task": "Follow-up", "greeting": "Lucy", "checkin": "Lucy",
+AWAY_SUMMARY_S = 30 * 60                       # V6 G: away this long -> "while you were away" on return
+SELF_TASK_RULES = (
+    "You may start ONE small background THINKING task for yourself, to help the user later: look something up, "
+    "summarise, compare, or plan, based on the chat below (read-only: web, their files, memory; no changes). Only if "
+    "it would clearly help and they did not already get it. Reply in exactly one line: TITLE | complete instruction "
+    "to your future self (names, links, what to report). Otherwise reply exactly: SKIP")
+
+
+def parse_self_task(raw) -> tuple | None:
+    """'TITLE | GOAL' -> (title, goal); SKIP / anything else -> None."""
+    line = str(raw or "").strip().splitlines()[0].strip() if str(raw or "").strip() else ""
+    if not line or line.upper().startswith("SKIP") or "|" not in line:
+        return None
+    title, goal = (x.strip() for x in line.split("|", 1))
+    if len(title) < 3 or len(goal) < 15:
+        return None
+    return title[:80], goal[:1200]
+
+
+KIND_TITLES = {"reminder": "Reminder", "task": "Follow-up", "greeting": "Lucy", "checkin": "Lucy", "notice": "Lucy",
                "alert": "Heads up", "test": "Test"}
 
 
@@ -69,6 +88,7 @@ class ProactiveEngine:
         self.counters = {"sent": 0, "suppressed": 0, "errors": 0}
         self.started_at = 0.0
         self.jobs = self._make_jobs()                  # P8: the job queue; this engine is its scheduler
+        self.awareness = self._make_awareness()        # V6 E: what the PC is doing (never the model)
 
     # ================================================================== small helpers
     @property
@@ -112,10 +132,30 @@ class ProactiveEngine:
             logger.exception("proactive: the job queue could not be created; tasks are off")
             return None
 
+    def _make_awareness(self):
+        """V6 E: the activity sampler (lucy.awareness). A failure here only turns noticing off."""
+        import os
+        if os.environ.get("LUCY_AWARENESS", "1").strip().lower() in ("0", "off", "false", "no"):
+            return None
+        try:
+            from lucy.awareness.service import AwarenessService
+
+            async def can_see() -> bool:                       # V6 H: watch mode only with a loaded, idle model
+                return (await self.host.llm_ready()) and not self.busy()
+            return AwarenessService(Path(self.host.runtime), clock=self.clock, describe=self.host.see, can_see=can_see)
+        except Exception:                              # noqa: BLE001
+            logger.exception("proactive: awareness could not be created; noticing is off")
+            return None
+
     # ================================================================== lifecycle
     async def start(self) -> None:
         if self._task and not self._task.done():
             return
+        if self.awareness:
+            try:
+                self.awareness.start()
+            except Exception:                          # noqa: BLE001
+                logger.exception("proactive: awareness did not start")
         if self.jobs:
             try:
                 self.jobs.recover()                    # a job that was running when the server stopped continues
@@ -131,6 +171,11 @@ class ProactiveEngine:
     async def stop(self) -> None:
         self._stop.set()
         self._wake.set()
+        if self.awareness:
+            try:
+                await self.awareness.stop()
+            except Exception:                          # noqa: BLE001
+                logger.exception("proactive: stopping awareness failed")
         if self.jobs:
             try:
                 await self.jobs.stop()                 # checkpoint the running job; it continues after the next start
@@ -193,14 +238,105 @@ class ProactiveEngine:
         if now - self._last_watch >= float(cfg["watch_interval_seconds"]):
             self._last_watch = now
             await self._process_watchers(now)
+        if self.jobs:
+            for step in (self._away_summary, self._maybe_self_task, self._mood_lights):   # V6 G, F
+                try:
+                    await step(now)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:                      # noqa: BLE001 - autonomy extras never stop reminders
+                    logger.exception("proactive: %s failed", step.__name__)
         if now - float(self._watch_state.get("pruned", 0)) > 6 * 3600:
             self._watch_state["pruned"] = now
             self.store.prune(now - 90 * 86400)
+
+    # ================================================================== V6 G: autonomy 2.0
+    _away_since: float = 0.0
+
+    async def _away_summary(self, now: float) -> None:
+        """The user came back after AWAY_SUMMARY_S: one short list of what her tasks did meanwhile (no model needed;
+        each task also posted its own result as before)."""
+        since = self._away_since
+        if not since or self.bus.count() <= 0:
+            return
+        self._away_since = 0.0
+        jobs = [j for j in self.jobs.store.list(limit=50) if float(j.get("updated_ts") or 0) >= since]
+        if not jobs:
+            return
+        marks = {"done": "done", "failed": "failed", "parked": "waits for your OK in Settings > Tasks",
+                 "running": "still working", "waiting_ok": "waits for your OK to start", "stopped": "out of budget"}
+        lines = [f"- #{j['id']} {j['title']}: {marks.get(j['status'], j['status'])}"
+                 + (" (I started this one myself)" if j.get("source") == "self" else "") for j in jobs[:8]]
+        await self._deliver("task", "While you were away:\n" + "\n".join(lines), key=f"away:{int(since)}",
+                            sticker=False)
+
+    async def _mood_lights(self, now: float) -> None:
+        """V6 F mood link (opt-in, room.json mood_link): her scenes named focus / break / night follow what the user is
+        doing, at most every 10 minutes; never while a fullscreen game runs (the game owns its lighting)."""
+        if self.awareness is None or now - float(self._watch_state.get("mood_lights", 0)) < 600:
+            return
+        from lucy.room import get_lights
+        L = get_lights()
+        if not L.settings.load().get("mood_link"):
+            return
+        pic = self.awareness.picture(now)
+        if pic is None or pic.state in ("gaming", "away"):
+            return
+        want = "night" if self.policy.is_quiet() else {"flow": "focus", "steady": "focus",
+                                                                  "pausing": "break", "winding_down": "break"}.get(pic.state)
+        scenes = {k.lower(): k for k in L.scenes()}
+        if not want or want not in scenes or L.current_scene.lower() == want:
+            return
+        self._watch_state["mood_lights"] = now
+        try:
+            await asyncio.wait_for(asyncio.to_thread(L.load, scenes[want]), timeout=40)
+        except Exception as e:                         # noqa: BLE001 - lights are a nicety
+            logger.info("proactive: mood lights skipped: %s", e)
+
+    async def _maybe_self_task(self, now: float) -> None:
+        """She may start a small THINKING task herself (the user's choice): only after the user has been away a while,
+        with the model loaded and free, at most self_start_max_per_day, read tools only (forced, not asked)."""
+        c = self.jobs.cfg if hasattr(self.jobs, "cfg") else (self.cfg.get("jobs") or {})
+        if not c.get("self_start", True) or not self.jobs.enabled():
+            return
+        idle_s = float(c.get("self_start_idle_minutes", 20)) * 60
+        last = float(self.last_user_ts or 0)
+        if not last or now - last < idle_s or self.busy():
+            return
+        if now - float(getattr(self, "_connected_at", 0) or 0) < 600:
+            return                                     # the user just opened Lucy: greeting time, not task time
+        if now - float(self.store.kv_get("self_task_try") or 0) < 3600:     # think about it at most once an hour
+            return
+        today = self.jobs.store.list(sources=("self",), limit=50)
+        midnight = self.policy.local_midnight_ts() if hasattr(self.policy, "local_midnight_ts") else now - 86400
+        if sum(1 for j in today if float(j.get("created_ts") or 0) >= midnight) >= int(c.get("self_start_max_per_day", 3)):
+            return
+        if not await self.host.llm_ready():
+            return                                     # never wakes the model for this
+        self.store.kv_set("self_task_try", now)
+        session = self.host.pick_session()
+        msgs = self.host.recent_messages(session, 12) if session else []
+        if not msgs:
+            return
+        from . import compose as _c
+        prompt = [{"role": "system", "content": self.host.persona() + "\n\n" + SELF_TASK_RULES},
+                  {"role": "user", "content": "Recent chat (oldest first):\n" + _c.recent_tail(msgs)}]
+        raw = await self.host.llm_complete(prompt, {"max_tokens": 160, "temperature": 0.4})
+        idea = parse_self_task(raw)
+        if not idea:
+            return
+        title, goal = idea
+        self.jobs.add_job(goal=goal, title=title, access="read", idle=True, notify="always", source="self",
+                          session=session)
+        logger.info("proactive: she started a thinking task herself: %s", title)
 
     # ================================================================== user activity / presence
     def touch(self, session_id: str | None = None) -> None:
         """The user is using the chat (called on every message and when a reply ends)."""
         now = self.clock()
+        prev = float(self.last_user_ts or 0)
+        if prev and now - prev >= AWAY_SUMMARY_S:          # V6 G: back after a while -> "while you were away"
+            self._away_since = prev
         self.last_user_ts = now
         if now - self._last_persist > 20:
             self._last_persist = now
@@ -528,12 +664,12 @@ class ProactiveEngine:
                              ui_clients=n, ui_connected_for=(now - self._connected_at) if n else 0.0,
                              last_user_ts=self.last_user_ts, session=sid, recent=self.host.recent_messages,
                              health=health, root=Path(self.host.root), runtime=Path(self.host.runtime),
-                             memory=self.host.memory_context, state=self._watch_state)
+                             memory=self.host.memory_context, state=self._watch_state, awareness=self.awareness)
 
     async def _process_watchers(self, now: float) -> None:
         ctx = self._ctx(now)
         cands: list[_watchers.Candidate] = []
-        for fn in (_watchers.greeting, _watchers.checkin):
+        for fn in (_watchers.greeting, _watchers.checkin, _watchers.notice):
             try:
                 c = fn(ctx)
                 if c:
@@ -573,9 +709,13 @@ class ProactiveEngine:
                     self.store.add_event(c.kind, "", key=c.key, status="suppressed", reason="llm_skip", ts=now)
                     self.counters["suppressed"] += 1
                     self.store.kv_set(cooldown_key, now + c.cooldown_s)
+                    if c.kind == "notice":
+                        self.store.kv_set(f"noticed:{c.key}", now)    # she chose not to say it: do not ask again
                     return
-                if c.kind == "checkin" and source != "llm":
-                    return                                 # a generic canned "just checking in" is worse than silence
+                if c.kind in ("checkin", "notice") and source != "llm":
+                    return                                 # canned words are worse than silence (notice: the user
+                                                           # chose quiet while the model is asleep; no cooldown, so the
+                                                           # moment can still be said while it is fresh)
         if not text:
             return
         # the situation may have changed while the model was thinking
@@ -585,7 +725,9 @@ class ProactiveEngine:
             return
         await self._deliver(c.kind, text, key=c.key, sticker=True)
         if c.cooldown_s:
-            self.store.kv_set(cooldown_key, now + c.cooldown_s)
+            self.store.kv_set(cooldown_key if c.kind != "notice" else "cool:notice:", now + c.cooldown_s)
+        if c.kind == "notice":
+            self.store.kv_set(f"noticed:{c.key}", now)       # this moment is used up
 
     def _note(self, key: tuple, reason: str) -> None:
         if self._why.get(key) != reason:

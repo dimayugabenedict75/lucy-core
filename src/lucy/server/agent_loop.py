@@ -58,6 +58,7 @@ from lucy.server.multistep import (FINISH_TOOL, FINISH_TOOL_NAME, PLAN_TOOL, PLA
 from lucy.server.repeat_guard import RepeatGuard
 from lucy.server.turn_guards import TurnGuard, TurnLimits
 from lucy.server import llm_stats as _llm_stats
+from lucy.server import speed_probe as _speed
 from lucy.server import usage_stats as _usage
 from lucy import secret_scan as _secret_scan
 from lucy.server.text_tool_calls import TextToolCallFilter
@@ -654,6 +655,7 @@ class AgentLoop:
             timeout = httpx.Timeout(cfg.http_timeout, connect=cfg.connect_timeout)
             async with httpx.AsyncClient(timeout=timeout) as client:
                 for extra in variants:
+                    _speed.side_call("forced_tool_json")
                     resp = await client.post(f"{brain.base_url}/chat/completions", json={**base, **extra})
                     if resp.status_code != 200:
                         continue
@@ -721,6 +723,10 @@ class AgentLoop:
                 payload["dry_multiplier"] = max(float(payload.get("dry_multiplier", 0.0)), 0.5)
                 payload["dry_base"], payload["dry_allowed_length"] = 1.75, 4     # long runs only: JSON stays intact
             failure: _Retry | None = None
+            try:                                    # V6 B0: reading speed and what changed in the prompt (measuring only)
+                speed = _speed.Call(getattr(brain, "label", "?"), messages, tools, self.session_id, st.rounds)
+            except Exception:                       # noqa: BLE001 - measuring never breaks a turn
+                speed = None
             try:
                 timeout = httpx.Timeout(cfg.http_timeout, connect=cfg.connect_timeout)
                 async with httpx.AsyncClient(timeout=timeout) as client:
@@ -742,9 +748,14 @@ class AgentLoop:
                                 continue
                             if obj.get("timings"):                  # V1: llama.cpp speed / prompt-cache numbers
                                 _llm_stats.STATS.record(getattr(brain, "label", "?"), obj["timings"])
+                                if speed:
+                                    speed.got_timings(obj["timings"])
                             if not choice:
                                 continue
                             delta = choice.get("delta") or {}
+                            if speed and (delta.get("content") or delta.get("reasoning_content")
+                                          or delta.get("tool_calls")):
+                                speed.first_token()         # reading is over: the model answers
                             if delta.get("reasoning_content") and not announced_reasoning:
                                 announced_reasoning = True          # real reasoning, not prompt reading
                                 yield Event("activity", "reasoning")
@@ -790,6 +801,11 @@ class AgentLoop:
             except (httpx.ReadError, httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.WriteError) as e:
                 failure = _Retry("dropped" if res.emitted else "transient", f"{type(e).__name__}: {e}")
 
+            if failure is None and speed:
+                try:
+                    self._trace(**speed.result())
+                except Exception:                   # noqa: BLE001
+                    pass
             if failure is None:
                 # --- text-format tool calls ("Action: tool(...)"): recover instead of losing the turn ---
                 rest = tcf.finish()

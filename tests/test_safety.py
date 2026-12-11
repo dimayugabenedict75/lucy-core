@@ -326,6 +326,10 @@ def test_whole_drive_permissions_with_windows_path_rules(monkeypatch):
     cfg = C.load(yaml_path, root=root, safe_root=pathlib.PureWindowsPath("C:/Users/me"),
                  runtime=root / "runtime", home=pathlib.PureWindowsPath("C:/Users/me"))
     assert cfg.problems == [] and cfg.drives == {"c": "ask", "d": "full", "e": "storage"} and cfg.other_drive == "storage"
+    # the drive rules are checked in the default mode: the user's own choice in Settings > Safety (written into this
+    # file, e.g. Full-auto) must not decide this test (session 8: it failed after the user switched modes)
+    import dataclasses
+    cfg = dataclasses.replace(cfg, mode="ask_for_risky")
     prot = [C.norm_path(str(root / ".core/permissions.yaml"))]
     pol = P.Policy(cfg, protected=lambda p: any(C.is_inside(p, x) for x in prot), resolve=C.norm_path,
                    home="C:/Users/me", default_cwd="C:/Users/me")

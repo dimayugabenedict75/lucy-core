@@ -235,7 +235,8 @@ def test_a_repeating_job_is_rescheduled_and_changes_only_stays_silent(tmp_path, 
 
 # ------------------------------------------------------------------------------------------------ when a job may start
 def test_start_rules_quiet_pause_busy_chatting_model_idle_and_caps(tmp_path, monkeypatch):
-    w = world(tmp_path, monkeypatch, jobs={"max_runs_per_day": 1})
+    # the cap itself is tested here; V6 G lifts it while the user is away (idle_unlimited, tested apart)
+    w = world(tmp_path, monkeypatch, jobs={"max_runs_per_day": 1, "idle_unlimited": False})
     w.script(ANS("one."), ANS("two."), ANS("three."))
 
     async def go():

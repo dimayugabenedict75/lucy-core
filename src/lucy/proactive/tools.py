@@ -55,15 +55,16 @@ TOOL_DEFS = [
     {"type": "function", "function": {
         "name": "proactive_control",
         "description": (
-            "Control how often you reach out first (greetings, check-ins, alerts). Call it when the user says "
+            "Control how often you reach out first (greetings, check-ins, alerts, notices about what they are doing). "
+            "Call it when the user says "
             "to be quieter, stop pinging, leave them alone, do not disturb, change quiet hours, or asks about "
             "your proactive settings. pause: minutes (and scope 'all' to also hold reminders). mute/unmute: "
-            "kind greeting|checkin|alert. quiet_hours: start/end as HH:MM, enabled true/false."),
+            "kind greeting|checkin|alert|notice. quiet_hours: start/end as HH:MM, enabled true/false."),
         "parameters": {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["status", "pause", "resume", "mute", "unmute", "quiet_hours"]},
             "minutes": {"type": "integer"},
             "scope": {"type": "string", "enum": ["initiative", "all"]},
-            "kind": {"type": "string", "enum": ["greeting", "checkin", "alert"]},
+            "kind": {"type": "string", "enum": ["greeting", "checkin", "alert", "notice"]},
             "start": {"type": "string"}, "end": {"type": "string"}, "enabled": {"type": "boolean"}},
             "required": ["action"]}}},
 ]
@@ -124,7 +125,7 @@ async def run_tool(name: str, args: dict, session: str | None = None) -> str:
                 return "Resumed. I may reach out again."
             if action in ("mute", "unmute"):
                 if not args.get("kind"):
-                    return "Error: give kind = greeting, checkin or alert."
+                    return "Error: give kind = greeting, checkin, alert or notice."
                 muted = eng.mute(args["kind"]) if action == "mute" else eng.unmute(args["kind"])
                 return f"{action.capitalize()}d {args['kind']}. Muted now: {', '.join(muted) or 'nothing'}."
             if action == "quiet_hours":

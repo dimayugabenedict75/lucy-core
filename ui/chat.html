@@ -118,6 +118,12 @@
                 <span class="header-title">LUCY</span>
             </div>
             <div class="header-actions">
+                <button type="button" id="noticeChip" class="notice-chip" data-click="toggleNoticing" hidden
+                        title="Lucy notices what you are doing (click to pause for an hour)">
+                    <svg class="ico eye-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <svg class="ico eye-closed" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10s3.6 6 10 6 10-6 10-6"/><path d="M5 13.5 3.5 16M9.5 15.6 9 18.5M14.5 15.6l.5 2.9M19 13.5l1.5 2.5"/></svg>
+                    <span id="noticeChipText">Noticing</span>
+                </button>
                 <span class="status-dot" id="statusDot"></span>
                 <span class="status-text" id="statusText">Connecting...</span>
                 <span class="header-sep" aria-hidden="true"></span>
@@ -263,10 +269,6 @@
         </div>
 
         <div class="desk-bar" id="deskBar">
-            <select id="deskModel" class="desk-select" title="Model" aria-label="Model"></select>
-            <button type="button" class="desk-pill" id="deskThink" title="Thinking (reasoning). Changing it reloads the model.">Thinking</button>
-            <button type="button" class="desk-pill" id="deskPlan" title="Plan first: Lucy shows a plan and waits for your OK before changing anything">Plan first</button>
-            <button type="button" class="desk-pill" id="deskRewind" title="Go back to an earlier point (chat and files)">Rewind</button>
             <span class="desk-chip" id="deskProjectChip" hidden></span>
             <span class="desk-meter" id="deskMeter" hidden><span class="desk-meter-bar"><i id="deskMeterFill"></i></span><span id="deskMeterText"></span></span>
         </div>
@@ -278,6 +280,8 @@
             <div class="file-preview-container" id="filePreviewContainer"></div>
             <textarea id="messageInput" name="chat_message" rows="1" placeholder="Type your message..." autocomplete="off"
                 enterkeyhint="send" data-lpignore="true" data-1p-ignore data-bwignore="true"></textarea>
+            <button type="button" class="model-btn" id="modelBtn" data-click="toggleModel" title="Switch model"
+                aria-label="Switch model"><img id="modelBtnImg" src="/assets/logo/lucy_dark_logo.png" alt="" decoding="async"></button>
             <button type="button" class="emoji-btn" id="pickerBtn" title="Emoji &amp; stickers"
                 aria-label="Emoji and stickers" aria-haspopup="dialog" aria-expanded="false" aria-controls="pickerPop"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9.5h.01M15 9.5h.01"/></svg></button>
             <button type="button" class="mic-btn" id="micButton" title="Voice message (tap to talk)" aria-label="Voice message" aria-pressed="false">
@@ -327,6 +331,7 @@
                 <button class="settings-tab-btn" data-tab="persona" data-click="switchSettingsTab" data-arg="persona">Persona</button>
                 <button class="settings-tab-btn" data-tab="evolve" data-click="switchSettingsTab" data-arg="evolve">Evolve</button>
                 <button class="settings-tab-btn" data-tab="tasks" data-click="switchSettingsTab" data-arg="tasks">Tasks</button>
+                <button class="settings-tab-btn" data-tab="awareness" data-click="switchSettingsTab" data-arg="awareness">Awareness</button>
                 <button class="settings-tab-btn" data-tab="overview" data-click="switchSettingsTab" data-arg="overview">Overview</button>
             </div>
 
@@ -412,12 +417,20 @@
                         <div class="llm-status">Changing this reloads the active model.</div>
                     </div>
                     <div class="setting-group">
+                        <label for="flashAttnSelect">Reading speed</label>
+                        <select id="flashAttnSelect">
+                            <option value="off" selected>Fast (flash attention off, more GPU memory)</option>
+                            <option value="on">Compact (flash attention on, less GPU memory)</option>
+                        </select>
+                        <div class="llm-status" id="flashAttnNote">Changing this reloads the active model. If Fast does not fit, Lucy loads it in Compact mode.</div>
+                    </div>
+                    <div class="setting-group">
                         <label for="kvCacheSelect">KV Cache</label>
                         <select id="kvCacheSelect">
                             <option value="q8" selected>Q8</option>
                             <option value="q4">Q4</option>
                         </select>
-                        <div class="llm-status">Changing this reloads the active model.</div>
+                        <div class="llm-status">Used in Compact reading mode (Fast always uses F16). Changing this reloads the active model.</div>
                     </div>
                     <div class="setting-group">
                         <label for="ttsSelect">Voice</label>
@@ -576,6 +589,41 @@
                 </div>
 
                 <!-- TASKS (P8): long-running, repeating and idle-time jobs; approvals a job is waiting for -->
+                <div class="settings-panel" id="panel-awareness">
+                    <div class="llm-status">Lucy can notice what you are doing on this PC (which app is in front, the biggest window beside it, how long, short pauses; never what you type; the screen itself only as set below) and speak at natural breaks: after a long focus block, when you switch projects, during a pause in a very long stretch. Never while you are in flow, gaming or away. All of it stays on this PC.</div>
+                    <div class="setting-group">
+                        <label for="lucyModeSelect">How she behaves</label>
+                        <select id="lucyModeSelect">
+                            <option value="lazy" selected>Lazy: the model sleeps when idle; she speaks only while it is awake</option>
+                            <option value="proactive">Proactive: the model stays awake; she speaks first whenever it fits</option>
+                        </select>
+                        <div class="llm-status">Proactive keeps the chat model in GPU memory all the time. Game mode still wins.</div>
+                    </div>
+                    <div class="setting-group">
+                        <label><input type="checkbox" id="awEnabled" data-change="saveAwareness"> Notice what I am doing (apps and idle time)</label>
+                    </div>
+                    <div class="setting-group">
+                        <label><input type="checkbox" id="awTitles" data-change="saveAwareness"> Read window titles (file and page names)</label>
+                    </div>
+                    <div class="setting-group">
+                        <label for="awScreen">Her eyes on your screen</label>
+                        <select id="awScreen" data-change="saveAwareness">
+                            <option value="ask" selected>Only when I ask ("what's on my screen?")</option>
+                            <option value="watch">Watch: a look about once a minute when the screen changed</option>
+                        </select>
+                        <div class="llm-status">Pictures are never kept, only her short description. Watching needs the model loaded, pauses during fullscreen games, and each look can make your next message a little slower.</div>
+                    </div>
+                    <div class="setting-group">
+                        <label for="awPrivate">Private: never read a title from these (one word per line)</label>
+                        <textarea id="awPrivate" rows="3" data-change="saveAwareness" placeholder="e.g. my-bank, diary"></textarea>
+                        <div class="llm-status" id="awPrivateDefault"></div>
+                    </div>
+                    <div class="settings-toolbar">
+                        <button class="settings-action-btn" id="awPauseBtn" data-click="toggleNoticing">Pause for 1 hour</button>
+                        <button class="settings-action-btn" data-click="forgetNoticed">Forget what you noticed</button>
+                    </div>
+                    <div class="llm-status" id="awNow"></div>
+                </div>
                 <div class="settings-panel" id="panel-tasks">
                     <div class="llm-status">Tasks run in the background through the same agent as chat, one at a time, within a time / tool-call budget. A task that needs your OK for a risky step waits here until you answer. Lucy can create tasks herself ("keep an eye on...", "every morning..."); one that wants full tools never starts until you press OK.</div>
                     <div class="llm-status safety-status" id="tasksStatus"></div>

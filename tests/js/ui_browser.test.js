@@ -227,6 +227,11 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
                     fail(`theme ${t}: contrast too low ${JSON.stringify(r)}`);
                 if ((t === 'circuit') !== (r.fx !== 'none')) fail(`theme ${t}: circuitry layer ${r.fx}`);
                 if ((t === 'oilslick') !== (r.oil !== 'none')) fail(`theme ${t}: oil layer ${r.oil}`);
+                if (t === 'oilslick') {                                   // V6 A1: the coloured buttons shimmer
+                    const sheen = await th.page.evaluate(() => ['#newSessionBtn', '#sendButton'].map(q => {
+                        const c = getComputedStyle(document.querySelector(q)); return [q, c.animationName, c.backgroundSize]; }));
+                    for (const [q, name, size] of sheen) if (name !== 'oilSheen' || size !== '260% 100%') fail(`oilslick ${q}: ${name} ${size}`);
+                }
             }
             await th.page.evaluate(() => { chooseTheme('glass'); });
             await th.page.waitForTimeout(200);
@@ -252,6 +257,166 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             }
             await ph.page.evaluate(() => chooseTheme('circuit'));                     // leave the stub as it was
             await ph.page.close();
+        }
+        // V6 B3: Settings > Model has the reading-speed switch (Fast = flash attention off), Fast by default
+        {
+            const fs = await open('/');
+            const sw = await fs.page.evaluate(() => {
+                const sel = document.getElementById('flashAttnSelect');
+                return sel ? {value: sel.value, options: [...sel.options].map(o => o.value)} : null;
+            });
+            if (!sw || sw.value !== 'off' || sw.options.join() !== 'off,on') fail('reading speed switch: ' + JSON.stringify(sw));
+            await fs.page.close();
+        }
+        // V6 UI: no Thinking / Plan first / Rewind / model dropdown above the input; a logo button in the input bar switches
+        // the model (dark Lucy = 4B, light = 12B) and the sidebar logo follows; your attachments sit under your text
+        {
+            const ui6 = await open('/');
+            await ui6.page.waitForTimeout(900);
+            const bar = await ui6.page.evaluate(() => ['deskModel', 'deskThink', 'deskPlan', 'deskRewind'].filter(id => document.getElementById(id)));
+            if (bar.length) fail('composer still has: ' + bar.join(', '));
+            const mb = await ui6.page.evaluate(() => {
+                const b = document.getElementById('modelBtn'), row = document.getElementById('chatForm');
+                const kids = [...row.children].map(c => c.id).filter(Boolean);
+                return {img: document.getElementById('modelBtnImg').getAttribute('src'), title: b.title, disabled: b.disabled,
+                        brand: document.querySelector('.brand-logo').getAttribute('src'),
+                        beforeEmoji: kids.indexOf('modelBtn') === kids.indexOf('pickerBtn') - 1};
+            });
+            if (!/lucy_dark_logo/.test(mb.img) || !/lucy_dark_logo/.test(mb.brand) || !/Lucy 4B/.test(mb.title)
+                || !/switch to Lucy 12B/.test(mb.title) || mb.disabled || !mb.beforeEmoji) fail('model button (4B): ' + JSON.stringify(mb));
+            await ui6.page.click('#modelBtn');
+            await ui6.page.waitForTimeout(600);
+            const after = await ui6.page.evaluate(() => ({img: document.getElementById('modelBtnImg').getAttribute('src'),
+                                                           brand: document.querySelector('.brand-logo').getAttribute('src')}));
+            if (!/lucy_light_logo/.test(after.img) || !/lucy_light_logo/.test(after.brand)) fail('after switching to the 12B: ' + JSON.stringify(after));
+            const att = await ui6.page.evaluate(() => {
+                const b = addMessage('can you look at this?', true, [{name: 'shot.png', url: '/assets/logo/lucy_logo.png', type: 'image/png'}]);
+                const row = b.closest('.message-row'), fg = row.querySelector('.file-group');
+                const rb = b.getBoundingClientRect(), rf = fg.getBoundingClientRect(), rr = row.getBoundingClientRect();
+                return {below: rf.top >= rb.bottom - 1, right: Math.abs(rr.right - rf.right) < 40 || rf.right >= rb.right - 2};
+            });
+            if (!att.below || !att.right) fail('your attachment is not under your text: ' + JSON.stringify(att));
+            await ui6.page.close();
+        }
+        // V6 E: the "Noticing" chip shows what she notices and pauses with one click; Settings > Awareness has the mode
+        {
+            const aw = await open('/');
+            await aw.page.waitForTimeout(2200);                             // the first status load (1.5 s)
+            const chip = await aw.page.evaluate(() => {
+                const c = document.getElementById('noticeChip');
+                return c ? {hidden: c.hidden, text: document.getElementById('noticeChipText').textContent, title: c.title} : null;
+            });
+            if (!chip || chip.hidden || chip.text !== 'Noticing' || !/coding, in flow/.test(chip.title)) fail('noticing chip: ' + JSON.stringify(chip));
+            await aw.page.click('#noticeChip');
+            await aw.page.waitForTimeout(400);
+            const paused = await aw.page.evaluate(() => ({text: document.getElementById('noticeChipText').textContent,
+                                                          cls: document.getElementById('noticeChip').classList.contains('paused')}));
+            if (paused.text !== 'Paused' || !paused.cls) fail('noticing chip did not pause: ' + JSON.stringify(paused));
+            // V6 UI: an eye only (closed while paused); the word shows on hover
+            await aw.page.mouse.move(5, 400);                                 // not hovering any more
+            await aw.page.waitForTimeout(400);
+            const eye = await aw.page.evaluate(() => {
+                const c = document.getElementById('noticeChip'), st = (sel) => getComputedStyle(c.querySelector(sel)).display;
+                return {open: st('.eye-open'), closed: st('.eye-closed'), word: c.querySelector('span').getBoundingClientRect().width};
+            });
+            if (eye.open !== 'none' || eye.closed === 'none' || eye.word > 2) fail('paused eye: ' + JSON.stringify(eye));
+            await aw.page.hover('#noticeChip');
+            await aw.page.waitForTimeout(400);
+            const shown = await aw.page.evaluate(() => document.querySelector('#noticeChip span').getBoundingClientRect().width);
+            if (shown < 20) fail('the word does not slide out on hover: ' + shown);
+            await aw.page.mouse.move(5, 400);
+            await aw.page.click('#noticeChip');                               // resume (the Python side checks both posts)
+            await aw.page.waitForTimeout(400);
+            await aw.page.evaluate(() => { openSettings(); switchSettingsTab('awareness'); });
+            await aw.page.waitForTimeout(500);
+            const tab = await aw.page.evaluate(() => ({mode: [...document.getElementById('lucyModeSelect').options].map(o => o.value).join(),
+                enabled: document.getElementById('awEnabled').checked, titles: document.getElementById('awTitles').checked,
+                now: document.getElementById('awNow').textContent, privateDefault: document.getElementById('awPrivateDefault').textContent,
+                screen: [...document.getElementById('awScreen').options].map(o => o.value).join() + '=' + document.getElementById('awScreen').value}));
+            if (tab.mode !== 'lazy,proactive' || !tab.enabled || !tab.titles || tab.screen !== 'ask,watch=ask' || !/Code\.exe \(coding\), in flow/.test(tab.now)
+                || !/keepass/.test(tab.privateDefault)) fail('awareness tab: ' + JSON.stringify(tab));
+            await aw.page.close();
+        }
+        // V6 D1: with a default look, Video asks the renderer to wait for it (?look=1), hands it over before her first
+        // frame and then only stores it (quiet). The Python side checks the quiet wear and the timeline (D0).
+        {
+            const fl = await open('/');
+            const look = {name: 'Cafe date', values: {ParamShirtType: 2}, tints: [{targets: ['ArtMesh12'], rgba: [1, 0, 0, 1]}]};
+            await fl.page.evaluate((l) => fetch('/__test/preload', {method: 'POST', body: JSON.stringify(l)}), look);
+            await fl.page.evaluate(() => openAvatar());
+            await fl.page.waitForTimeout(2500);
+            const got = await fl.page.evaluate(() => {
+                const f = document.getElementById('avatarFrame');
+                return {src: f.getAttribute('src'), worn: f.contentWindow && f.contentWindow.__preloaded ? f.contentWindow.__preloaded.name : null};
+            });
+            if (!/[?&]look=1\b/.test(got.src || '') || got.worn !== 'Cafe date') fail('D1 first look: ' + JSON.stringify(got));
+            await fl.page.evaluate(() => { closeAvatar && closeAvatar(); return fetch('/__test/preload', {method: 'POST', body: '{"name": null}'}); });
+            await fl.page.close();
+        }
+        // V6: Lucy's pop-ups (greetings, reminders) follow the theme instead of Circuit's cyan everywhere
+        {
+            const pt = await open('/');
+            await pt.page.addScriptTag({url: '/proactive.js'});
+            await pt.page.waitForSelector('.lucy-pro.reminder', {timeout: 4000}).catch(() => {});
+            for (const t of ['circuit', 'oilslick', 'glass', 'paper', 'minimal']) {
+                const r = await pt.page.evaluate(async (t) => {
+                    applyTheme(t);
+                    await new Promise(res => setTimeout(res, 60));
+                    const probe = document.createElement('span');
+                    document.body.appendChild(probe);
+                    const tok = (v) => { probe.style.color = ''; probe.style.color = getComputedStyle(document.documentElement).getPropertyValue(v); return getComputedStyle(probe).color; };
+                    const g = document.querySelector('.lucy-pro.greeting'), rm = document.querySelector('.lucy-pro.reminder');
+                    const bg = (v) => { probe.style.backgroundColor = ''; probe.style.backgroundColor = getComputedStyle(document.documentElement).getPropertyValue(v); return getComputedStyle(probe).backgroundColor; };
+                    const out = g && rm ? {accent: tok('--accent'), warn: tok('--warn'), text: tok('--text'), raised: bg('--bg-raised'),
+                        gBorder: getComputedStyle(g).borderTopColor, rBorder: getComputedStyle(rm).borderTopColor,
+                        gText: getComputedStyle(g).color, gBg: getComputedStyle(g).backgroundColor} : null;
+                    probe.remove();
+                    return out;
+                }, t);
+                if (!r) { fail('toast: Lucy\'s pop-ups did not show'); break; }
+                if (r.gBorder !== r.accent || r.rBorder !== r.warn || r.gText !== r.text || r.gBg !== r.raised)
+                    fail(`toast in theme ${t} does not follow it: ${JSON.stringify(r)}`);
+            }
+            await pt.page.evaluate(() => chooseTheme('circuit'));
+            if (pt.problems.length) fail('toast: ' + pt.problems.join(' | '));
+            await pt.page.close();
+        }
+        // V6: while she is not done, "Reading..." sits UNDER her reply (after her text and approval cards), like Claude
+        {
+            const rd = await open('/');
+            await rd.page.fill('#messageInput', 'slow reply please');
+            await rd.page.click('#sendButton');
+            await rd.page.waitForSelector('.approval-card', {timeout: 4000}).catch(() => {});
+            await rd.page.waitForTimeout(400);
+            const where = await rd.page.evaluate(() => {
+                const ti = document.getElementById('thinkingIndicator');
+                const card = document.querySelector('.approval-card');
+                if (!ti || !card) return {ti: !!ti, card: !!card};
+                const row = card.closest('.message-row');
+                return {ti: true, card: true, shown: getComputedStyle(ti).display !== 'none',
+                        after: !!(card.compareDocumentPosition(ti) & Node.DOCUMENT_POSITION_FOLLOWING),
+                        rowFirst: ti.previousElementSibling === row,
+                        below: ti.getBoundingClientRect().top >= card.getBoundingClientRect().bottom - 1};
+            });
+            if (!where.ti || !where.card) fail('reading line: ' + JSON.stringify(where));
+            else if (!where.shown || !where.after || !where.rowFirst || !where.below) fail('reading line is not under her reply: ' + JSON.stringify(where));
+            await rd.page.waitForTimeout(2600);                                 // the reply ends: the line goes away
+            if (await rd.page.$('#thinkingIndicator')) fail('reading line still there after the reply ended');
+            // V6 UI: the answered approval folded into "Ran 1 command" (closed until you click it), like Claude
+            const fold = await rd.page.evaluate(() => {
+                const g = document.querySelector('details.tool-group');
+                if (!g) return null;
+                return {open: g.open, summary: g.querySelector('summary').textContent,
+                        inside: !!g.querySelector('.approval-card.yes'),
+                        loose: document.querySelectorAll('.file-group > .approval-card').length,
+                        hidden: !g.querySelector('.approval-card').checkVisibility()};
+            });
+            if (!fold || fold.open || fold.summary !== 'Ran 1 command' || !fold.inside || fold.loose || !fold.hidden)
+                fail('approved commands not folded: ' + JSON.stringify(fold));
+            await rd.page.click('details.tool-group > summary');
+            const opened = await rd.page.evaluate(() => document.querySelector('details.tool-group .approval-card').checkVisibility());
+            if (!opened) fail('the folded group does not open');
+            await rd.page.close();
         }
         // V5: Chat / Voice / Video line up (the desktop app's Chromium did not centre the <button> tabs' content)
         {
@@ -366,16 +531,39 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
                     return btoa(s);
                 };
                 hushSpeech();
+                _pcmTextAt = 0;                                    // not writing: the normal lead (V6 C3)
                 await new Promise(r => setTimeout(r, 50));
                 const s0 = Object.assign({}, window.__pcmStats);
                 await playPcmBase64(mk(200), 24000);
-                await new Promise(r => setTimeout(r, 1300));      // 0.8 s lead + 0.2 s of sound + 0.3 s dry
+                await new Promise(r => setTimeout(r, 1500));      // 1.0 s lead + 0.2 s of sound + 0.3 s dry
                 await playPcmBase64(mk(200), 24000);
                 const s1 = Object.assign({}, window.__pcmStats);
                 return {chunks: s1.chunks - s0.chunks, underruns: s1.underruns - s0.underruns, resume: s1.resume};
             });
-            if (v5.chunks !== 2 || v5.underruns !== 1 || Math.abs(v5.resume - 1.2) > 0.01)
+            if (v5.chunks !== 2 || v5.underruns !== 1 || Math.abs(v5.resume - 1.5) > 0.01)
                 fail('V5 inline pcm / stutter lead: ' + JSON.stringify(v5));
+            // V6 C3: a longer head start while her text is still arriving (the GPU is shared then), the normal one after
+            const c3 = await av.page.evaluate(async () => {
+                const mk = (ms) => { const b = new Uint8Array(Math.round(24 * ms) * 2); let s = '';
+                    for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); return btoa(s); };
+                const pure = [_pcmStartLead(200), _pcmStartLead(1400), _pcmStartLead(1600), _pcmStartLead(-1)];
+                const saved = [_pcmRate, _pcmLastArrival, _pcmLastDur];   // the next checks must not see this one
+                hushSpeech();
+                await new Promise(r => setTimeout(r, 1600));      // the queue empty long enough: a new reply
+                pcmNoteText();                                     // a text piece just arrived
+                await playPcmBase64(mk(100), 24000);
+                const writing = window.__pcmStats.startLead;
+                hushSpeech();
+                await new Promise(r => setTimeout(r, 1600));
+                _pcmTextAt = performance.now() - 5000;             // the text ended 5 s ago
+                await playPcmBase64(mk(100), 24000);
+                const done = window.__pcmStats.startLead;
+                hushSpeech();
+                [_pcmRate, _pcmLastArrival, _pcmLastDur] = saved;
+                return {pure, writing, done};
+            });
+            if (JSON.stringify(c3.pure) !== '[1.25,1.25,1,1]' || c3.writing !== 1.25 || c3.done !== 1)
+                fail('C3 start lead while writing: ' + JSON.stringify(c3));
             // V5 B0: pauses only between sentences. A new piece waits at its start when the voice is behind, so it
             // never runs dry mid-sentence; that wait is not counted as a stutter.
             const b0 = await av.page.evaluate(async () => {
@@ -541,6 +729,9 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             await phone.page.waitForTimeout(700);
             const box = await phone.page.$eval('.avatar-modal', e => { const r = e.getBoundingClientRect(); return [r.width, r.height]; });
             if (box[0] < 380 || box[1] < 600) fail('avatar on a phone: modal is ' + box.join('x'));
+            // V6 A1: a phone asks the renderer for the lighter 2048 px textures
+            const phoneSrc = await phone.page.$eval('#avatarFrame', f => f.getAttribute('src'));
+            if (phoneSrc !== '/avatar/?tex=2048') fail('avatar on a phone: iframe src ' + phoneSrc + ' (wanted the 2048 textures)');
             // V5 C: on a phone both panels start closed; an open one slides over her, the backdrop closes it
             if (!(await phone.page.$eval('#avatarChat', e => e.classList.contains('collapsed')))) fail('phone: chat open over her at start');
             await phone.page.click('#chatToggle');

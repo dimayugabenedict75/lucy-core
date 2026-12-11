@@ -35,6 +35,30 @@
   const now = () => performance.now();
   const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
   const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
+  // V6 A1: Lucy opens the page with ?tex=2048 on phones; then the model's big textures come from the down-scaled
+  // copies in <model>/.tex2048/ (made by Lucy, listed in its manifest). Anything not listed keeps the original.
+  const TEX_SET = (() => { try { return new URLSearchParams(location.search).get('tex') || ''; } catch (e) { return ''; } })();
+  // V6 D0: when each step happened (epoch ms, so the chat page can line its own steps up with these)
+  const TIMELINE = {};
+  function mark(name) { if (!(name in TIMELINE)) TIMELINE[name] = Math.round(performance.timeOrigin + performance.now()); }
+  mark('renderer_boot');
+  // V6 D1: Lucy opens the page with ?look=1 when she has a default look; the page then hands it over with
+  // lucyAvatar.preload(look) and the model is not shown before it is on (no "base model, then part by part").
+  const AWAIT_LOOK = (() => { try { return new URLSearchParams(location.search).get('look') === '1'; } catch (e) { return false; } })();
+  const LOOK_WAIT_MS = 3000;
+  let PRELOAD = null, lookApplied = !AWAIT_LOOK, lookWaiters = [];
+  // V6 D1 fix (session 8 video, ~22 s): for two frames she went back to the base model right after appearing. The
+  // bridge's stored values were still empty (the start route filters the look against a model that is not loaded
+  // yet) and a sync / persist from it replaced the preloaded ones. The preload is a FLOOR until the bridge sends a
+  // real (non-empty) look: then the bridge is in charge again, so later look changes still clear properly.
+  let lookFloor = null;
+  function withFloor(values) {
+    const v = values || {};
+    if (!lookFloor) return v;
+    if (Object.keys(v).length) { lookFloor = null; return v; }   // Lucy stored a look: the bridge leads from now on
+    mark('empty_values_after_look');                             // what would have shown the base model
+    return Object.assign({}, lookFloor);
+  }
 
   // A weight that eases toward a target at 1/fade_ms per ms.
   function fader(target, ms) { return { w: 0, target, speed: ms > 0 ? 1000 / ms : Infinity }; }
@@ -83,7 +107,7 @@
 
   function connect() {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + BASE + '/ws/renderer');
-    ws.onopen = () => { send({ t: 'hello' }); if (!M) setStatus('Connected. Waiting for the model...'); };
+    ws.onopen = () => { mark('socket_open'); send({ t: 'hello' }); if (!M) setStatus('Connected. Waiting for the model...'); };
     ws.onmessage = (ev) => {
       let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.t === 'cursor') { onCursor(m); return; } // hot path, no queue
@@ -126,7 +150,7 @@
         break;
       }
       case 'params_clear': for (const o of S.overrides.values()) { retarget(o.f, 0, num(m.fade_ms, 300)); o.until = 0; } break;
-      case 'persist': S.persist = m.values || {}; for (const id in S.persist) S.managed.add(id); break;
+      case 'persist': S.persist = withFloor(m.values); for (const id in S.persist) S.managed.add(id); break;
       case 'expr': setExpr(m.file, !!m.active, num(m.fade_ms, 250)); break;
       case 'expr_clear': for (const f of S.exprs.values()) retarget(f, 0, num(m.fade_ms, 250)); break;
       case 'emotion': startEmotion(m); break;
@@ -200,22 +224,70 @@
       }
       case 'visemes': return startVisemes(args);
       case 'mic': await setMic(!!args.enabled); return { enabled: !!S.lip.mic };
-      case 'tint_meshes': {
-        // Lucy Core (V5 C): "part:<PartId>" in `exact` = every art mesh under that part (and its child parts), so a
-        // clothing piece can be coloured by its name in the model ("HOODIE", "JEANPANTS") instead of mesh numbers.
-        const exact = [], parts = [];
-        for (const x of args.exact || []) (String(x).startsWith('part:') ? parts : exact).push(String(x).replace(/^part:/, ''));
-        const indices = (args.indices || []).concat(parts.length ? partDrawables(parts) : []);
-        return { matched: engine.tintMeshes({ exact, contains: args.contains, indices, rgba: args.rgba || null }) };
-      }
+      case 'tint_meshes':
+        return { matched: tintTargets(args.exact, args.rgba || null, args.contains, args.indices) };
       default: throw new Error('unknown rpc ' + cmd);
     }
   }
 
   // ---------------------------------------------------------------- loading
 
+  // V6 A1: the texture list with each texture the manifest has a lighter copy of swapped for that copy.
+  function phoneTextures(textures, manifest, folder) {
+    const have = (manifest && manifest.textures) || {};
+    return (textures || []).map((t) => {
+      const rel = String(t).replace(/\\/g, '/');
+      return Object.prototype.hasOwnProperty.call(have, rel) ? folder + '/' + rel : t;
+    });
+  }
+
+  async function lighterTextures(base, settings) {
+    const refs = settings && settings.FileReferences;
+    if (TEX_SET !== '2048' || !refs || !Array.isArray(refs.Textures)) return;
+    try {
+      const r = await fetch(base + '.tex2048/manifest.json', { cache: 'no-store' });
+      if (!r.ok) { log('phone textures: none yet, using the full ones'); return; }
+      const before = refs.Textures.slice();
+      refs.Textures = phoneTextures(before, await r.json(), '.tex2048');
+      log('phone textures: ' + refs.Textures.filter((t, i) => t !== before[i]).length + ' of ' + before.length + ' lighter');
+    } catch (e) { log('phone textures: ' + e + ' (using the full ones)'); }
+  }
+
+  // Lucy Core (V5 C): "part:<PartId>" in the targets = every art mesh under that part (and its child parts), so a
+  // clothing piece can be coloured by its name in the model ("HOODIE", "JEANPANTS") instead of mesh numbers.
+  function tintTargets(targets, rgba, contains, extraIndices) {
+    const exact = [], parts = [];
+    for (const x of targets || []) (String(x).startsWith('part:') ? parts : exact).push(String(x).replace(/^part:/, ''));
+    const indices = (extraIndices || []).concat(parts.length ? partDrawables(parts) : []);
+    return engine.tintMeshes({ exact, contains, indices, rgba });
+  }
+
+  // V6 D1: the look Lucy handed over, put on before the first frame: parameter values as persisted values (the bridge
+  // gets the same values right after, quietly) and the item colours on their meshes.
+  function applyPreload() {
+    if (!M || !PRELOAD) return;
+    const vals = PRELOAD.values || {};
+    S.persist = Object.assign({}, S.persist, vals);
+    lookFloor = Object.keys(vals).length ? Object.assign({}, vals) : null;
+    for (const id in vals) S.managed.add(id);
+    let meshes = 0;
+    for (const t of PRELOAD.tints || []) {
+      try { meshes += tintTargets(t.targets, t.rgba) || 0; } catch (e) { log('preload tint: ' + e); }
+    }
+    log('look "' + (PRELOAD.name || '') + '" on before the first frame: ' + Object.keys(vals).length + ' values, ' + meshes + ' meshes');
+  }
+
+  function waitForLook() {
+    if (!AWAIT_LOOK || PRELOAD) return Promise.resolve();
+    return new Promise((res) => {
+      lookWaiters.push(res);
+      setTimeout(res, LOOK_WAIT_MS);                       // never stuck: show the model without it
+    });
+  }
+
   async function loadModel(pkg) {
     setStatus('Loading ' + pkg.name + ' ...');
+    mark('model_msg');
     if (M) { stopAudio(false); engine.unload(); M = null; }
     S.inject.clear(); S.overrides.clear(); S.exprs.clear(); S.exprDefs.clear(); S.emotions = [];
     S.managed = new Set(); S.motionParams = new Set(); S.apiMotion = null; S.gestures = []; S.persist = {};
@@ -225,14 +297,20 @@
     const base = pkg.base_url;
     try {
       const settings = await (await fetch(base + encPath(pkg.model3))).json();
+      await lighterTextures(base, settings);
       const motions = { Api: pkg.motions.map((x) => x.file) };
       if (pkg.idle_motion) motions.Idle = [pkg.idle_motion];
       const raw = await engine.load({ base, settings, motions });
+      mark('engine_loaded');
+      await waitForLook();                                 // V6 D1: dressed before she is shown
       const P = raw.parameters;
       const params = new Map();
       for (let i = 0; i < P.count; i++) params.set(P.ids[i], { idx: i, min: P.minimumValues[i], max: P.maximumValues[i], def: P.defaultValues[i] });
       const ci = raw.canvasinfo || {};
       M = { raw, params, pkg, baseW: ci.CanvasWidth || 1, baseH: ci.CanvasHeight || 1, cx: 0, cy: 0, scale: 1, motionCache: new Map() };
+      applyPreload();                                      // same tick as M: the first frame already wears it
+      lookApplied = true;
+      mark('look_on');
 
       setInputs(pkg.inputs);
       setMappings(pkg.mappings);
@@ -251,6 +329,7 @@
       applyTint(S.tint);
       layout();
       setStatus('');
+      mark('model_ready');
       send({ t: 'loaded', info: {
         params: Array.from(P.ids, (id, i) => ({ id, min: P.minimumValues[i], max: P.maximumValues[i], default: P.defaultValues[i] })),
         drawables: raw.drawables.count,
@@ -308,7 +387,8 @@
     S.exprs.clear();
     for (const f of st.expressions || []) if (S.exprDefs.has(f)) { const fd = fader(1, 0); fd.w = 1; S.exprs.set(f, fd); }
     Object.assign(S.transform, st.transform || {});
-    S.persist = st.persist_params || {};
+    if (lookFloor) mark('sync_after_look');
+    S.persist = withFloor(st.persist_params);
     for (const id in S.persist) S.managed.add(id);
     if (st.idle) Object.assign(S.idle, st.idle);
     applyIdleMotion();
@@ -569,6 +649,7 @@
 
   function afterMotion() {
     if (!M) return;
+    if (!('first_frame' in TIMELINE)) mark('first_frame');
     const t = now();
     const dt = clamp((t - S.lastT) / 1000, 0, 0.1);
     S.lastT = t;
@@ -1089,11 +1170,19 @@
       S.lip.manual = clamp(num(v, 0), 0, 1);
       S.lip.manualUntil = S.lip.manual > 0 ? now() + 250 : 0;
     },
-    ready: () => !!M,
+    ready: () => !!M && lookApplied,                       // V6 D1: loaded AND dressed
+    preload(look) {                                        // V6 D1: the look to wear from the first frame
+      PRELOAD = look && typeof look === 'object' ? look : null;
+      mark('look_received');
+      if (M && PRELOAD) applyPreload();                    // late (the model was quicker): put it on now
+      lookWaiters.splice(0).forEach((f) => f());
+    },
+    timeline: () => Object.assign({}, TIMELINE),           // V6 D0
     resetView,                                             // V5 C: Customize > Avatar > Reset view
     wardrobeRow,                                           // V5 C: item pictures + colour targets per picker
     partMeshIds,                                           // V5 C: old part-based colours -> mesh ids
-    status: () => ({ loaded: !!M, connected: !!(ws && ws.readyState === 1), fps: Math.round(engine.fps || 0) }),
+    status: () => ({ loaded: !!M, connected: !!(ws && ws.readyState === 1), fps: Math.round(engine.fps || 0),
+                     look: M && PRELOAD ? (PRELOAD.name || null) : null }),   // V6 D1: the look she wears from the start
   };
 
   setInterval(() => send({ t: 'fps', fps: Math.round(engine.fps) }), 5000);

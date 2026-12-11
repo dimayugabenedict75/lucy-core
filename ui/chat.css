@@ -1350,6 +1350,75 @@ button {
     opacity: 0.7;
 }
 
+.setting-group textarea { resize: vertical; min-height: 64px; }
+#panel-awareness > .llm-status:first-child { margin-bottom: 14px; }
+/* V6 E: "Lucy is noticing": just the eye (open = noticing, closed = paused); the word slides out on hover */
+.notice-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 6px;
+    margin-right: 10px;
+    border-radius: 14px;
+    border: 1px solid rgb(var(--accent-rgb) / 0.35);
+    background: rgb(var(--accent-rgb) / 0.08);
+    color: var(--text-soft);
+    font: 12px var(--font-ui);
+    cursor: pointer;
+    transition: border-color 0.2s, color 0.2s, padding 0.2s;
+}
+.notice-chip .ico { width: 15px; height: 15px; flex-shrink: 0; }
+.notice-chip .eye-closed, .notice-chip.paused .eye-open { display: none; }
+.notice-chip.paused .eye-closed { display: block; }
+.notice-chip span {
+    max-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    opacity: 0;
+    transition: max-width 0.25s ease, opacity 0.2s, margin 0.25s;
+}
+.notice-chip:hover, .notice-chip:focus-visible { color: var(--text-strong); border-color: var(--accent); padding: 0 10px 0 8px; }
+.notice-chip:hover span, .notice-chip:focus-visible span { max-width: 90px; opacity: 1; margin-left: 5px; }
+.notice-chip.paused { opacity: 0.65; border-style: dashed; }
+.notice-chip { position: relative; }
+.notice-chip.watching::after {                     /* V6 H: watch mode on: a small dot on the eye */
+    content: ""; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--accent); box-shadow: 0 0 6px var(--accent);
+}
+.notice-chip[hidden] { display: none; }
+
+/* V6 UI: the model button in the input bar (dark Lucy = 4B, light Lucy = 12B) */
+.model-btn { padding: 0; overflow: hidden; }
+.model-btn img { width: 44px; height: 44px; object-fit: cover; transform: scale(1.18); pointer-events: none; }
+.model-btn:disabled { cursor: default; }
+.model-btn.busy img { animation: modelBusy 1.2s ease-in-out infinite; }
+@keyframes modelBusy { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .model-btn.busy img { animation: none; opacity: 0.5; } }
+
+/* V6 UI: answered approval cards fold into one line per reply ("Ran 3 commands, shared 1 file") */
+details.tool-group {
+    flex-basis: 100%;
+    max-width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: rgb(var(--bg-raised-rgb) / 0.35);
+}
+.tool-group-summary {
+    list-style: none;
+    cursor: pointer;
+    padding: 7px 12px;
+    font-size: 13px;
+    color: var(--text-soft);
+    user-select: none;
+}
+.tool-group-summary::-webkit-details-marker { display: none; }
+.tool-group-summary::after { content: " \203A"; display: inline-block; margin-left: 4px; transition: transform 0.2s; }
+details.tool-group[open] > .tool-group-summary::after { transform: rotate(90deg); }
+.tool-group-summary:hover { color: var(--text-strong); }
+.tool-group-body { display: flex; flex-direction: column; gap: 8px; padding: 0 10px 10px; }
+.tool-group-file { font-size: 13px; color: var(--text-soft); padding: 2px 2px; }
+.tool-group-body .approval-card { margin: 0; }
+
 .status-dot {
     position: relative;
     display: inline-block;
@@ -1752,6 +1821,7 @@ button {
 }
 
 .upload-btn,
+.model-btn,
 .emoji-btn,
 .mic-btn {
     display: flex;
@@ -1769,6 +1839,7 @@ button {
 }
 
 .upload-btn:hover,
+.model-btn:hover,
 .emoji-btn:hover,
 .emoji-btn.active,
 .mic-btn:hover {
@@ -2148,7 +2219,8 @@ button {
 
 .setting-group select,
 .setting-group input[type="text"],
-.setting-group input[type="number"] {
+.setting-group input[type="number"],
+.setting-group textarea {
     width: 100%;
     padding: 10px 12px;
     border: 1px solid var(--border);

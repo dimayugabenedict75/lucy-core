@@ -64,6 +64,24 @@ def build_messages(kind: str, facts: dict, persona: str) -> list[dict]:
                     "they would do, an open question), say it. Otherwise reply with exactly: SKIP")
         return [{"role": "system", "content": persona.strip() + "\n\n" + RULES},
                 {"role": "user", "content": "\n".join(user)}]
+    if kind == "notice":                                       # V6 E: a breakpoint she noticed
+        why = {"breather": "they just finished a long focus block and paused or switched to something lighter",
+               "bridge": "they finished a long block on one project and just started on another",
+               "stretch": "they have been at it a very long time and paused for a moment right now"}.get(facts["type"], "")
+        user = [f"Situation (you noticed this on the PC): {facts['why']}; {why}. It is {facts.get('period', 'day')}."]
+        if facts.get("next_project"):
+            user.append(f"Before: {facts.get('project')}. Now: {facts['next_project']}.")
+        if facts.get("side"):                                   # V6 H: an ultrawide used as two screens
+            user.append(f"Also visible: {facts['side']}.")
+        if facts.get("screen"):                                 # V6 H: watch mode, her last look (text only)
+            user.append(f"What you last saw on their screen: {facts['screen']}")
+        if facts.get("tail"):
+            user.append("Last messages in your chat (oldest first):\n" + facts["tail"])
+        user.append("Say something short and natural about it: a soft transition, a breather, or a bridge to what they "
+                    "planned (only if the chat shows a plan). You may say what you noticed (e.g. how long). Do not "
+                    "lecture, do not ask several questions. If nothing natural comes to mind, reply with exactly: SKIP")
+        return [{"role": "system", "content": persona.strip() + "\n\n" + RULES},
+                {"role": "user", "content": "\n".join(user)}]
     if kind == "reminder":
         return [{"role": "system", "content": persona.strip() + "\n\n" + RULES},
                 {"role": "user", "content": f"Situation: {name} asked you to remind them: \"{facts['text']}\". "
@@ -165,7 +183,7 @@ async def compose(kind: str, facts: dict, host: ProactiveHost, cfg: dict) -> tup
                                              "temperature": float(llm_cfg["temperature"]),
                                              "timeout": float(llm_cfg["timeout_seconds"])}),
                     timeout=float(llm_cfg["timeout_seconds"]) + 5)
-                out = sanitize(raw, allow_skip=(kind == "checkin"))
+                out = sanitize(raw, allow_skip=(kind in ("checkin", "notice")))
                 if out == SKIP:
                     return SKIP, "llm"
                 if out:

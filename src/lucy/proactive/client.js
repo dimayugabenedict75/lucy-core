@@ -22,18 +22,19 @@
   }
   function post(path, body) { return api(path, { method: 'POST', body: JSON.stringify(body) }); }
 
-  // ---- styles (namespaced; neon cyan = Lucy)
+  // ---- styles (namespaced). V6: the colours come from the page's theme tokens (ui/chat.css, ui/themes.css), so the
+  // toast follows the theme the user picked; the values after the commas are Circuit's, for a page without tokens.
   var css = document.createElement('style');
   css.textContent =
-    '#lucy-pro-stack{position:fixed;right:16px;bottom:16px;z-index:2147483000;display:flex;flex-direction:column;gap:10px;max-width:min(380px,92vw);font:14px/1.45 system-ui,sans-serif}' +
-    '.lucy-pro{background:#0b1418;color:#e6f7fb;border:1px solid #00E5FF;border-radius:12px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,229,255,.18);animation:lucyIn .25s ease-out}' +
-    '.lucy-pro.reminder{border-color:#ffd54a;box-shadow:0 6px 24px rgba(255,213,74,.2)}.lucy-pro.alert{border-color:#ff6b6b}' +
-    '.lucy-pro h4{margin:0 0 4px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#00E5FF}' +
-    '.lucy-pro.reminder h4{color:#ffd54a}.lucy-pro.alert h4{color:#ff6b6b}' +
+    '#lucy-pro-stack{position:fixed;right:16px;bottom:16px;z-index:2147483000;display:flex;flex-direction:column;gap:10px;max-width:min(380px,92vw);font:14px/1.45 var(--font-ui,system-ui,sans-serif)}' +
+    '.lucy-pro{background:var(--bg-raised,#0b1418);color:var(--text,#e6f7fb);border:1px solid var(--accent,#00E5FF);border-radius:12px;padding:12px 14px;box-shadow:0 6px 24px rgb(var(--accent-rgb,0 229 255) / .18);animation:lucyIn .25s ease-out}' +
+    '.lucy-pro.reminder{border-color:var(--warn,#ffd54a);box-shadow:0 6px 24px rgb(var(--shadow-rgb,0 0 0) / .35)}.lucy-pro.alert{border-color:var(--danger,#ff6b6b)}' +
+    '.lucy-pro h4{margin:0 0 4px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent,#00E5FF)}' +
+    '.lucy-pro.reminder h4{color:var(--warn,#ffd54a)}.lucy-pro.alert h4{color:var(--danger,#ff6b6b)}' +
     '.lucy-pro p{margin:0;white-space:pre-wrap;word-break:break-word}.lucy-pro img{max-width:96px;display:block;margin-top:8px}' +
     '.lucy-pro .row{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}' +
-    '.lucy-pro button{background:transparent;color:#9fdbe8;border:1px solid #2a4a55;border-radius:6px;padding:3px 9px;font-size:12px;cursor:pointer}' +
-    '.lucy-pro button:hover{border-color:#00E5FF;color:#fff}' +
+    '.lucy-pro button{background:transparent;color:var(--text-soft,#9fdbe8);border:1px solid var(--border,#2a4a55);border-radius:6px;padding:3px 9px;font-size:12px;font-family:inherit;cursor:pointer}' +
+    '.lucy-pro button:hover{border-color:var(--accent,#00E5FF);color:var(--text-strong,#fff)}' +
     '@keyframes lucyIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}';
   document.head.appendChild(css);
   var stack = document.createElement('div');

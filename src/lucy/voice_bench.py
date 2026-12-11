@@ -63,6 +63,11 @@ TEXTS = {
 SETTINGS_FULL = [("engine-default", None, None), ("8/8", 8, 8), ("8/2", 8, 2), ("16/4", 16, 4), ("16/2", 16, 2),
                  ("24/2", 24, 2), ("32/2", 32, 2), ("16/0", 16, 0)]
 SETTINGS_QUICK = [("engine-default", None, None), ("16/4", 16, 4), ("16/2", 16, 2), ("32/2", 32, 2)]
+# V6 C0: the setting the cielvox author runs himself (fixed chunks of 6 frames, lookahead 12), measured next to Lucy's,
+# idle AND while the chat model writes (where the user hears her first word cut off).
+XENNA = ("6/12 (Xenna)", 6, 12)
+SETTINGS_FULL.append(XENNA)
+SETTINGS_QUICK.append(XENNA)
 # (label, frames_per_event, lookahead[, first event frames])
 
 
@@ -400,12 +405,20 @@ def _setting_opts(setting: tuple) -> dict:
     return _opts(setting[1], setting[2], first=setting[3] if len(setting) > 3 else None)
 
 
+def busy_check(tokens: int, seconds: float) -> dict:
+    """How busy the chat model really was during one busy row. Below ~10 tokens/s it was not writing for most of the
+    row (the load stopped or failed): such a row must not be read as "the voice under load"."""
+    tps = tokens / seconds if seconds > 0 else 0.0
+    return {"chat_tokens_during": int(tokens), "chat_tps_during": round(tps, 1), "busy_valid": tps >= 10.0}
+
+
 class ChatLoad:
     """Keeps the chat model busy (one long streamed completion after another) while the voice is measured: the real
     situation, since Lucy speaks while the model is still writing."""
 
     def __init__(self, port: int):
         self.port, self._stop, self.tokens, self.error = port, threading.Event(), 0, ""
+        self.requests, self.failed = 0, 0           # V6 C0: a load that quietly stops made 2 of 3 busy rows look idle
         self._t = threading.Thread(target=self._run, daemon=True, name="voice-bench-chatload")
 
     def __enter__(self):
@@ -425,6 +438,12 @@ class ChatLoad:
             try:
                 conn.request("POST", "/v1/chat/completions", body=body, headers={"Content-Type": "application/json"})
                 r = conn.getresponse()
+                self.requests += 1
+                if r.status != 200:                 # e.g. 400 / 503: say so, and do not hammer the server
+                    self.failed += 1
+                    self.error = f"HTTP {r.status}: {r.read(300).decode('utf-8', 'replace')}"[:200]
+                    self._stop.wait(1)
+                    continue
                 while not self._stop.is_set():
                     line = r.readline()
                     if not line:
@@ -589,10 +608,17 @@ def _md(report: dict) -> str:
     for title, key in (("Chat model busy (same settings, medium text)", "under_load"),):
         if report.get(key):
             L += ["", f"## {title}", "", f"chat port {report.get('chat_port')}, tokens streamed meanwhile: "
-                  f"{report.get('chat_tokens')}", "", "| setting | ttfb ms | rtf | underruns @800 |", "|---|---|---|---|"]
+                  f"{report.get('chat_tokens')}", "",
+                  "| setting | ttfb ms | rtf | underruns @800 | chat model writing (tokens/s) | valid |",
+                  "|---|---|---|---|---|---|"]
             for r in report[key]:
-                L.append(f"| {r['label']} | {r.get('ttfb_ms')} | {r.get('rtf')} | {r.get('underruns@800')} |"
-                         if "error" not in r else f"| {r['label']} | error {r['error'][:60]} |||")
+                busy = (f"{r.get('chat_tps_during')} | {'yes' if r.get('busy_valid') else 'NO: it was not writing'}"
+                        if "busy_valid" in r else "? | ?")
+                L.append(f"| {r['label']} | {r.get('ttfb_ms')} | {r.get('rtf')} | {r.get('underruns@800')} | {busy} |"
+                         if "error" not in r else f"| {r['label']} | error {r['error'][:60]} |||||")
+            cl = report.get("chat_load") or {}
+            if cl.get("failed"):
+                L.append(f"\nThe chat model refused {cl['failed']} of {cl['requests']} requests: {cl.get('error')}")
     for sim in report.get("reply", []):
         L += ["", f"## Whole 60 s reply as pieces ({sim['setting']})", "",
               f"piece sizes {sim['piece_chars']}, piece ttfb ms {sim['piece_ttfb_ms']}"]
@@ -819,8 +845,18 @@ def run(argv: list) -> int:
             _say(f"3/4 chat model busy (port {cp})")
             with ChatLoad(cp) as load:
                 time.sleep(2)
-                rows2, _ = _measure(port, [settings[0], best_setting] if best_setting != settings[0] else [settings[0]],
-                                    ["medium"], ref=False)
+                busy_settings = []
+                for st in (settings[0], best_setting, XENNA):              # engine default, Lucy's, Xenna's
+                    if st[0] not in [b[0] for b in busy_settings]:
+                        busy_settings.append(st)
+                rows2 = []
+                for st in busy_settings:            # one at a time: each row says how busy the chat model really was
+                    t0, at0 = load.tokens, time.monotonic()
+                    one, _ = _measure(port, [st], ["medium"], ref=False)
+                    for r in one:
+                        r.update(busy_check(load.tokens - t0, time.monotonic() - at0))
+                    rows2 += one
+                report["chat_load"] = {"requests": load.requests, "failed": load.failed, "error": load.error}
             report["under_load"], report["chat_port"], report["chat_tokens"] = rows2, cp, load.tokens
         else:
             _say("3/4 skipped: no chat model running (start Lucy to measure the voice while the model writes)")

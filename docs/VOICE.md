@@ -29,7 +29,7 @@
 
 | Variable | Default | What it does |
 |---|---|---|
-| `LUCY_AUDIO_PREBUFFER_MS` | 800 | sound queued before playback starts (PC-speaker player; the browser player uses 0.8 s too) |
+| `LUCY_AUDIO_PREBUFFER_MS` | 1000 | sound queued before playback starts (PC-speaker player; the browser player uses 1.0 s, 1.25 s while her text is still arriving: V6 C3) |
 | `LUCY_AUDIO_RESUME_MS` | 600 | sound queued again after the voice ran dry, before it continues |
 | `LUCY_TTS_FRAMES_PER_EVENT` | 16 (V5) | codec frames per audio event (80 ms each); 8 measured 2x slower here |
 | `LUCY_TTS_LOOKAHEAD` | 0 (V5) | frames held back before each event (the decoder is causal: more buys nothing) |
@@ -199,6 +199,21 @@ same with the chat model writing, and an engine time breakdown (prompt, prefill,
 - GPU queue priority (GGML_VK_QUEUE_PRIORITY=high): no measurable effect on the Windows AMD driver (1.164 vs 1.175).
 - If stutters come back while she is still writing: give the first chunk more lead while text is still arriving
   (page side, small), then the bigger options: the depth decoder on the CPU, or a newer ggml in lucy_audio.
+
+## V6 C: voice while she writes (session 8)
+
+- **Measured** (`.\lucy.ps1 voice-bench`, 4B): idle RTF ~0.91, while the 4B writes ~1.09. The stutter was right after
+  her first words: the page's 0.8 s head start was one stutter short. Now 1.0 s, and 1.25 s while her text is still
+  arriving (`PCM_WRITING_LEAD_SEC`). Xenna's 6/12 fixed chunks were the worst setting on this GPU.
+- **Phrase cache**: a short piece (60 characters or less) she has said before plays at once from
+  `runtime\cache\tts\` (server/phrase_cache.py). The key holds the text, the model, the lucy_audio build and its
+  server.json (the voice) and the stream options: a new voice or a rebuild never plays old audio. Only finished audio
+  of a plausible length is kept (not after a barge-in). LRU, 400 clips / 60 MB.
+- **Fillers**: if nothing of hers was sent to the voice 1.2 s into a voice turn (she is still reading, a tool runs),
+  one cached "Hmm." / "Mm." / "Hmm, let me see." / "Let me think." plays (never the same twice in a row). They are
+  made once at the voice warm-up. `LUCY_VOICE_FILLERS=0` turns them off.
+- The prefix cache idea (skip re-reading the reference voice) was measured first: only ~0.17 s of a ~9 s piece, so
+  it was not built.
 
 ## V5 B0: pauses only between sentences
 

@@ -13,9 +13,11 @@
     lint                          static checks with ruff (needs: pip install ruff)
     skills [approve [FILE...]]    review changes to skills and self-written tools (Y6)
     evals [--model 4b|12b]        run the behaviour evals against the running Lucy (Q1)
+    speed [--turns N|--last N]    how long "Reading..." takes and why: prep, llama, cache, disk (V6 B0)
+    room                          room lights: which OpenRGB Lucy finds, its devices, or the exact error (V6 F)
     update ZIP [--dry-run]        apply an update zip safely: backup, tests, automatic rollback (D5)
     update rollback | list        undo the last update / show past updates
-    avatar [status|build|model F]  Lucy Avatar: what is missing, build it, copy a Live2D model in (V4)
+    avatar [status|build|model F|textures|timeline]  Lucy Avatar: status, build, model, phone textures, open times
     voice-bench [--quick|--attach] measure the voice: speed, first-sound time, stutters (voice mode off first; V5 A1)
     llama [status|fetch|bench|use TAG|rollback|speed]  newer llama.cpp side by side, measured (V5 A6)
     audio [build|status]          rebuild the voice server (lucy_audio, C++) after a code change (V5 A2)
@@ -102,6 +104,28 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "evals":
         from lucy import evals
         return evals.main(rest)
+    if cmd == "speed":
+        from lucy import speed_report
+        return speed_report.main(rest)
+    if cmd == "room":                                     # V6 F: what Lucy finds for the lights, and the exact error
+        from lucy.room import get_lights
+        from lucy.room import lights as LG
+        L = get_lights()
+        st = L.settings.load()
+        print(f"OpenRGB.exe found: {LG.find_exe(st.get('openrgb_exe', '')) or 'NOT FOUND'}")
+        print(f"OpenRGB running:   {LG.running_openrgb() or 'no'}")
+        print(f"SDK port {st['port']}:     {'answers' if L._port_open(st) else 'closed'}")
+        try:
+            out = L.status()
+            for d in out["devices"]:
+                zones, modes = ", ".join(d["zones"]) or "-", ", ".join(d["modes"][:8])
+                print(f"  {d['name']} ({d['type']}): zones {zones}; modes {modes}")
+            profs, scenes = ", ".join(out["openrgb_profiles"]) or "-", ", ".join(out["scenes"]) or "-"
+            print(f"OpenRGB profiles: {profs}; her scenes: {scenes}")
+            return 0
+        except Exception as e:                            # noqa: BLE001
+            print(f"ERROR: {e}")
+            return 1
     if cmd == "test":
         return _pytest(rest or ["-q"])
     if cmd == "coverage":

@@ -15,6 +15,7 @@ import json
 import os
 
 from lucy.server import api as _api
+from lucy.server import speed_probe as _speed
 
 router = APIRouter()
 
@@ -49,6 +50,7 @@ async def chat_endpoint(
 
     Accepts multipart/form-data for file uploads, or JSON for plain text.
     """
+    _t_arrived = _speed.clock()                   # V6 B0: "Reading..." starts here (Lucy's prep + llama's reading)
     # Try JSON first (backward compat with plain text requests)
     file_paths: list[str] = []
     if not files and not message:
@@ -159,14 +161,20 @@ async def chat_endpoint(
     _mode = (mode or "").strip().lower()
     _mode = _mode if _mode in ("plan", "research") else ""
 
+    _speed.turn_started(session_id, _t_arrived)
     # If the user just stopped a reply in this session, let it finish saving first
     await _api._wait_for_previous_reply(session_id)
 
     # Build messages (includes system persona, memory, skills, history, and new user message)
     # Image paths are embedded directly in the user message as multimodal content
-    await _api.llm.wake()                 # unloaded for idle / games? start loading now, while the prompt is being built
+    # unloaded for idle / games? start loading now. V6 B: the check runs WHILE the prompt is being built (it took
+    # ~0.2 s of every "Reading..." when it ran first).
+    _wake = asyncio.create_task(_api.llm.wake())
     # in a worker thread: the memory lookup may call the embed server and must never stall the event loop
     messages = await asyncio.to_thread(_api._build_messages, session_id, message, image_paths=image_paths if image_paths else None)
+    _speed.mark(session_id, "built")
+    await _wake
+    _speed.mark(session_id, "wake")
     # If non-image files were uploaded, add a system note about them
     non_image_files = [p for p in uploaded_file_paths if p not in image_paths]
     if non_image_files:

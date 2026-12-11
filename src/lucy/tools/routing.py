@@ -40,6 +40,19 @@ def tool_search_schema(extra: str = "") -> dict:
 # tool_search finds it any time.
 ALWAYS = ("read_local_file", "write_local_file", "edit_local_file", "remember", "recall_memory")
 
+# V6 B2: the tools a chat always has, per model (server/tool_sets.py keeps one stable list per chat; other families are
+# added once when a message needs them). Picked from what she uses in everyday chats: 14 tools (4B, about the 15 she
+# already started chats with) and 26 (12B), read once per chat and then cached.
+CORE_4B = ALWAYS + ("search_conversations", "web_search", "web_extract", "list_local_files", "find_file", "send_file",
+                    "set_reminder", "manage_reminders", "send_sticker")
+CORE_12B = CORE_4B + ("run_shell_command", "code_search", "project_map", "apply_patch", "run_tests", "git", "python",
+                      "format_and_lint", "file_ops", "system_info", "schedule_task", "restore_from_backup")
+
+
+def core_tools(model_id: str | None) -> tuple:
+    """The core set for a chat model id ("lucy-12b" -> CORE_12B; anything else, the small set)."""
+    return CORE_12B if "12b" in str(model_id or "").lower() else CORE_4B
+
 _F = re.IGNORECASE
 # Office wording. A family fires on the noun alone (read) or on noun + intent verb (create / edit): the model then sees 2-4
 # Office tools instead of all nine.
@@ -84,7 +97,8 @@ FAMILIES: List[tuple] = [
     ("memory", re.compile(r"\b(forget|memor(?:y|ies)|what do you know about me)\b", _F), ("forget", "search_conversations")),
     ("history", re.compile(r"\b(earlier|last time|we talked|we discussed|yesterday|previous(?:ly)?|before|remember when|"
                            r"conversations?|chat history|you said|i told you)\b", _F), ("search_conversations",)),
-    ("drive", re.compile(r"\b(google|drive|gdrive|g-drive|docs?)\b", _F), ("list_drive_files", "search_drive_files", "download_drive_file", "create_google_doc", "get_doc_content", "send_file")),
+    # V6 B2: not a bare "doc(s)": a folder path ".../docs" pulled the Drive tools in (one full re-read per chat)
+    ("drive", re.compile(r"\b(google|drive|gdrive|g-drive|gdocs?)\b", _F), ("list_drive_files", "search_drive_files", "download_drive_file", "create_google_doc", "get_doc_content", "send_file")),
     ("shell", re.compile(r"\b(run|execute|command|terminal|powershell|cmd|bash|shell|install|pip|npm|git|build|compile|"
                          r"pytest|test|script|process|kill|restart|service)\b", _F), ("run_shell_command",)),
     ("code_explore", re.compile(r"\b(code|codebase|source|repo|repository|project|function|class|method|symbol|grep|refactor|where is .{1,40} (?:defined|used)|"
@@ -156,7 +170,12 @@ FAMILIES: List[tuple] = [
                              r"turn (?:it )?(?:up|down)|open\s+(?:chrome|edge|notepad|the app|the file|the folder|calculator|"
                              r"explorer)|launch\s+)\b", _F), ("desktop",)),
     ("pc_screen", re.compile(r"\b(screenshot|screen ?shot|screen capture|capture (?:the|my) screen|what(?:'s| is) on (?:my |the )?screen|"
-                            r"look at (?:my |the )?screen|see my screen|read the screen)\b", _F), ("screenshot", "analyze_image")),
+                            r"look at (?:my |the )?screen|see my screen|read the screen|can you see (?:this|that|it|my)|"
+                            r"what am i (?:looking at|doing|watching)|on my (?:screen|monitor))\b", _F),
+     ("look_at_screen", "screenshot", "analyze_image")),             # V6 H: look_at_screen first (no approval, not kept)
+    # V6 F: room lights (OpenRGB) and fan profiles (FanControl)
+    ("room", re.compile(r"\b(rgb|openrgb|leds?|lights?|lighting|glow|fans?|fan ?(?:speed|curve|profile)|fancontrol|"
+                        r"(?:quiet|silent|performance) mode)\b", _F), ("room_lights", "fan_profile")),
     ("pc_click", re.compile(r"\b(click (?:the|on) [\w ]+ (?:button|link|menu|tab|icon)|press the [\w ]+ button|click [\"'][^\"']+[\"'])\b", _F),
      ("ui_click", "screenshot")),
     ("desktop", re.compile(r"\b(click|double[- ]?click|mouse|cursor|keyboard|type\s+(?:in|into)|press|hotkey|minimi[sz]e|"
@@ -179,12 +198,25 @@ def _text_of(content: Any) -> str:
     return ""
 
 
+HARNESS_NOTE = "[Harness note - internal"
+
+
+def user_words(text: str) -> str:
+    """The user's own words: Lucy appends recalled facts, skills and the clock to the message as a harness note
+    (chat_engine). Routing on that text pulled in random tool families, because the recalled facts change every turn
+    (session 8: 17 -> 23 -> 28 -> 42 tools in a 6-turn chat, each change a full re-read)."""
+    s = str(text or "")
+    i = s.find(HARNESS_NOTE)
+    return s[:i].rstrip() if i >= 0 else s
+
+
 def select_tools(user_text: str, history: Optional[Iterable[dict]] = None,
                  available: Optional[Iterable[str]] = None, history_turns: int = 2) -> List[str]:
     """Names of the tools to show this turn: ALWAYS + the families the user's words (and their last couple of
     messages, so "do it" keeps the context) point at. Order: ALWAYS first, then families in the order above."""
-    text = str(user_text or "")
-    prior = [_text_of(m.get("content")) for m in (history or []) if isinstance(m, dict) and m.get("role") == "user"]
+    text = user_words(str(user_text or ""))             # V6 B2: the user's words, not the harness note
+    prior = [user_words(_text_of(m.get("content"))) for m in (history or [])
+             if isinstance(m, dict) and m.get("role") == "user"]
     context = " ".join([text] + prior[-history_turns:]) if history_turns else text
     names: List[str] = list(ALWAYS)
     for _family, pattern, tools in FAMILIES:

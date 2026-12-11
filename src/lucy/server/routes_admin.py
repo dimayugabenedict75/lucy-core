@@ -252,11 +252,12 @@ async def ui_settings_post(request: Request, _=Depends(_api.verify_api_key)):
 
 @router.post("/api/llm/settings")
 async def llm_settings(request: Request, _ = Depends(_api.verify_api_key)):
-    """Partial update: {model, temperature, reasoning, kv_cache}.
+    """Partial update: {model, temperature, reasoning, kv_cache, flash_attn}.
 
     model     -> unloads the other llama-server, loads this one (background; poll /api/llm/status).
                  Temperature resets to the model's preset (12B 0.7 / 4B 0.5).
-    kv_cache / reasoning -> restart the active model with the new launch flags.
+    kv_cache / reasoning / flash_attn (V6 B3: "off" = fast reading, f16 cache) -> restart the active model with the
+                 new launch flags.
     temperature applies to the next message with no reload.
     """
     body = await request.json()

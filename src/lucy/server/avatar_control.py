@@ -100,6 +100,50 @@ def find_model() -> Optional[Path]:
     return hits[0].parent if hits else None
 
 
+TIMELINE_KEEP = 50
+
+
+def save_timeline(marks: dict, path: Path) -> dict:
+    """V6 D0: one Video opening's steps (epoch ms from the page and the renderer) -> one line in
+    runtime/logs/avatar_timeline.jsonl, as ms since the click (the last TIMELINE_KEEP openings are kept)."""
+    import json
+    clean = {str(k)[:40]: int(v) for k, v in (marks or {}).items() if isinstance(v, (int, float)) and v > 0}
+    if not clean:
+        return {}
+    t0 = clean.get("click", min(clean.values()))
+    row = {"at": time.strftime("%Y-%m-%d %H:%M:%S"),
+           "ms": dict(sorted(((k, v - t0) for k, v in clean.items()), key=lambda x: x[1]))}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        lines = (lines + [json.dumps(row)])[-TIMELINE_KEEP:]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return row
+
+
+_tex_thread: Optional[threading.Thread] = None
+
+
+def phone_textures_in_background(model: Optional[Path]) -> Optional[threading.Thread]:
+    """V6 A1: build the 2048 px texture copies for phones (lucy/avatar_textures.py) without slowing the start; the
+    phone uses the full textures until they exist. Never more than one build at a time."""
+    global _tex_thread
+    if not model or (_tex_thread and _tex_thread.is_alive()):
+        return None
+
+    def run():
+        try:
+            from lucy import avatar_textures
+            avatar_textures.ensure(model)
+        except Exception:                                     # noqa: BLE001 - phones just keep the full textures
+            pass
+    _tex_thread = threading.Thread(target=run, name="avatar-phone-textures", daemon=True)
+    _tex_thread.start()
+    return _tex_thread
+
+
 def problems() -> list[str]:
     """What is missing before the avatar can start, each with the fix."""
     out = []
@@ -195,6 +239,7 @@ class Avatar:
                 self.error = missing[0]
                 return {"running": False, "error": self.error, "problems": missing}
             model = find_model()
+            phone_textures_in_background(model)               # V6 A1: lighter copies for phones (no-op when current)
             cfg = write_config(model)
             self.token, self.secret = secrets.token_hex(24), secrets.token_hex(24)
             env = {**os.environ, "LIVE2D_BRIDGE_TOKEN": self.token, "LIVE2D_BRIDGE_SECRET": self.secret,
@@ -341,9 +386,35 @@ async def apply_tints(tints: dict, clear_first: bool = True) -> int:
     return n
 
 
-async def apply_look(name: str | None, values: dict | None = None, tints: dict | None = None) -> dict:
+def preload_look(name: str | None) -> dict:
+    """V6 D1: a saved look as the renderer puts it on before her first frame: {name, values, tints: [{targets, rgba}]}
+    (targets = art mesh ids or "part:<id>", the same as apply_tints sends). {"name": None} when there is none."""
+    from lucy.avatar_look import clean_tints
+    if not name:
+        return {"name": None}
+    d = looks_store().get(name)
+    tints = [{"targets": _tint_targets(t), "rgba": [*t["rgb"], 1.0]} for t in clean_tints(d.get("tints", {})).values()]
+    vals = {k: float(v) for k, v in (d.get("values") or {}).items() if isinstance(v, (int, float))}
+    return {"name": d.get("name", name), "values": vals, "tints": tints}
+
+
+def preload_default_look(chat_model: str | None) -> dict:
+    """The preload of the chat model's default look (what Video opens with)."""
+    if not chat_model:
+        return {"name": None}
+    try:
+        return preload_look(looks_store().default_for(chat_model))
+    except Exception as e:                                    # noqa: BLE001 - she then opens in the base look
+        log.warning("default look preload for %s failed: %s", chat_model, e)
+        return {"name": None}
+
+
+async def apply_look(name: str | None, values: dict | None = None, tints: dict | None = None,
+                     quiet: bool = False) -> dict:
     """Make a saved look (or the base model when name is None and values empty) her persisted look: the old persisted
-    values and clothing colours are cleared first, so nothing from the previous look is left behind."""
+    values and clothing colours are cleared first, so nothing from the previous look is left behind.
+    quiet (V6 D1): the renderer already wears this look from its first frame (preload) and the bridge was just
+    started (nothing persisted yet): only store the values in the bridge, no clear, no fade, no colour reset."""
     from lucy.avatar_look import look_values
     if not avatar.running():
         return {"ok": False, "error": "Lucy Avatar is not running"}
@@ -351,6 +422,13 @@ async def apply_look(name: str | None, values: dict | None = None, tints: dict |
         d = looks_store().get(name)
         values, tints = d.get("values", {}), d.get("tints", {})
     clean = look_values(values or {}, await bridge_params())
+    if quiet:
+        if clean:
+            r = await avatar.call("POST", "/api/parameters", {"values": clean, "persist": True})
+            if not r.get("ok", True):
+                return {"ok": False, "error": r.get("error", "the bridge refused the look")}
+        _applied_for["look"] = name
+        return {"ok": True, "look": name, "values": len(clean), "tinted_meshes": 0, "quiet": True}
     await avatar.call("POST", "/api/parameters/clear", {"persisted": True, "fade_ms": 250})
     if clean:
         r = await avatar.call("POST", "/api/parameters", {"values": clean, "persist": True})
@@ -361,7 +439,7 @@ async def apply_look(name: str | None, values: dict | None = None, tints: dict |
     return {"ok": True, "look": name, "values": len(clean), "tinted_meshes": meshes}
 
 
-async def apply_default_look(chat_model: str | None, force: bool = False) -> dict | None:
+async def apply_default_look(chat_model: str | None, force: bool = False, quiet: bool = False) -> dict | None:
     """The look the active chat model starts with (4B and 12B can differ: same face, other clothes / hair colour).
     Only does something when the chat model changed since the last time (or force)."""
     if not chat_model or not avatar.running():
@@ -373,7 +451,7 @@ async def apply_default_look(chat_model: str | None, force: bool = False) -> dic
     if not name:
         return None
     try:
-        return await apply_look(name)
+        return await apply_look(name, quiet=quiet)
     except Exception as e:                                    # noqa: BLE001 - a look never blocks a reply
         log.warning("default look %s not applied: %s", name, e)
         return None

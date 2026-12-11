@@ -14,7 +14,8 @@ The short version of how to run, use and look after Lucy. Details live in the ot
 
 - **Lucy 4B**: chatty, human-like, good for conversation, reminders, quick questions and simple tools.
 - **Lucy 12B**: the careful one for coding and multi-step work (reading code, editing files, running tests).
-- Pick the model in Settings > Model. When a game fills the graphics card while the 12B is loaded, Lucy switches to
+- Switch with the Lucy button in the input bar (dark Lucy = 4B, light Lucy = 12B; the sidebar logo shows which one
+  is loaded) or in Settings > Model. When a game fills the graphics card while the 12B is loaded, Lucy switches to
   the 4B and back later (game mode); after a while without chatting both models unload by themselves.
 
 ## Safety modes (Settings > Safety)
@@ -39,8 +40,29 @@ The short version of how to run, use and look after Lucy. Details live in the ot
 | `.\lucy.ps1 db` / `db --fix` | database health / tidy up (fix: with Lucy stopped) |
 | `.\lucy.ps1 disk` | what takes space in `runtime\` |
 | `.\lucy.ps1 evals` | behaviour tests against the running Lucy (switch the model first) |
-| `.\lucy.ps1 test` | the full test suite (about 4 minutes) |
+| `.\lucy.ps1 speed` | how long "Reading..." takes and why (prep, llama, cache, disk); paste the saved file to Claude |
+| `.\lucy.ps1 test` | the full test suite (about 7 minutes) |
 | `.\lucy.ps1 help` | everything else |
+
+## Speed
+
+- **Settings > Model > Reading speed**: Fast (default) reads long chats about 3x faster but needs more GPU memory;
+  Compact uses less. If Fast does not fit, Lucy loads the model in Compact mode and says so in Settings.
+- `.\lucy.ps1 speed` measures how long "Reading..." takes and why.
+
+## Lucy notices (Settings > Awareness)
+
+She can notice what you do on this PC (the app in front, how long, short pauses; never what you type) and speak at
+natural breaks. **Lazy** (default): the model still sleeps when idle and she only speaks while it is awake;
+**Proactive**: the model stays awake so she can speak first. The **Noticing** chip in the header pauses it with one
+click. Details: `docs/AWARENESS.md`.
+
+## Look and feel
+
+- **Themes**: Settings > General > Theme: Circuit, Oilslick (both slowly animated), Glass, Soft light, Clean minimal
+  dark. The choice is kept in Lucy, so the phone and the PC match (`docs/THEMES.md`).
+- **Her avatar**: the Video button opens her Live2D avatar with voice on; Customize changes her outfit and colours,
+  and each chat model has its own default look (`docs/AVATAR.md`). Phones get lighter textures automatically.
 
 ## Looking after her
 
@@ -56,5 +78,5 @@ The short version of how to run, use and look after Lucy. Details live in the ot
 ## More
 
 `docs/NETWORK_AND_LOGIN.md` (sign-in, phone, PIN), `docs/SECRETS.md`, `docs/BACKUP.md`, `docs/TESTING.md`,
-`docs/ARCHITECTURE.md` (how the code fits together), `CLAUDE.md` (rules for changing code), `LUCY_PLAN_V2.md`
-(what was done and why).
+`docs/ARCHITECTURE.md` (how the code fits together), `CLAUDE.md` (rules for changing code),
+`docs/HANDOVER_V6.md` and `docs/LUCY_PLAN_V6.md` (where things stand, what comes next).
