@@ -10,7 +10,7 @@
         // Apply the last theme before first paint (no flash). The real choice is kept in Lucy (same on phone and PC);
         // chat.js loads it right after and updates this copy. "dark" / "light" are the old values (V5 D).
         try { var t = localStorage.getItem('lucy.theme'); t = {dark: 'circuit', light: 'paper'}[t] || t;
-            var bar = {circuit: '#020a18', oilslick: '#050507', glass: '#0b1022', paper: '#f5efe4', minimal: '#111214'};
+            var bar = {circuit: '#020a18', oilslick: '#050507', luxury: '#0c0e13', glass: '#0b1022', paper: '#f5efe4', minimal: '#111214'};
             if (bar[t]) { document.documentElement.setAttribute('data-theme', t);
                 document.querySelector('meta[name="theme-color"]').setAttribute('content', bar[t]); } } catch (e) {}
 
@@ -124,6 +124,7 @@
                     <svg class="ico eye-closed" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10s3.6 6 10 6 10-6 10-6"/><path d="M5 13.5 3.5 16M9.5 15.6 9 18.5M14.5 15.6l.5 2.9M19 13.5l1.5 2.5"/></svg>
                     <span id="noticeChipText">Noticing</span>
                 </button>
+                <span class="live-dot" id="liveDot" title="Sync with your other screens: connecting..." aria-label="Sync: connecting"></span>
                 <span class="status-dot" id="statusDot"></span>
                 <span class="status-text" id="statusText">Connecting...</span>
                 <span class="header-sep" aria-hidden="true"></span>
@@ -174,6 +175,7 @@
         <div class="chat-stage is-empty" id="chatStage">
             <!-- Decorative circuitry. Purely visual: hidden from assistive tech and never catches clicks. -->
             <div class="fx-oil" aria-hidden="true"><span></span><span></span><span></span></div>
+            <div class="fx-lux" aria-hidden="true"></div>
             <div class="fx" aria-hidden="true">
                 <div class="fx-hex"></div>
                 <svg class="fx-corner tl" viewBox="0 0 380 280" aria-hidden="true">
@@ -332,6 +334,7 @@
                 <button class="settings-tab-btn" data-tab="evolve" data-click="switchSettingsTab" data-arg="evolve">Evolve</button>
                 <button class="settings-tab-btn" data-tab="tasks" data-click="switchSettingsTab" data-arg="tasks">Tasks</button>
                 <button class="settings-tab-btn" data-tab="awareness" data-click="switchSettingsTab" data-arg="awareness">Awareness</button>
+                <button class="settings-tab-btn" data-tab="thoughts" data-click="switchSettingsTab" data-arg="thoughts">Thoughts</button>
                 <button class="settings-tab-btn" data-tab="overview" data-click="switchSettingsTab" data-arg="overview">Overview</button>
             </div>
 
@@ -623,6 +626,26 @@
                         <button class="settings-action-btn" data-click="forgetNoticed">Forget what you noticed</button>
                     </div>
                     <div class="llm-status" id="awNow"></div>
+                </div>
+                <div class="settings-panel" id="panel-thoughts">
+                    <div class="llm-status">Lucy's private side-thoughts: short notes simple rules make while you chat (a topic you keep coming back to, a correction, a tool that keeps failing, something you declined). She sees the few that fit your next message as hints, never as facts. They are never spoken or exported, expire after a few days, and stay on this PC.</div>
+                    <div class="settings-toolbar">
+                        <label><input type="checkbox" id="thoughtsPaused" data-change="setThoughtsPaused" data-pass="checked"> Pause (no new thoughts, none in her prompt)</label>
+                        <button class="settings-action-btn" data-click="loadThoughts">Refresh</button>
+                        <button class="settings-action-btn" data-click="clearThoughts">Forget all</button>
+                    </div>
+                    <div class="llm-status" id="thoughtsLevel"></div>
+                    <div class="settings-toolbar">
+                        <label><input type="checkbox" id="moodOn" data-change="setMoodOn" data-pass="checked"> Guess my mood (changes her tone and length only, never facts)</label>
+                        <button class="settings-action-btn" data-click="resetMood">Reset</button>
+                    </div>
+                    <div class="llm-status" id="moodNow"></div>
+                    <div class="settings-table-wrap">
+                        <table class="settings-table">
+                            <thead><tr><th>When</th><th>Kind</th><th>Thought</th><th>Used</th><th></th></tr></thead>
+                            <tbody id="thoughtsBody"></tbody>
+                        </table>
+                    </div>
                 </div>
                 <div class="settings-panel" id="panel-tasks">
                     <div class="llm-status">Tasks run in the background through the same agent as chat, one at a time, within a time / tool-call budget. A task that needs your OK for a risky step waits here until you answer. Lucy can create tasks herself ("keep an eye on...", "every morning..."); one that wants full tools never starts until you press OK.</div>

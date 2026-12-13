@@ -121,7 +121,8 @@ def notice(ctx: Ctx) -> Candidate | None:
         by_type.setdefault(str(e.get("key") or "").split(":")[0], []).append(e)
     mult = {t: learned_multiplier(v, ctx.now) for t, v in by_type.items()}
     pic = svc.picture(ctx.now, breather_min=float(nc.get("breather_minutes", 45)) * mult.get("breather", 1.0),
-                      stretch_min=float(nc.get("stretch_minutes", 110)) * mult.get("stretch", 1.0))
+                      stretch_min=float(nc.get("stretch_minutes", 110)) * mult.get("stretch", 1.0),
+                      stuck_min=float(nc.get("stuck_minutes", 10)) * mult.get("stuck", 1.0))
     if pic is None or not pic.moment:
         return None
     m = pic.moment

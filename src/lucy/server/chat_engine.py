@@ -144,10 +144,70 @@ def _build_messages(session_id: str, user_message: str, image_paths: List[str] =
             messages += [m for m in (facts, skills) if m]
     late_context = [m["content"] for m in (facts, skills) if m] if order == "late" else []
 
-    # Session history (limit to last N messages to avoid context overflow)
-    # Lucy can now speak first, so stored history may hold two assistant messages in a row: repair for the template
-    _hist = _api._get_messages(session_id)
+    # Session history. V7 A: what came before the last compaction is ONE summary message (stable until the next
+    # compaction, so the prompt cache stays valid); after it, the messages word for word. MAX_CONTEXT_MESSAGES is only a
+    # safety ceiling now. Lucy can speak first, so stored history may hold two assistant messages in a row: repaired.
+    _summ = _api._compaction.latest(_api._conn, _api._db_lock, session_id)
+    if _summ:
+        messages.append(_api._compaction.summary_message(_summ))
+    _hist = _api._get_history_after(session_id, _summ["upto_rid"] if _summ else 0)
     messages.extend(_api._proactive.normalize_history(_hist[-_api.MAX_CONTEXT_MESSAGES:], truncated=len(_hist) > _api.MAX_CONTEXT_MESSAGES))
+    if order == "late" and (user_message or "").strip():
+        try:                                        # V7 D: rules note side-thoughts; the relevant ones ride along late
+            _ts = _api._thoughts.get()
+            _ts.observe_user(session_id, user_message)
+            _blk = _ts.block(_ts.relevant(session_id, user_message))
+            if _blk:
+                late_context.append(_blk)
+        except Exception as e:                      # noqa: BLE001 - thoughts are optional
+            _api.logger.warning(f"Thoughts skipped: {e}")
+        try:                                        # V7 E1 / E2: time passed, the room the user chose (one line each)
+            import time as _t
+            from lucy import clock as _clk, presence as _presence
+            _last_here = next((_clk.parse(m.get("timestamp")) for m in reversed(_hist)
+                               if m.get("role") == "user" and m.get("timestamp")), None)
+            _eng = _api._proactive.get_engine() if hasattr(_api._proactive, "get_engine") else None
+            _tn = _presence.time_note(_t.time(), _last_here, float(getattr(_eng, "last_user_ts", 0) or 0) or None)
+            if _tn:
+                late_context.append(_tn)
+            from lucy.room import get_lights
+            _L = get_lights()
+            _rs = _L.settings.load()
+            _rn = _presence.room_note({"scene": _L.current_scene, "scene_by": _L.scene_by, "color": _L.last_color,
+                                       "fan_profile": _rs.get("fan_profile"), "enabled": _rs.get("room_tone", True)},
+                                      _rs.get("tone_map") or {})
+            if _rn:
+                late_context.append(_rn)
+        except Exception as e:                      # noqa: BLE001 - presence is optional
+            _api.logger.warning(f"Presence note skipped: {e}")
+        try:                                        # V7 F: why (on request), mood (tone / length only), dispute check
+            from lucy import consistency as _cons
+            _wn = _cons.why_note(user_message, _cons.why_log().recent(session_id))
+            if _wn:
+                late_context.append(_wn)
+            if _cons.mood_enabled():
+                _guess = _cons.mood().observe(session_id, user_message)
+                if _api._friction.allows("mood"):
+                    _mn = _cons.mood_note(_guess)
+                    if _mn:
+                        late_context.append(_mn)
+                        _api._agent_trace({"event": "mood", "session": session_id, "mood": _guess.get("mood"),
+                                           "confidence": _guess.get("confidence"), "why": _guess.get("why")})
+            if _api._friction.allows("self_check"):
+                _dn = _cons.dispute_note(user_message)
+                if _dn:
+                    late_context.append(_dn)
+                    _api._agent_trace({"event": "self_check", "session": session_id})
+        except Exception as e:                      # noqa: BLE001 - optional
+            _api.logger.warning(f"Consistency notes skipped: {e}")
+        try:                                        # V7 F4: heavy load -> a short, direct answer (never less careful)
+            _fl = _api._friction.level()
+            if _fl["level"] == "high":
+                late_context.append(_api._friction.reply_note())
+                _api._agent_trace({"event": "friction", "session": session_id, "level": "high", "why": _fl["why"],
+                                   "skipped": ["thoughts", "long answer"]})
+        except Exception as e:                      # noqa: BLE001
+            _api.logger.warning(f"Friction check skipped: {e}")
     # The clock goes on the LAST message only, and only when the message is about time (keeps the KV cache valid, avoids noise)
     _note = _api._proactive.now_note() if _api._proactive.wants_clock(user_message) else ""
     if _note:
@@ -459,6 +519,22 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
         yield f"data: {json.dumps({'error': _halt})}\n\n"
         return
     available_tools, _catalog = _api._tools_for_turn(messages, skill_list, session_id)
+    if session_id and any(m.get("_rid") for m in messages):       # V7 A: fold old history before it overflows
+        try:
+            _ctx = int(_api.llm.cfg.get("context_length", 100000))
+            _need = _api._compaction.choose(messages, _api._count_tokens, _api._compaction.fits(
+                _ctx, _api.LUCY_MAX_TOKENS, _api._count_tokens(json.dumps(available_tools)) if available_tools else 0))
+            if _need:
+                yield f"data: {json.dumps({'activity': 'compact'})}\n\n"
+                _cinfo = await _api._compaction.maybe_compact(
+                    messages, session_id=session_id, ctx_tokens=_ctx, reply_tokens=_api.LUCY_MAX_TOKENS,
+                    tools_tokens=_api._count_tokens(json.dumps(available_tools)) if available_tools else 0,
+                    count=_api._count_tokens, complete=_api._proactive_llm_complete, conn=_api._conn,
+                    lock=_api._db_lock, trace=_api._agent_trace)
+                if _cinfo:
+                    yield f"data: {json.dumps({'compacted': {k: _cinfo.get(k) for k in ('messages', 'before', 'after', 'mechanical', 'summary', 'at_rid')}})}\n\n"
+        except Exception as e:                                      # noqa: BLE001 - the loop's pruner still protects
+            _api.logger.warning(f"Compaction skipped: {e}")
     _model_id = str((getattr(_api.llm, "state", None) or {}).get("active", ""))
     if avatar_open:                       # V5 C: the chat model changed (4B <-> 12B)? wear that model's default look
         try:
@@ -507,6 +583,16 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
                 pass
         return res
 
+    def _trace_with_thoughts(ev):                  # V7 D: tool failures / denials become side-thoughts
+        _api._agent_trace(ev)
+        try:
+            _api._thoughts.get().on_trace(ev)
+            if ev.get("event") == "why":            # V7 F1: kept per chat, read back when he asks "why?"
+                from lucy import consistency as _cons
+                _cons.why_log().add(session_id, ev.get("tool"), ev.get("args"), ev.get("reason"))
+        except Exception as e:                      # noqa: BLE001 - never break a turn over a side record
+            _api.logger.debug(f"thoughts / why record skipped: {e}")
+
     agent = _api.AgentLoop(
         brain=_api._BRAIN, tools=available_tools,
         execute=_run_tool,
@@ -514,7 +600,7 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
         cfg=_api.LoopConfig(max_rounds=_api.MAX_TOOL_ROUNDS, max_tokens=_api.LUCY_MAX_TOKENS, tool_timeout=_api.LUCY_TOOL_TIMEOUT,
                        ctx_tokens=int(_api.llm.cfg.get("context_length", 100000)), http_timeout=_api.LUCY_TIMEOUT,
                        plan_tool=not plan_mode),
-        trace=_api._agent_trace, session_id=session_id, tool_catalog=_catalog,
+        trace=_trace_with_thoughts, session_id=session_id, tool_catalog=_catalog,
         on_tools_added=lambda names: _api._note_added_tools(session_id, names),
         gate=_api._safety.get().gate_for(session_id))    # may pause the turn to show an approval card
     # V5 B9: stickers are occasional: none if one of her last few replies in this chat already had one

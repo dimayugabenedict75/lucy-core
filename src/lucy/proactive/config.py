@@ -120,6 +120,7 @@ DEFAULTS: dict[str, Any] = {
         "enabled": True,
         "breather_minutes": 45,            # a focus block at least this long just ended -> a soft transition
         "stretch_minutes": 110,            # a very long block with a short pause in it right now
+        "stuck_minutes": 10,               # V7 E3: same file this long, hopping to the browser and back -> "need a check?"
         "cooldown_minutes": 45,            # between two notices (x the learned factor: ignored ones wait longer)
         "max_per_day": 10,
     },

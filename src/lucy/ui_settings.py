@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 # The themes (V5 D). The old Light / Dark switch is gone: "dark" was Circuit, "light" becomes Soft light.
-THEMES = ("circuit", "oilslick", "glass", "paper", "minimal")
+THEMES = ("circuit", "oilslick", "luxury", "glass", "paper", "minimal")
 DEFAULT_THEME = "circuit"
 _OLD = {"dark": "circuit", "light": "paper"}
 

@@ -109,6 +109,144 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             d.problems.forEach(p => fail('deep link: ' + p));
             await d.page.close();
         }
+        // V7 G2: a long streamed reply is drawn at most ~15 times a second, and the final text is complete
+        {
+            const ls = await open('/');
+            await ls.page.evaluate(() => {          // count every markdown parse, whoever calls it
+                window._mdCalls = 0;
+                const orig = window.renderMarkdown;
+                window.renderMarkdown = (...a) => { window._mdCalls++; return orig(...a); };
+            });
+            await ls.page.fill('#messageInput', 'long stream please');
+            await ls.page.click('#sendButton');
+            await ls.page.waitForFunction(() => !isStreaming, null, {timeout: 15000}).catch(() => {});
+            await ls.page.waitForTimeout(300);
+            const r = await ls.page.evaluate(() => {
+                const rows = [...document.querySelectorAll('.message-row.assistant-message')];
+                const last = rows[rows.length - 1];
+                return {renders: window._mdCalls, end: !!last && last.textContent.includes('THE END'),
+                        lines: last ? (last.textContent.match(/Line \d+:/g) || []).length : 0};
+            });
+            if (!r.end || r.lines !== 600) fail('long stream: final text incomplete ' + JSON.stringify(r));
+            if (r.renders > 60) fail('long stream: rendered ' + r.renders + ' times for 601 chunks (wanted a few)');
+            ls.problems.forEach(p => fail('long stream: ' + p));
+            await ls.page.close();
+        }
+        // V7 C3: two screens: a message sent in page A shows in page B (same chat open) without a reload, and B's
+        // half-typed text stays; the live dot says "in sync"
+        {
+            const b = await open('/?open=s1');
+            await b.page.waitForTimeout(800);
+            await b.page.fill('#messageInput', 'half-typed draft');
+            const dotB = await b.page.$eval('#liveDot', e => e.className);
+            const a = await open('/?open=s1');
+            await a.page.waitForTimeout(500);
+            await a.page.fill('#messageInput', 'sync me');
+            await a.page.click('#sendButton');
+            await b.page.waitForTimeout(2500);
+            const got = await b.page.evaluate(() => ({
+                text: [...document.querySelectorAll('.message-row[data-mid]')].map(r => r.dataset.mid + ':' + r.textContent.trim().slice(0, 40)),
+                draft: document.getElementById('messageInput').value,
+                dot: document.getElementById('liveDot').className}));
+            if (!got.text.some(t => t.startsWith('8:') && t.includes('sent from the phone'))) fail('sync: page B did not get the message: ' + JSON.stringify(got));
+            if (got.draft !== 'half-typed draft') fail('sync: the draft in page B was lost: ' + got.draft);
+            if (!/live/.test(dotB + ' ' + got.dot)) fail('sync: live dot never said live: ' + dotB + ' / ' + got.dot);
+            if (got.text.filter(t => t.startsWith('6:')).length !== 1) fail('sync: old messages were rendered twice: ' + JSON.stringify(got.text));
+            a.problems.forEach(p => fail('sync A: ' + p));
+            b.problems.forEach(p => fail('sync B: ' + p));
+            await a.page.close();
+            await b.page.close();
+        }
+        // V7 C1: drag files anywhere (drop zone shows), drop -> chips, a folder is refused with a note, paste -> chip
+        {
+            const dd = await open('/');
+            const r = await dd.page.evaluate(async () => {
+                const realEntry = DataTransferItem.prototype.webkitGetAsEntry;
+                DataTransferItem.prototype.webkitGetAsEntry = function () {
+                    const f = this.getAsFile();
+                    return f && f.name === 'myfolder' ? {isDirectory: true, name: 'myfolder'} : (realEntry ? realEntry.call(this) : null);
+                };
+                const dt = new DataTransfer();
+                dt.items.add(new File(['hello'], 'notes.txt', {type: 'text/plain'}));
+                dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', {type: 'image/png'}));
+                dt.items.add(new File([''], 'myfolder', {type: ''}));
+                window.dispatchEvent(new DragEvent('dragenter', {dataTransfer: dt, bubbles: true, cancelable: true}));
+                const shown = document.getElementById('dropZone').classList.contains('active');
+                const drop = new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true});
+                window.dispatchEvent(drop);
+                await new Promise(res => setTimeout(res, 300));
+                const hidden = !document.getElementById('dropZone').classList.contains('active');
+                const chips = [...document.querySelectorAll('#filePreviewContainer .file-preview')].map(e => e.dataset.filename);
+                const note = (document.getElementById('dropNote') || {}).textContent || '';
+                const clip = new DataTransfer();
+                clip.items.add(new File([new Uint8Array([1, 2])], 'image.png', {type: 'image/png'}));
+                document.getElementById('messageInput').dispatchEvent(new ClipboardEvent('paste', {clipboardData: clip, bubbles: true, cancelable: true}));
+                await new Promise(res => setTimeout(res, 300));
+                const after = [...document.querySelectorAll('#filePreviewContainer .file-preview')].map(e => e.dataset.filename);
+                return {shown, hidden, prevented: drop.defaultPrevented, chips, note, after};
+            });
+            if (!r.shown || !r.hidden || !r.prevented) fail('drop zone: ' + JSON.stringify(r));
+            if (!(r.chips.includes('notes.txt') && r.chips.includes('shot.png')) || r.chips.includes('myfolder')) fail('drop chips: ' + JSON.stringify(r.chips));
+            if (!/Folders can't be attached \(myfolder\)/.test(r.note)) fail('drop folder note: ' + r.note);
+            if (!r.after.some(n => /^pasted-.*\.png$/.test(n))) fail('paste chip: ' + JSON.stringify(r.after));
+            dd.problems.forEach(p => fail('drag and drop: ' + p));
+            await dd.page.close();
+        }
+        // V7 D4: Settings > Thoughts: hidden until opened, text only as text, Forget sends a DELETE, pause posts
+        {
+            const th = await open('/');
+            const sent = [];
+            th.page.on('request', rq => { if (rq.url().includes('/api/thoughts')) sent.push(rq.method() + ' ' + new URL(rq.url()).pathname); });
+            await th.page.click('[data-click="openSettings"]');
+            await th.page.click('[data-click="switchSettingsTab"][data-arg="thoughts"]');
+            await th.page.waitForTimeout(500);
+            const rows = await th.page.$$eval('#thoughtsBody tr', trs => trs.map(t => ({text: t.textContent, html: t.innerHTML})));
+            if (rows.length !== 1 || !rows[0].text.includes("mentioned 'speed' 3 times <b>bold</b>") || rows[0].html.includes('<b>bold'))
+                fail('thoughts panel rows: ' + JSON.stringify(rows));
+            const lvl = await th.page.$eval('#thoughtsLevel', e => e.textContent);
+            if (!lvl.includes('heavy load')) fail('thoughts panel level: ' + lvl);
+            await th.page.click('#thoughtsBody button');
+            await th.page.click('#thoughtsPaused');
+            await th.page.waitForTimeout(500);
+            if (!sent.includes('DELETE /api/thoughts/7') || !sent.includes('POST /api/thoughts/pause'))
+                fail('thoughts panel requests: ' + JSON.stringify(sent));
+            await th.page.screenshot({path: (process.env.LUCY_SHOT_DIR || require('os').tmpdir()) + '/thoughts.png'});
+            th.problems.forEach(p => fail('thoughts: ' + p));
+            await th.page.close();
+        }
+        // V7 A: "Context compacted" lines (like Claude): a stored one sits right before the message of the turn where it
+        // happened, a click opens the summary (sanitized), a live one appears above the message just sent
+        {
+            const c = await open('/?open=s1');
+            await c.page.waitForTimeout(700);
+            const pos = await c.page.evaluate(() => {
+                const d = document.querySelector('.compact-divider');
+                const n = d && d.nextElementSibling;
+                return d ? {label: d.querySelector('.compact-label').textContent, next: n && n.dataset.mid,
+                            hidden: d.querySelector('.compact-summary').hidden} : null;
+            });
+            if (!pos || pos.next !== '6' || !pos.label.includes('12 earlier messages summarized') || !pos.hidden)
+                fail('compaction line (stored): ' + JSON.stringify(pos));
+            await c.page.click('.compact-label');
+            const sum = await c.page.$eval('.compact-summary', e => ({hidden: e.hidden, text: e.textContent, html: e.innerHTML}));
+            if (sum.hidden || !sum.text.includes('port 47820') || /onerror/i.test(sum.html))
+                fail('compaction summary: ' + JSON.stringify(sum));
+            await c.page.fill('#messageInput', 'long chat now');
+            await c.page.click('#sendButton');
+            await c.page.waitForTimeout(1200);
+            const live = await c.page.evaluate(() => {
+                const ds = [...document.querySelectorAll('.compact-divider')];
+                const d = ds[ds.length - 1];
+                const n = d && d.nextElementSibling;
+                return {count: ds.length, label: d && d.textContent, nextUser: !!(n && n.classList.contains('user-message')),
+                        nextText: n && n.textContent};
+            });
+            if (live.count !== 2 || !live.nextUser || !/long chat now/.test(live.nextText || '') || !/3 earlier messages summarized/.test(live.label || ''))
+                fail('compaction line (live): ' + JSON.stringify(live));
+            await c.page.screenshot({path: (process.env.LUCY_SHOT_DIR || require('os').tmpdir()) + '/compaction.png'});
+            c.problems.forEach(p => fail('compaction: ' + p));
+            await c.page.close();
+        }
         // V5 B4: the Tools / Audit tables fill even when the first answer is slow and empty (server still starting),
         // and reopening Settings on the Safety tab loads them again
         {
@@ -200,9 +338,9 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
         {
             const th = await open('/');
             const themes = await th.page.evaluate(() => THEMES.map(t => t.id));
-            if (JSON.stringify(themes) !== JSON.stringify(['circuit', 'oilslick', 'glass', 'paper', 'minimal'])) fail('themes: ' + themes);
+            if (JSON.stringify(themes) !== JSON.stringify(['circuit', 'oilslick', 'luxury', 'glass', 'paper', 'minimal'])) fail('themes: ' + themes);
             const tiles = await th.page.$$eval('#themeTiles .theme-tile', els => els.map(e => e.dataset.theme));
-            if (tiles.length !== 5) fail('theme tiles: ' + JSON.stringify(tiles));
+            if (tiles.length !== 6) fail('theme tiles: ' + JSON.stringify(tiles));
             for (const t of themes) {
                 const r = await th.page.evaluate(async (t) => {
                     chooseTheme(t);
@@ -218,7 +356,8 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
                     const out = {theme: document.documentElement.getAttribute('data-theme'), text: ratio('--text', '--bg-deep'),
                         muted: ratio('--text-muted', '--bg-deep'), raised: ratio('--text', '--bg-raised'),
                         accent: ratio('--on-accent', '--accent'), fx: getComputedStyle(document.querySelector('.fx')).display,
-                        oil: getComputedStyle(document.querySelector('.fx-oil')).display};
+                        oil: getComputedStyle(document.querySelector('.fx-oil')).display,
+                        lux: getComputedStyle(document.querySelector('.fx-lux')).display};
                     probe.remove();
                     return out;
                 }, t);
@@ -227,6 +366,15 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
                     fail(`theme ${t}: contrast too low ${JSON.stringify(r)}`);
                 if ((t === 'circuit') !== (r.fx !== 'none')) fail(`theme ${t}: circuitry layer ${r.fx}`);
                 if ((t === 'oilslick') !== (r.oil !== 'none')) fail(`theme ${t}: oil layer ${r.oil}`);
+                if ((t === 'luxury') !== (r.lux !== 'none')) fail(`theme ${t}: facet layer ${r.lux}`);
+                if (t === 'luxury' || t === 'oilslick') {                    // V7 C5: screenshots to look at
+                    await th.page.waitForTimeout(1500);
+                    await th.page.screenshot({path: (process.env.LUCY_SHOT_DIR || require('os').tmpdir()) + `/theme-${t}.png`});
+                    await th.page.setViewportSize({width: 390, height: 844});
+                    await th.page.waitForTimeout(400);
+                    await th.page.screenshot({path: (process.env.LUCY_SHOT_DIR || require('os').tmpdir()) + `/theme-${t}-phone.png`});
+                    await th.page.setViewportSize({width: 1280, height: 720});
+                }
                 if (t === 'oilslick') {                                   // V6 A1: the coloured buttons shimmer
                     const sheen = await th.page.evaluate(() => ['#newSessionBtn', '#sendButton'].map(q => {
                         const c = getComputedStyle(document.querySelector(q)); return [q, c.animationName, c.backgroundSize]; }));
@@ -358,7 +506,7 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             const pt = await open('/');
             await pt.page.addScriptTag({url: '/proactive.js'});
             await pt.page.waitForSelector('.lucy-pro.reminder', {timeout: 4000}).catch(() => {});
-            for (const t of ['circuit', 'oilslick', 'glass', 'paper', 'minimal']) {
+            for (const t of ['circuit', 'oilslick', 'luxury', 'glass', 'paper', 'minimal']) {
                 const r = await pt.page.evaluate(async (t) => {
                     applyTheme(t);
                     await new Promise(res => setTimeout(res, 60));
@@ -739,7 +887,18 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             const over = await phone.page.$eval('#avatarChat', e => getComputedStyle(e).position);
             if (over !== 'absolute') fail('phone: the chat panel does not slide over the avatar (' + over + ')');
             if (!(await phone.page.$eval('#avatarBackdrop', e => e.classList.contains('active')))) fail('phone: no backdrop');
-            await phone.page.click('#avatarBackdrop', {position: {x: 20, y: 300}});
+            // V7 C4: the sheet covers only the bottom half; the avatar stage sits in the top half, undimmed
+            const half = await phone.page.evaluate(() => {
+                const s = document.getElementById('avatarChat').getBoundingClientRect();
+                const st = document.querySelector('.avatar-stage').getBoundingClientRect();
+                const m = document.querySelector('.avatar-modal').getBoundingClientRect();
+                return {sheetTop: (s.top - m.top) / m.height, sheetW: s.width / m.width, stageBottom: st.bottom, sheetTopPx: s.top,
+                        stageH: st.height, dim: getComputedStyle(document.getElementById('avatarBackdrop')).backgroundColor};
+            });
+            if (half.sheetTop < 0.4 || half.sheetW < 0.95 || half.stageBottom > half.sheetTopPx + 2 || half.stageH < 200 || !/0\)$|transparent/.test(half.dim))
+                fail('phone: avatar sheet not in the bottom half: ' + JSON.stringify(half));
+            await phone.page.screenshot({path: (process.env.LUCY_SHOT_DIR || require('os').tmpdir()) + '/avatar-phone-chat.png'});
+            await phone.page.click('#avatarBackdrop', {position: {x: 60, y: 200}});
             await phone.page.waitForTimeout(350);
             if (!(await phone.page.$eval('#avatarChat', e => e.classList.contains('collapsed')))) fail('phone: the backdrop did not close it');
             await phone.page.click('#avatarModal .token-modal-close');

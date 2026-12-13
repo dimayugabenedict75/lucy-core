@@ -64,6 +64,24 @@ class ToolError(ValueError):
     """A create / improve / disable request that cannot be done; the message tells the model how to fix it."""
 
 
+def _stem(name: str) -> str:
+    """word_count_v2 / word_counter / word_count -> 'wordcount' (version suffixes and -er/-s endings dropped)."""
+    n = re.sub(r"(_v\d+|_new|_\d+|_copy|_fixed|_alt)+$", "", str(name or "").lower())
+    n = n.replace("_", "")
+    return re.sub(r"(er|s)$", "", n)
+
+
+def duplicate_of(name: str, description: str, tools: dict) -> Optional[str]:
+    """An enabled tool that does the same job: same name stem, or the same description word for word."""
+    desc = " ".join(str(description or "").lower().split())
+    for other, t in (tools or {}).items():
+        if not t.get("enabled", True):
+            continue
+        if _stem(other) == _stem(name) or (desc and " ".join(str(t.get("description") or "").lower().split()) == desc):
+            return other
+    return None
+
+
 def _sha(text: str) -> str:
     return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
 
@@ -206,6 +224,9 @@ class UserTools:
                     raise ToolError(f"{name} is already a built-in tool name; pick another name")
                 if len(data["tools"]) >= MAX_TOOLS:
                     raise ToolError(f"there are already {MAX_TOOLS} user tools; disable or improve one instead")
+                twin = duplicate_of(name, description, data["tools"])
+                if twin:                              # V7 B3: the user's PC had word_count, word_count_v2, word_counter
+                    raise ToolError(f"{twin} already does this (same job); use it, or action=improve on {twin}")
             day = self._day()
             used = int((data.get("daily") or {}).get(day, 0))
             if used >= DAILY_LIMIT:

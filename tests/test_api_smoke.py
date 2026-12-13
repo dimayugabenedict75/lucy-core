@@ -8,7 +8,8 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 from lucy.server import api  # noqa: E402
 
-SKIP = {"/api/doctor", "/api/health/full", "/api/safety/broker", "/logout"}
+# /api/events is an endless stream (V7 C3): calling it here hung the whole test run (session 9, my bug)
+SKIP = {"/api/doctor", "/api/health/full", "/api/safety/broker", "/logout", "/api/events"}
 
 
 def _simple_get_routes():
@@ -24,6 +25,18 @@ ROUTES = _simple_get_routes()
 
 def test_there_are_routes_to_check():
     assert len(ROUTES) >= 25, ROUTES
+
+
+def test_no_endless_stream_is_called():
+    """Every SSE route must be in SKIP (or have "stream" in its path): TestClient waits for it forever."""
+    import pathlib
+    import re
+    src = pathlib.Path(__file__).resolve().parents[1] / "src" / "lucy" / "server"
+    for f in src.glob("routes_*.py"):
+        text = f.read_text(encoding="utf-8")
+        for m in re.finditer(r'@router\.get\("([^"]+)"\)\s*\nasync def \w+\([^)]*\)[^:]*:\s*\n(?:[^\n]*\n){0,6}?[^\n]*text/event-stream', text):
+            p = m.group(1)
+            assert p in SKIP or "stream" in p or "{" in p or "follow" in text[m.start():m.end()], f"{f.name}: {p}"
 
 
 @pytest.mark.parametrize("path", ROUTES)

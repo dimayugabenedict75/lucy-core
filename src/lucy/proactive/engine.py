@@ -290,6 +290,7 @@ class ProactiveEngine:
         self._watch_state["mood_lights"] = now
         try:
             await asyncio.wait_for(asyncio.to_thread(L.load, scenes[want]), timeout=40)
+            L.scene_by = "mood"                        # V7 E2: her own choice: never feeds back into her tone
         except Exception as e:                         # noqa: BLE001 - lights are a nicety
             logger.info("proactive: mood lights skipped: %s", e)
 

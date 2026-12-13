@@ -55,6 +55,10 @@
     --tint-rgb: 120 190 255;
 
     --send-bg: linear-gradient(135deg, #2a9bff 0%, #0c5de0 100%);
+    --user-bubble-bg: linear-gradient(135deg, rgba(40, 130, 255, 0.4), rgba(12, 93, 224, 0.3)), var(--bg-raised);
+    --user-bubble-border: rgb(var(--line-rgb) / 0.65);
+    --user-bubble-shadow: none;
+    --user-bubble-text: var(--text-strong);
     --active-bg: linear-gradient(90deg, rgba(34, 120, 255, 0.46), rgba(34, 120, 255, 0.2));
 
     --log-bg: rgba(0, 6, 18, 0.65);
@@ -850,6 +854,19 @@ button {
     .avatar-chat:not(.collapsed) { right: 0; }
     .avatar-side.collapsed { width: 40px; }
     .avatar-backdrop.active { display: block; position: absolute; inset: 0; z-index: 5; background: rgb(0 0 0 / 0.35); }
+    /* V7 C4 (the user's phone notes): an open panel is a sheet over the BOTTOM half only; she moves into the top half and
+       stays visible, nothing dims her, and a tap on her closes the sheet */
+    .avatar-side:not(.collapsed) {
+        left: 0;
+        right: 0;
+        top: 50%;
+        width: auto;
+        border-radius: 14px 14px 0 0;
+        border-top: 1px solid var(--border);
+        box-shadow: 0 -8px 24px rgb(0 0 0 / 0.45);
+    }
+    .avatar-body:has(.avatar-side:not(.collapsed)) .avatar-left { flex: none; width: 100%; height: 50%; }
+    .avatar-backdrop.active { inset: 0 0 50% 0; background: transparent; }
 
     .token-modal.avatar-modal {
         width: 100vw;
@@ -1747,10 +1764,11 @@ details.tool-group[open] > .tool-group-summary::after { transform: rotate(90deg)
 }
 
 .user-bubble {
-    background: linear-gradient(135deg, rgba(40, 130, 255, 0.4), rgba(12, 93, 224, 0.3)), var(--bg-raised);
-    border: 1px solid rgb(var(--line-rgb) / 0.65);
+    background: var(--user-bubble-bg);
+    border: 1px solid var(--user-bubble-border);
     border-bottom-right-radius: 4px;
-    color: var(--text-strong);
+    box-shadow: var(--user-bubble-shadow);
+    color: var(--user-bubble-text);
 }
 
 
@@ -2820,6 +2838,97 @@ tr.skill-off td:first-child { opacity: 0.55; }
 .auth-session-row { display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 6px 8px; border: 1px solid var(--border-faint); border-radius: 6px; overflow-wrap: anywhere; }
 .auth-session-row.current { border-color: var(--accent); color: var(--text); }
+
+/* V7 C3: the small "in sync" dot in the header */
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); opacity: 0.7; flex: none; }
+.live-dot.live { background: var(--ok); opacity: 0.85; }
+.live-dot.reconnecting { background: var(--warn); }
+.live-dot.offline { background: var(--danger); }
+
+/* V7 C1: drag and drop anywhere on the window */
+.drop-zone {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in srgb, var(--bg, #000) 55%, transparent);
+    pointer-events: none;
+}
+.drop-zone.active { display: flex; }
+.drop-zone-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 36px 56px;
+    border: 2px dashed var(--accent);
+    border-radius: 16px;
+    color: var(--text);
+    font-size: 15px;
+    background: var(--bg-elevated, rgba(0, 0, 0, 0.4));
+}
+.drop-zone-box svg { width: 40px; height: 40px; fill: none; stroke: var(--accent); stroke-width: 1.8;
+    stroke-linecap: round; stroke-linejoin: round; }
+.drop-note {
+    position: fixed;
+    left: 50%;
+    bottom: 110px;
+    transform: translateX(-50%);
+    z-index: 901;
+    padding: 8px 14px;
+    border-radius: 8px;
+    background: var(--bg-elevated, #222);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 13px;
+    opacity: 0;
+    transition: opacity 0.2s;
+    pointer-events: none;
+}
+.drop-note.show { opacity: 1; }
+
+/* V7 A: "Context compacted" line (renderCompactDivider in chat.js) */
+.compact-divider {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin: 14px auto;
+    max-width: 760px;
+    width: 100%;
+}
+.compact-label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    font-size: 12px;
+    cursor: pointer;
+    padding: 2px 0;
+}
+.compact-label::before,
+.compact-label::after {
+    content: "";
+    flex: 1;
+    border-top: 1px dashed var(--border);
+}
+.compact-label:hover,
+.compact-label:focus-visible { color: var(--text); }
+.compact-summary {
+    margin-top: 8px;
+    padding: 8px 12px;
+    border: 1px solid var(--border-faint);
+    border-radius: 8px;
+    font-size: 13px;
+    color: var(--text-soft);
+    width: 100%;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+}
 
 /* "Save to memory?" prompt (renderMemoryPrompt in chat.js) */
 .memory-prompt {

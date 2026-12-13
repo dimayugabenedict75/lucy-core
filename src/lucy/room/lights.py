@@ -30,7 +30,8 @@ log = logging.getLogger("lucy.core.room")
 
 DEFAULTS = {"lights": True, "openrgb_exe": "", "host": "127.0.0.1", "port": 6742, "max_brightness": 100,
             "allow_flashing": False, "mood_link": False, "user_profile": "",
-            "fans": True, "fancontrol_exe": "", "fan_profile": ""}
+            "fans": True, "fancontrol_exe": "", "fan_profile": "",
+            "room_tone": True, "tone_map": {}}       # V7 E2: the room the user chose colours her tone a little
 BACKUP_PROFILE = "Lucy backup"
 FLASHING = re.compile(r"strobe|flash|blink|police|lightning|stroboscop", re.I)
 MIN_CHANGE_S = 0.3                         # no more than ~3 light changes a second (photosensitivity)
@@ -68,6 +69,12 @@ class RoomSettings:
         tmp.write_text(json.dumps(cur, indent=1), encoding="utf-8")
         tmp.replace(self.path)
         return self.load()
+
+
+def _n(name) -> str:
+    """I1: a device / zone / mode / profile name from OpenRGB, as one short clean line (it lands in her prompt)."""
+    from lucy.untrusted import clean_line
+    return clean_line(name, 60)
 
 
 def parse_color(value, max_brightness: int = 100) -> tuple:
@@ -135,6 +142,8 @@ class Lights:
         self._last_change = 0.0
         self._backed_up = False
         self.current_scene = ""
+        self.scene_by = ""                       # V7 E2: "user" (asked / chat) or "mood" (the mood link, her own choice)
+        self.last_color = ""                     # V7 E2: the last colour set on ALL devices
 
     # ------------------------------------------------------------------------------------------ connection
     def _make_client(self, s: dict):
@@ -233,12 +242,12 @@ class Lights:
                 pass
             devs = []
             for i, d in enumerate(c.devices):
-                devs.append({"index": i, "name": d.name, "type": str(getattr(d.type, "name", d.type)),
-                             "modes": [m.name for m in d.modes][:24],
-                             "mode": d.modes[d.active_mode].name if d.modes else "",
-                             "zones": [z.name for z in d.zones], "leds": len(d.leds)})
+                devs.append({"index": i, "name": _n(d.name), "type": _n(getattr(d.type, "name", d.type)),
+                             "modes": [_n(m.name) for m in d.modes][:24],
+                             "mode": _n(d.modes[d.active_mode].name) if d.modes else "",
+                             "zones": [_n(z.name) for z in d.zones], "leds": len(d.leds)})
             try:
-                profiles = [p.name for p in c.profiles]
+                profiles = [_n(p.name) for p in c.profiles]
             except Exception:                                      # noqa: BLE001
                 profiles = []
             return {"devices": devs, "openrgb_profiles": profiles}
@@ -298,7 +307,9 @@ class Lights:
                 done.append(d.name)
             return done
         names = self._call(apply, change=True)
-        self.current_scene = ""
+        self.current_scene, self.scene_by = "", "user"
+        if color is not None and not device and not zone:
+            self.last_color = str(color)
         what = f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}" if rgb is not None else ""
         note = f" ({', '.join(skipped)} cannot do {mode}: plain colour there)" if skipped else ""
         return f"Lights: {(mode + ' ') if mode else ''}{what} on {', '.join(names)}".strip() + note
@@ -314,7 +325,7 @@ class Lights:
                 c.clear()
             return True
         self._call(apply, change=True)
-        self.current_scene = "off"
+        self.current_scene, self.scene_by, self.last_color = "off", "user", ""
         return "Lights off" + (f" on {device}" if device else "") + "."
 
     # ------------------------------------------------------------------------------------------ scenes / profiles
@@ -341,7 +352,7 @@ class Lights:
                 self._call(lambda c: c.save_profile(name))
             except Exception as e:                                 # noqa: BLE001
                 log.warning("lights: scene kept in Lucy, OpenRGB profile not saved: %s", e)
-        self.current_scene = name
+        self.current_scene, self.scene_by = name, "user"
         return f"Scene '{name}' saved and on."
 
     def apply_spec(self, spec: dict) -> None:
@@ -365,7 +376,7 @@ class Lights:
         key = next((k for k in sc if k.lower() == str(name).lower()), None)
         if key:
             self.apply_spec(sc[key]["spec"])
-            self.current_scene = key
+            self.current_scene, self.scene_by = key, "user"
             return f"Scene '{key}' on."
 
         def load_profile(c):
@@ -377,7 +388,7 @@ class Lights:
             c.load_profile(hit)
             return hit
         hit = self._call(load_profile, change=True)
-        self.current_scene = hit
+        self.current_scene, self.scene_by = hit, "user"
         return f"OpenRGB profile '{hit}' on."
 
     def delete(self, name: str) -> str:

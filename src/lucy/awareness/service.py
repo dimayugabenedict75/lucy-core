@@ -84,6 +84,8 @@ class AwarenessService:
         if not text or text.lower().strip(" .") == "unclear":
             return None
         self.timeline.add_note(now, text)
+        from lucy import untrusted as _untrusted                # I1: a web page on the screen is not an instruction
+        _untrusted.mark_screen_text(text)
         return text
 
     async def run(self) -> None:
@@ -119,7 +121,7 @@ class AwarenessService:
             self._task = None
 
     # ---------------------------------------------------------------------------------------------- reading
-    def picture(self, now: Optional[float] = None, **thresholds) -> Optional[U.Picture]:
+    def picture(self, now: Optional[float] = None, **thresholds) -> Optional[U.Picture]:  # breather / stretch / stuck_min
         now = self.clock() if now is None else now
         d = self.settings.load()
         if not d.get("enabled") or self.settings.paused(now, d):

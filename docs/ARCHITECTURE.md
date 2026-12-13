@@ -30,22 +30,29 @@ See `CLAUDE.md` (sealed files, line endings, route auth, escaping, tests) and `d
 - `avatar_wardrobe.py`: The wardrobe: item pictures and exact colour targets for the Customize panel (plan V5 phase C, round 3).
 - `backup.py`: Backups of Lucy's own data (plan item G4). Code lives in git; this is what git does not have:
 - `clock.py`: One clock for the whole harness: this PC's own local date / time / timezone.
+- `consistency.py`: Internal consistency (plan V7 F): the "why" layer, the "Benny" metric, the self-correction loop. Rules only.
 - `dbcare.py`: Care for Lucy's SQLite databases (plan item V5). Nothing here deletes your data.
 - `disk.py`: What takes space in Lucy's runtime/ folder (plan item G6). Reads only; deletes nothing.
 - `doctor.py`: lucy doctor (plan item O1): one command that checks the whole setup and says what to fix.
 - `eval_memory.py`: Eval chats get a throwaway memory (V5 B10).
 - `evals.py`: Behaviour evals (plan item Q1): does Lucy do the right thing, not just does the code work.
+- `friction.py`: Adaptive friction (plan V7 F4): her optional work follows the PC's load.
 - `google_setup.py`: One-time Google sign-in for Lucy.   python -m lucy.google_setup [--status] [--no-browser]
 - `gpu_usage.py`: GPU memory: how much is free and which programs hold it (plan V5 B7, for `.\lucy.ps1 doctor`).
+- `hardware.py`: Real facts about the PC Lucy runs on (plan V7 B2): no guessing.
 - `llama_update.py`: llama.cpp up to date, side by side and measured (plan V5 A6).
 - `paths.py`: Central filesystem locations for Lucy Core.
 - `pc_state.py`: Is the PC busy with something else right now? (plan V3 item E4, the rest of old O5)
 - `ports.py`: Every port Lucy uses, in ONE place (user's block 47820-47829, 2026-12-01). Change a number here, or set the
+- `presence.py`: Presence (plan V7 E): where Lucy is in the user's day and room. One short LATE line each, only when useful.
 - `secret_scan.py`: Find and hide secrets (plan item Y4): API keys, tokens, private keys, passwords in config files.
 - `secret_store.py`: Secrets kept encrypted for your Windows account instead of in plain files (plan item G5).
+- `share_zip.py`: `.\lucy.ps1 share-zip`: the code zip to give Claude (plan V7 G6). Source only, never private state.
 - `skill_guard.py`: Review state for skills and self-written tools (plan item Y6).
 - `speed_report.py`: `.\lucy.ps1 speed`: how long "Reading..." takes, and why (plan V6 phase B0, measuring only).
+- `thoughts.py`: The cognitive thread (plan V7 D): Lucy's private side-thoughts.
 - `ui_settings.py`: Settings of the chat page that follow you from device to device (plan V5 phase D): today the theme.
+- `untrusted.py`: Text from the PC that the user did not type (plan V7 I1): screen notes, window titles, device names.
 - `updater.py`: Safe update with automatic rollback (plan V3 item D5; old plan item O7).
 - `voice_bench.py`: Voice benchmark (plan V5 A1): how fast and how smoothly lucy_audio speaks on THIS PC, with numbers.
 - `winbox.py`: winbox: a Windows Job Object around every program Lucy's code tools start (plan V3 item A2, batch 1).
@@ -176,8 +183,10 @@ See `CLAUDE.md` (sealed files, line endings, route auth, escaping, tests) and `d
 - `server/avatar_control.py`: Lucy Avatar (plan V4 phase 1): start, stop and talk to `lucy_avatar`, the Live2D Bridge built into Lucy Core.
 - `server/avatar_tags.py`: Lucy controls her face (plan V4 phase 2): emotion / gesture tags in her replies, and the prompt that teaches them.
 - `server/chat_engine.py`: The chat engine: prompt building, model calls, tool choice per turn, streaming replies and research mode.
+- `server/compaction.py`: Context compaction for long chats (plan V7 A1-A3).
 - `server/db_migrate.py`: Versioned SQLite upgrades with an automatic backup first, plus a rolling daily backup.
 - `server/embed_manager.py`: Stella embed server lifecycle (port 47823, lucy/ports.py), separate from llm_manager's chat models on purpose:
+- `server/events.py`: Realtime sync between screens (plan V7 C3): the desktop app, the PC browser and the phone see new chats, renames,
 - `server/file_guard.py`: Safe, forgiving file editing for the agent's file tools.
 - `server/game_guard.py`: Game mode for the chat model (plan item O5, user's rule): while the BIG model (12B) is loaded and something else
 - `server/harness_info.py`: Self-knowledge for the agent: an always-accurate map of the harness she is running inside.
@@ -186,6 +195,7 @@ See `CLAUDE.md` (sealed files, line endings, route auth, escaping, tests) and `d
 - `server/llama_check.py`: Facts about the llama.cpp build Lucy launches: version, GPU memory, and whether it still accepts every flag we pass.
 - `server/llm_manager.py`: LLM manager: Lucy 12B (port 47821) / Lucy 4B (port 47822) llama-server lifecycle + settings (lucy/ports.py).
 - `server/llm_stats.py`: Model speed and prompt-cache statistics (plan item V1). llama-server sends a `timings` object with each streamed
+- `server/log_follow.py`: Follow a log file as Server-Sent Events, without a worker thread (plan V7 G1).
 - `server/multistep.py`: Multi-step support for the agent loop: promises, plans and the "do what you said" ladder.
 - `server/netguard.py`: Network and login guard for Lucy Core (see docs/NETWORK_AND_LOGIN.md).
 - `server/pages.py`: HTML page helpers for Lucy Core: Content-Security-Policy, security headers, the login page.
@@ -194,12 +204,14 @@ See `CLAUDE.md` (sealed files, line endings, route auth, escaping, tests) and `d
 - `server/routes_admin.py`: Server control, logs, health, model status/settings/sleep/wake, metrics, doctor, speed stats, disk.
 - `server/routes_avatar.py`: Lucy Avatar routes (plan V4 phase 1).
 - `server/routes_chat.py`: Chat routes: /api/chat (main chat, streaming, uploads, voice), /api/tts, /api/cua and /api/cli.
+- `server/routes_events.py`: V7 C3: GET /api/events - one Server-Sent-Events stream per open page (see server/events.py).
 - `server/routes_extras.py`: MCP servers, persona (reflection, changelog, revert), self-development (proposals, tools, rollback, trace mining).
 - `server/routes_memory.py`: Memory routes: list, view all, edit, archive/unarchive, explain recall, delete, "Save to memory? Yes", and semantic
 - `server/routes_pages.py`: Pages and sign-in: chat page, panels, static files, vendor libraries and fonts, /login, /logout, signed-in devices.
 - `server/routes_safety.py`: Safety layer routes: status, approvals, mode, seal, pause, broker, backups, audit (plan item C1: moved out of
 - `server/routes_sessions.py`: Chat sessions: list, create, open, delete.
 - `server/routes_skills.py`: Skills and connectors (tokens are stored encrypted, see lucy/secret_store.py).
+- `server/routes_thoughts.py`: V7 D4: the Thoughts panel (Settings > Thoughts): her private side-thoughts, hidden unless opened.
 - `server/server.py`: Lucy Core Startup Script.
 - `server/sessions_db.py`: Chat sessions in the database: create, list, read, append, delete, and the automatic session title.
 - `server/speech_pipeline.py`: Voice mode without gaps: the reply's text and its speech run side by side (plan: voice streaming, session 6).
@@ -209,6 +221,7 @@ See `CLAUDE.md` (sealed files, line endings, route auth, escaping, tests) and `d
 - `server/stt.py`: Speech-to-text for the chat UI's microphone button.
 - `server/supervisor.py`: Background watchdog for the model servers: idle unload, crash restart, embed server idle stop.
 - `server/text_tool_calls.py`: Recover tool calls the model wrote as TEXT instead of as a structured `tool_calls` message.
+- `server/timed_lock.py`: V7 G4: measure before fixing. The one SQLite connection sits behind one RLock; a slow holder (a big summary write,
 - `server/tool_rules.py`: Per-tool rules from Settings (plan V3 D3): the `tools:` block of .core/permissions.yaml.
 - `server/tool_sets.py`: One stable tool list per chat (plan V6 phase B2).
 - `server/tts_filter.py`: Keep agent plumbing out of the voice.
@@ -244,6 +257,7 @@ See `CLAUDE.md` (sealed files, line endings, route auth, escaping, tests) and `d
 - `tools/github_tool.py`: github: the GitHub REST API as ONE tool with an `action` (a small model never juggles 30 tools).
 - `tools/google_drive.py`: Google Drive / Docs actions: the work behind the tools in google_workspace.py.
 - `tools/google_workspace.py`: Google Drive / Docs tools. The work is done by google_drive.Toolset; sign-in and API clients live in _google_auth.py.
+- `tools/hardware_info.py`: hardware_info (plan V7 B2): real facts about this PC instead of guesses. Read tier: no approval card.
 - `tools/hf_tool.py`: hf: the Hugging Face Hub (models, datasets, spaces) as ONE tool with an `action`.
 - `tools/hub_admin.py`: hub_admin: the irreversible / far-reaching GitHub and Hugging Face actions, kept apart on purpose.
 - `tools/jobs.py`: Process runner behind the shell tool: timeouts, background jobs, incremental output, kill (whole process tree).

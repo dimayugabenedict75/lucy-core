@@ -154,6 +154,11 @@ FAMILIES: List[tuple] = [
     # --- P5 PC agent: words -> the small set of PC tools (the rest stay one tool_search away) ---
     ("pc_apps", re.compile(r"\b(install|uninstall|upgrade|update)\b.{0,30}\b(app|apps|program|software|package)\b|\bwinget\b|"
                           r"\b(install|uninstall|reinstall)\s+[\w.\-]+", _F), ("winget",)),
+    # V7 B2: hardware questions -> the measuring tool (she used to guess, or run Linux commands that fail on Windows)
+    ("pc_hardware", re.compile(r"\b(cpu|processor|gpu|graphics card|video card|vram|ram|specs?|hardware|"
+                               r"temps?|temperatures?|how hot|overheat\w*|utili[sz]ation|health ?check|"
+                               r"ssd|nvme|hdd|radeon|geforce|ryzen|amd|nvidia)\b", _F),
+     ("hardware_info",)),
     ("pc_service", re.compile(r"\b(service|services|daemon|background service|spooler|print spooler|windows service)\b", _F), ("service",)),
     ("pc_process", re.compile(r"\b(process(?:es)?|task manager|not responding|frozen|hung|hang(?:ing)?|using (?:all )?(?:my )?(?:ram|memory|cpu)|"
                              r"kill|force[- ]?close|end task|close\s+[\w.]+\.exe)\b", _F), ("process",)),

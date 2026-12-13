@@ -144,6 +144,17 @@ def _get_messages(session_id: str) -> list[dict]:
     return [{"role": r["role"], "content": r["content"], "timestamp": r["created_at"]} for r in rows]
 
 
+def _get_history_after(session_id: str, after_rid: int = 0) -> list[dict]:
+    """The chat history for the prompt (V7 A): messages after the last compaction, each marked with its row id
+    (`_rid`) so compaction knows what it folds."""
+    _api._ensure_session(session_id)
+    with _api._db_lock:
+        rows = _api._conn.execute(
+            "SELECT rowid AS rid, role, content, created_at FROM messages WHERE session_id = ? AND rowid > ? "
+            "ORDER BY rowid ASC", (session_id, int(after_rid or 0))).fetchall()
+    return [{"role": r["role"], "content": r["content"], "timestamp": r["created_at"], "_rid": r["rid"]} for r in rows]
+
+
 def _get_messages_full(session_id: str) -> list[dict]:
     """Messages for the web UI: like _get_messages, plus each message's attachments (files, images, stickers)."""
     with _api._db_lock:

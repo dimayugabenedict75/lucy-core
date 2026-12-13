@@ -377,9 +377,82 @@ def check_avatar(ctx):
     return PASS, f"ready: {A.exe_path().name}, model {A.find_model().name}", ""
 
 
+# ---------------------------------------------------------------- V7 I3: the doctor knows V6 / V7
+@_check("Message ids (database step 6)")
+def check_message_ids(ctx):
+    import sqlite3
+    db = ctx["runtime"] / "sessions.sqlite"
+    if not db.exists():
+        return PASS, "no chats yet", ""
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(messages)")]
+        ver = con.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        con.close()
+    if "id" in cols:
+        return PASS, f"permanent message ids (schema {ver})", ""
+    return WARN, f"messages have no id column (schema {ver}): step 6 could not run, so ids can change after a VACUUM", \
+        "Send Claude the table's CREATE statement (see docs/LUCY_PLAN_V7.md, 'Migration 6')"
+
+
+@_check("Context and compaction")
+def check_context(ctx):
+    import json
+    from lucy.server import compaction as C
+    p = ctx["runtime"] / "data" / "llm_models.json"
+    try:
+        n = int(json.loads(p.read_text(encoding="utf-8")).get("context_length") or 0)
+    except (OSError, ValueError):
+        n = 0
+    if not n:
+        return PASS, "default context (llm_manager DEFAULT_MODELS_CFG)", ""
+    room = C.fits(n, 4096, 6000)
+    msg = f"-c {n}: about {room:,} tokens of chat fit before old messages are folded into the summary"
+    if n < 16384:
+        return WARN, msg, "a small -c means frequent compaction; Settings > Model"
+    return PASS, msg, ""
+
+
+@_check("Room (lights, fans)")
+def check_room(ctx):
+    from importlib.util import find_spec
+    from lucy.room import fans, lights
+    notes = []
+    if find_spec("openrgb") is None:
+        notes.append("openrgb-python not installed (lights off)")
+    elif not lights.find_exe(""):
+        notes.append("OpenRGB not found")
+    if not fans.find_exe(""):
+        notes.append("FanControl not found (fan profiles off)")
+    return (WARN, "; ".join(notes), "docs/ROOM.md") if notes else (PASS, "OpenRGB and FanControl found", "")
+
+
+@_check("Awareness and thoughts")
+def check_awareness(ctx):
+    import json
+    data = ctx["runtime"] / "data"
+    try:
+        aw = json.loads((data / "awareness.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        aw = {}
+    parts = [f"noticing {'on' if aw.get('enabled', True) else 'off'}", f"screen: {aw.get('screen', 'on demand')}"]
+    try:
+        th = json.loads((data / "thoughts.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        th = {}
+    parts.append("thoughts paused" if th.get("paused") else "thoughts on")
+    try:
+        cons = json.loads((data / "consistency.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cons = {}
+    parts.append("mood guess " + ("on" if cons.get("mood", True) else "off"))
+    return PASS, ", ".join(parts), ""
+
+
 CHECKS = [check_python, check_packages, check_key, check_bind, check_core, check_models, check_permissions,
           check_seal, check_audit, check_skills, check_pin, check_secrets, check_backups, check_disk, check_logs, check_databases, check_extras,
-          check_sandbox, check_gpu, check_voice, check_avatar]
+          check_sandbox, check_gpu, check_voice, check_avatar, check_message_ids, check_context, check_room, check_awareness]
 
 
 def run_all(checks=None) -> list[dict]:

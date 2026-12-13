@@ -132,8 +132,37 @@ class Picture:
     screen: str = ""                  # V6 H: her last one-line description of the screen (watch mode)
 
 
+def _file_of(title: str) -> str:
+    """The file part of an editor title ("api.py - Lucy_Core - Visual Studio Code" -> "api.py")."""
+    return str(title or "").split(" - ")[0].strip().lstrip("● *").strip()
+
+
+def stuck(segs: list, now: float, minutes: float = 10, min_hops: int = 4) -> Optional[dict]:
+    """V7 E3: the same file in an editor for `minutes`, with at least `min_hops` trips away (browser, docs, a terminal
+    title change does not count) and back, and still working: "stuck" rather than "in flow". Needs window titles."""
+    win = now - minutes * 60
+    rec = [s for s in segs if s["end"] >= win]
+    code = [s for s in rec if s.get("category") == "coding" and _file_of(s.get("title", ""))]
+    if not code or now - code[-1]["end"] > 90:
+        return None                                   # not in the editor right now
+    files = {_file_of(s["title"]) for s in code}
+    if len(files) != 1 or code[0]["start"] > win + 90:
+        return None                                   # other files too, or not that long yet
+    cats = [("code" if s.get("category") == "coding" else "away") for s in rec
+            if s.get("category") not in ("media", "game", "private", "lucy")]
+    hops = sum(1 for a, b in zip(cats, cats[1:]) if a == "away" and b == "code")
+    active = sum(float(s.get("active_s", 0)) for s in rec)
+    if hops < min_hops or active < minutes * 60 * 0.3:
+        return None
+    f = files.pop()
+    mins = round((now - code[0]["start"]) / 60)
+    return {"type": "stuck", "key": f"stuck:{f}:{int(code[0]['start'] // 600)}",
+            "facts": {"file": f, "minutes": mins, "hops": hops, "project": project_of(code[-1].get("title", ""))},
+            "why": f"{mins} min on {f}, back and forth to the browser {hops} times"}
+
+
 def read(segs: list, now: float, *, idle_s: float = 0.0, fullscreen: str = "",
-         breather_min: float = 45, stretch_min: float = 110) -> Picture:
+         breather_min: float = 45, stretch_min: float = 110, stuck_min: float = 10) -> Picture:
     """The picture right now and the moment to speak at, if any (see the module text)."""
     recent = [s for s in segs if s["end"] >= now - 600]
     span = max(1.0, min(600.0, now - (recent[0]["start"] if recent else now)))
@@ -184,6 +213,8 @@ def read(segs: list, now: float, *, idle_s: float = 0.0, fullscreen: str = "",
                       "facts": {"block_minutes": round(current.minutes), "block_category": current.category,
                                 "project": current.project},
                       "why": f"{round(current.minutes)} min of {current.category} with a short pause right now"}
+    elif stuck_min and idle_s < 120:
+        pic.moment = stuck(segs, now, stuck_min)      # V7 E3 (flow / gaming / away already returned above)
     return pic
 
 

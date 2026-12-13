@@ -21,6 +21,7 @@
     voice-bench [--quick|--attach] measure the voice: speed, first-sound time, stutters (voice mode off first; V5 A1)
     llama [status|fetch|bench|use TAG|rollback|speed]  newer llama.cpp side by side, measured (V5 A6)
     audio [build|status]          rebuild the voice server (lucy_audio, C++) after a code change (V5 A2)
+    share-zip                     the code zip for Claude: source only, never runtime/ or secrets (V7 G6)
 """
 from __future__ import annotations
 
@@ -74,6 +75,9 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "disk":
         from lucy import disk
         return disk.main(rest)
+    if cmd == "share-zip":
+        from lucy import share_zip
+        return share_zip.main(rest)
     if cmd == "db":
         from lucy import dbcare
         return dbcare.main(rest)

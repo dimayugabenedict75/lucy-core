@@ -170,11 +170,13 @@ def test_parameters_are_built_forgivingly():
     assert UT.build_parameters(js)["required"] == []
 
 
-def test_the_user_tool_tool_runs_through_the_safety_layer_without_a_card(ut_world):
+def test_creating_a_user_tool_always_asks_the_user(ut_world):
+    """V7 B3 (the user's rule, session 9): she or the user proposes a tool, the USER approves, then she builds it."""
     env, m, reg, _ = ut_world
     from lucy.tools import user_tool
     d = env.layer.decide("user_tool", user_tool.TIER, {"action": "create"}, "s1")
-    assert d.action == "auto"                                         # autonomous lane: no card in the default mode
+    assert d.action == "ask" and not d.can_always_allow                # every creation, every mode
+    assert env.layer.decide("user_tool", user_tool.TIER, {"action": "improve"}, "s1").action == "auto"
     assert env.layer.decide("user_tool", user_tool.TIER, {"action": "list"}, "s1").tier == "read"
     d = env.layer.decide("word_count", "exec", {"text": "x"}, "s1")
     assert d.action == "ask"                                          # a new user tool asks until the user promotes it
@@ -738,7 +740,7 @@ def test_lucy_writes_a_tool_and_uses_it_in_the_same_turn(loop_world):
               answer=lambda c: "approve")
     assert r.ran == ["user_tool", "word_count"]
     assert r.tool_msgs(1)[0].startswith("Created word_count v1: tests passed")
-    assert len(r.cards) == 1 and r.cards[0]["tool"] == "word_count"               # user_tool itself: no card
+    assert [c["tool"] for c in r.cards] == ["user_tool", "word_count"]   # V7 B3: creating asks; the new tool asks too
     assert r.tool_msgs(2)[-1].startswith("3") and "probation" in r.tool_msgs(2)[-1]
     assert "word_count" in [t["function"]["name"] for t in r.requests[2]["tools"]]
     assert r.text.endswith("It has 3 words.")
@@ -747,7 +749,8 @@ def test_lucy_writes_a_tool_and_uses_it_in_the_same_turn(loop_world):
 def test_a_denied_user_tool_is_a_result_and_failing_tests_are_reported(loop_world):
     bad = dict(CREATE, tests="assert run({'text': 'a b'}) == '5'")
     r = drive(loop_world, [CALL("user_tool", bad), CALL("user_tool", CREATE), CALL("word_count", {"text": "x"}),
-                      ANS("You did not allow it.")], answer=lambda c: "deny")
+                      ANS("You did not allow it.")],
+              answer=lambda c: "approve" if c["tool"] == "user_tool" else "deny")     # V7 B3: creation approved
     first = r.tool_msgs(1)[0]
     assert first.startswith("Error: tests failed, nothing changed") and "AssertionError" in first
     assert "DENIED" in r.tool_msgs(3)[-1] and r.text.endswith("You did not allow it.")

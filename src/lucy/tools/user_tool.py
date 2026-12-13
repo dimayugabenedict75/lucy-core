@@ -12,7 +12,9 @@ SCHEMA = {
     "function": {
         "name": "user_tool",
         "description": ("Create, improve, list or disable your own small Python tools (code + tests, run in a sandbox). "
-                        "Use it when no existing tool can do a pure calculation / text / file job you need again."),
+                        "Use it when no existing tool can do a pure calculation / text / file job you need again. "
+                        "Creating a new tool always asks the user (an approval card): propose it in one sentence "
+                        "first (what it does, why it saves work), and build it once they agree."),
         "parameters": {
             "type": "object",
             "properties": {

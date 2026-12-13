@@ -43,6 +43,7 @@ async def create_session(_: bool = Depends(_api.verify_api_key)):
             (now, session_id),
         )
         _api._conn.commit()
+    _api._events.bus.publish("session_created", session=session_id)            # V7 C3
     return {"session_id": session_id, "title": "New Session", "message_count": 0, "updated_at": now}
 
 
@@ -58,7 +59,9 @@ async def import_session(request: Request, _: bool = Depends(_api.verify_api_key
         raise HTTPException(status_code=413, detail="file is larger than 20 MB")
     try:
         data = _json.loads(raw.decode("utf-8-sig"))
-        return _api._import_session(data)
+        out = _api._import_session(data)
+        _api._events.bus.publish("session_created", session=(out or {}).get("session_id"))   # V7 C3
+        return out
     except (ValueError, UnicodeDecodeError) as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -79,6 +82,7 @@ async def update_session(session_id: str, request: Request, _: bool = Depends(_a
         raise HTTPException(status_code=422, detail=str(e))
     if not ok:
         raise HTTPException(status_code=404, detail="Session not found")
+    _api._events.bus.publish("session_changed", session=session_id)            # V7 C3
     return {"ok": True, "session_id": session_id}
 
 
@@ -98,13 +102,19 @@ async def get_session(session_id: str, request: Request, _: bool = Depends(_api.
     headers = {"ETag": etag, "Cache-Control": "private, no-cache"}      # no-cache = always revalidate (cheap)
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
-    return JSONResponse({"session_id": session_id, "title": meta["title"], "messages": _api._get_messages_full(session_id)},
-                        headers=headers)
+    try:                                         # V7 A: where the chat was compacted (the UI draws a line there)
+        comp = [{k: c[k] for k in ("at_rid", "messages", "summary", "mechanical", "created_at")}
+                for c in _api._compaction.history(_api._conn, _api._db_lock, session_id)]
+    except Exception:                            # noqa: BLE001 - a missing summary table never hides the chat
+        comp = []
+    return JSONResponse({"session_id": session_id, "title": meta["title"], "messages": _api._get_messages_full(session_id),
+                         "compactions": comp}, headers=headers)
 
 
 @router.delete("/api/sessions/{session_id}")
 async def delete_session(session_id: str, _: bool = Depends(_api.verify_api_key)):
     """Deletes a session."""
     if _api._delete_session_db(session_id):
+        _api._events.bus.publish("session_deleted", session=session_id)        # V7 C3
         return {"status": "deleted", "session_id": session_id}
     raise HTTPException(status_code=404, detail="Session not found")

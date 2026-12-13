@@ -1,6 +1,7 @@
 # Working on Lucy Core (read before changing code)
 
-Rules for any coding session (Claude or human). The full roadmap and history: `LUCY_PLAN_V2.md` (project file).
+Rules for any coding session (Claude or human). Where things stand: `docs/HANDOVER_V8.md`; V7's plan and log:
+`docs/LUCY_PLAN_V7.md` (the V8 plan is written at the start of V8; older plans in `docs/` are history).
 
 ## Never
 - Paste, print or commit secrets: `runtime/` (incl. `runtime/secrets/`), `.env`, `google_client_secret.json`,
@@ -37,7 +38,15 @@ Rules for any coding session (Claude or human). The full roadmap and history: `L
   `renderMarkdown()` (always DOMPurify). No inline `on*=""` handlers (CSP `script-src-attr 'none'`): use
   `data-click` + `UI_ACTIONS` in chat.js, or `addEventListener`. Nothing loaded from other sites.
 - Untrusted text (web, MCP, Drive, GitHub, Downloads) is framed by `safety/taint.py`; add new attack strings to
-  `tests/injection_corpus.py`.
+  `tests/injection_corpus.py`. Text from the PC the user did not type (screen notes, window titles, device names, her
+  self-started task goals) goes through `lucy/untrusted.py` (V7 I1): one clean line, marked `[seen]` in prompts,
+  screen text into the shared injection pool.
+- Anything new that rides in the prompt goes LATE (on the user's message, like facts, skills and V7 D's side-thoughts)
+  or at a fixed point (V7 A's compaction summary), never in the stable start (prompt cache, V6 B2).
+- An endless stream (SSE) route must be in `tests/test_api_smoke.py` SKIP (V7: `/api/events` hung the whole run).
+- Send Claude code with `.\lucy.ps1 share-zip` (source only; V7 G6), never a zip of the whole folder.
+- Long-running streams (SSE) are async generators that check `request.is_disconnected()` (`server/log_follow.py`,
+  `proactive/web.py`); never a sync generator with `time.sleep` (V7 G1: it leaked a pool thread per viewer).
 - Tool results pass `lucy/secret_scan.mask()` before the model sees them.
 
 ## Commands

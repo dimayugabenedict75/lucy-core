@@ -70,13 +70,12 @@ async def _h_fan_profile(args, ctx):
 _LIGHTS = {"type": "function", "function": {
     "name": "room_lights",
     "description": (
-        "Control the room's RGB lighting through OpenRGB (every device and zone it knows). status = devices, their "
-        "modes and zones, your scenes and the OpenRGB profiles. set = a colour (#rrggbb or a name) and/or a mode "
-        "(e.g. Breathing, Rainbow Wave) on all devices or one device / zone, with optional brightness 0-100. off = "
-        "lights off. save = make one of YOUR OWN scenes that portrays what you want (colours per device / zone, "
-        "modes) and turn it on. load = one of your scenes or an OpenRGB profile by name. list, delete (your scenes). "
-        "restore = the user's own lighting back. Use it when they ask, or when it fits your mood; keep it gentle. "
-        "If it fails, tell the user the exact error text (it says what to fix)."),
+        "The room's RGB lighting through OpenRGB. status = devices, modes, zones, your scenes, OpenRGB profiles. "
+        "set = a colour (#rrggbb or a name) and/or a mode (Breathing, Rainbow Wave...) on all devices or one "
+        "device / zone, brightness 0-100. off = lights off. save = your OWN scene (colours / modes per device or "
+        "zone), turned on. load = your scene or an OpenRGB profile. list, delete (your scenes). restore = the "
+        "user's own lighting back. Use it when asked or when it fits your mood; keep it gentle. If it fails, tell "
+        "the user the exact error text."),
     "parameters": {"type": "object", "properties": {
         "action": {"type": "string", "enum": ["status", "set", "off", "save", "load", "list", "delete", "restore"]},
         "color": {"type": "string", "description": "set: #rrggbb or a name (warm white, purple, amber...)"},

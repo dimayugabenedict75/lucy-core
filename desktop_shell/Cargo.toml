@@ -1,0 +1,14 @@
+[package]
+name = "lucy_shell"
+version = "0.1.0"
+edition = "2021"
+description = "Lucy Core desktop shell PROTOTYPE (plan V7 C2): the chat page in a WebView2 window, built on wry + tao (the engine Tauri uses; the same versions Lucy Avatar already builds). Electron stays the real app until this passes the checklist in README.md."
+
+[dependencies]
+tao = "0.30"
+wry = { version = "0.47", features = ["devtools"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

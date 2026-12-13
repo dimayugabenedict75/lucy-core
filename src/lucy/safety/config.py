@@ -22,9 +22,12 @@ MODE_LABELS = {
     "ask_every_time": "Ask every time",
     "ask_for_risky": "Ask for risky",
     "auto_in_allowed": "Auto within allowed folders",
-    "full_auto": "Full auto",
+    "full_auto": "Full auto (only hard rules ask)",
 }
 DEFAULT_MODE = "ask_for_risky"
+# I1 (plan V7): tools whose results are ALWAYS untrusted, whatever permissions.yaml lists (its list replaces the
+# default one). look_at_screen describes whatever is on the screen: a web page there can say "run ...".
+ALWAYS_UNTRUSTED_TOOLS = ("look_at_screen",)
 
 # Whole-drive rules (P5). A drive letter not listed gets `other` (a new F:, a USB stick). Profiles:
 #   off      not part of Lucy's reach (reading asks, changes ask)
@@ -235,7 +238,8 @@ def load(path: Path | None, *, root: Path, safe_root: Path, runtime: Path, home:
         allow_hosts=[str(h).lower() for h in net.get("allow_hosts") or []],
         deny_hosts=[str(h).lower() for h in net.get("deny_hosts") or []],
         tool_overrides=overrides,
-        untrusted_tools=[str(t) for t in unt.get("tools") or []], untrusted_paths=paths(unt.get("paths")),
+        untrusted_tools=list(dict.fromkeys([str(t) for t in unt.get("tools") or []] + list(ALWAYS_UNTRUSTED_TOOLS))),
+        untrusted_paths=paths(unt.get("paths")),
         max_file_bytes=int(float(bk.get("max_file_mb", 50)) * 1024 * 1024),
         max_total_bytes=int(float(bk.get("max_total_mb", 2048)) * 1024 * 1024),
         problems=problems)

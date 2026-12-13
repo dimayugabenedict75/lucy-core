@@ -614,3 +614,5 @@ lucy_avatar_src.zip (the user attaches the 2wintails model zip again).
   Now: a running OpenRGB is found by its process (and an open OpenRGB with its server off gets a clear message instead
   of a second copy), PATH, winget's package folder, C:/D:/Downloads folders; a failed headless start says so;
   `.\lucy.ps1 room` prints what Lucy finds and the exact error. The user's RGB: GPU + motherboard ARGB headers.
+- **Last V6 fix** (user: 1743 passed, 1 failed): room_lights' description was 702 characters (limit 700, small models
+  read all of it) -> 544. **V6 closed.** Open, moved to V7: D2 (faster avatar start), git slimming, old docs.

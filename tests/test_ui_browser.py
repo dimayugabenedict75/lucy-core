@@ -38,10 +38,14 @@ TIMES: dict = {}                                  # V4 phase 2: when the reply's
 CHAT_HITS = {"query": "drivers", "mode": "fts", "results": [
     {"session_id": "s1", "title": "GPU talk", "mid": 7, "role": "assistant", "date": "2026-11-30 10:00:00",
      "snippet": "the NVIDIA [[drivers]] crashed <b>again</b>"}]}
+SYNC_EVENTS: list = []                         # V7 C3: what the stub /api/events sends
 SESSION_S1 = {"title": "GPU talk", "messages": [
     {"id": 6, "role": "user", "content": "my screen froze", "timestamp": "2026-11-30 09:59:00", "attachments": []},
     {"id": 7, "role": "assistant", "content": "the NVIDIA drivers crashed again", "timestamp": "2026-11-30 10:00:00",
-     "attachments": []}]}
+     "attachments": []}],
+    # V7 A: compacted before message 6; the summary carries a hostile tag (must be sanitized)
+    "compactions": [{"at_rid": 6, "messages": 12, "mechanical": False, "created_at": "2026-11-30 09:59:00",
+                     "summary": "- The user picked port 47820.\n- <img src=x onerror=alert(1)> stays text"}]}
 MEM_ALL = {"active": [{"id": 5, "text": "Benny's build server is Gremlin", "category": "fact", "importance": 3,
                        "source": "agent"}], "archived": [], "vectors": {"mode": "tfidf", "have": 0, "total": 1}}
 MEM_REVIEW = {"count": 1, "items": [dict(MEM_ALL["active"][0], queued="2026-11-30 10:01:00", session_id="s1",
@@ -157,6 +161,30 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
+        if path == "/api/events":                     # V7 C3: a stub event stream; "sync me" in a chat pushes one
+            import time as _t
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            try:
+                self.wfile.write(b"retry: 1000\n\n: hello\n\n")
+                self.wfile.flush()
+                sent, t0 = 0, _t.monotonic()
+                while _t.monotonic() - t0 < 6:
+                    while sent < len(SYNC_EVENTS):
+                        self.wfile.write(f"id: t-{sent + 1}\ndata: {json.dumps(SYNC_EVENTS[sent])}\n\n".encode())
+                        self.wfile.flush()
+                        sent += 1
+                    _t.sleep(0.1)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
+        if path == "/api/sessions/s1" and SYNC_EVENTS:                  # the message added on the other screen
+            extra = {"id": 8, "role": "user", "content": "sent from the phone", "timestamp": "2026-11-30 10:01:00",
+                     "attachments": []}
+            return self._send(json.dumps(dict(SESSION_S1, messages=SESSION_S1["messages"] + [extra])).encode(),
+                              "application/json")
         html = {"/": "chat.html", "/health-panel": "health.html", "/memory-panel": "memory.html"}
         if path in html:
             return self._send(_page(html[path]).encode(), "text/html; charset=utf-8", csp=True)
@@ -214,6 +242,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                  "/api/sessions": SESSION_LIST, "/api/safety/tools": TOOLS, "/api/safety/audit": AUDIT,
                  "/api/search/chats": CHAT_HITS, "/api/sessions/s1": SESSION_S1, "/api/memory/all": MEM_ALL,
                  "/api/memory/review": MEM_REVIEW, "/api/memory/health": MEM_HEALTH,
+                 "/api/thoughts": {"paused": False, "level": {"level": "high", "why": ["a full-screen game is running"]},
+                                   "items": [{"id": 7, "created": 1765600000, "kind": "observation", "uses": 2,
+                                              "text": "Benny has mentioned 'speed' 3 times <b>bold</b>"}]},
                  "/api/avatar/looks": LOOKS,
                  "/api/skills": {"skills": [{"id": 1, "name": "Web search", "trigger": "search, look up",
                                              "source": "imported", "enabled": True},
@@ -273,6 +304,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if self.path.split("?")[0] == "/api/chat":                             # a reply with a face tag and a voice chunk
             n = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(n)
+            if b"long stream please" in raw:           # V7 G2: 600 chunks, ~24K characters
+                chunks = [{"content": f"Line {i}: " + "word " * 7 + ("\n\n" if i % 10 == 9 else " ")} for i in range(600)]
+                body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + 'data: {"content": "THE END"}\n\ndata: [DONE]\n\n'
+                return self._send(body.encode(), "text/event-stream")
+            if b"sync me" in raw:                     # V7 C3: the server tells every OTHER screen about the new message
+                SYNC_EVENTS.append({"type": "message_added", "session": "s1", "message": 8, "role": "user"})
+                SYNC_EVENTS.append({"type": "session_changed", "session": "s1"})
+                body = 'data: {"content": "Got it."}\n\ndata: [DONE]\n\n'
+                return self._send(body.encode(), "text/event-stream")
             if b"slow reply" in raw:          # V6: a reply that is NOT done yet (text + an approval card, then a pause)
                 import time as _t
                 self.send_response(200)
@@ -289,6 +329,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                  b'data: {"content": " Done."}\n\ndata: [DONE]\n\n')
                 self.wfile.flush()
                 return
+            if b"long chat now" in raw:          # V7 A: the server folded old messages before this reply
+                events = [{"activity": "compact"}, {"compacted": {"messages": 3, "summary": "- folded", "mechanical": False,
+                                                                 "at_rid": 99}}, {"content": "Still here."}]
+                body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+                return self._send(body.encode(), "text/event-stream")
             import base64 as _b64                                             # V5 A2: the voice chunk inline
             events = [{"content": "That is wonderful! "}, {"avatar_act": {"emotion": "joy", "seconds": 6}},
                       {"pcm": _b64.b64encode(_loud_pcm(800)).decode()}, {"content": "Well done."}]

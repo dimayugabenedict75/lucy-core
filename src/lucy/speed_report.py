@@ -168,11 +168,68 @@ def _read_from(p: Path, at: int) -> str:
         return ""
 
 
-def report(label: str, rows: list, log: Optional[dict], note: str = "") -> list:
+def honesty_rows(trace: Path, last: int = 200) -> dict:
+    """V7 B1 / B4 numbers from the last `last` turns of the trace: claims caught, hardware guesses caught, and how much
+    she says before her first tool call (per model)."""
+    out = {"turns": 0, "claims": 0, "hardware": 0, "models": {}}
+    try:
+        with open(trace, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 6_000_000))
+            lines = f.read().decode("utf-8", "ignore").splitlines()
+    except OSError:
+        return out
+    evs = []
+    for ln in lines:
+        try:
+            ev = json.loads(ln)
+        except ValueError:
+            continue
+        if ev.get("event") in ("narration", "unbacked_claim", "hardware_nudge"):
+            evs.append(ev)
+    every = [i for i, e in enumerate(evs) if e["event"] == "narration"]
+    turns = every[-last:]
+    if not turns:
+        return out
+    start = every[len(every) - len(turns) - 1] + 1 if len(every) > len(turns) else 0   # the events of the first turn too
+    for e in evs[start:]:
+        if e["event"] == "unbacked_claim":
+            out["claims"] += 1
+        elif e["event"] == "hardware_nudge":
+            out["hardware"] += 1
+    for i in turns:
+        e = evs[i]
+        m = out["models"].setdefault(str(e.get("model") or "?"), {"turns": 0, "words": 0, "tool_turns": 0, "before": 0})
+        m["turns"] += 1
+        m["words"] += int(e.get("words") or 0)
+        if e.get("words_before_tool") is not None:
+            m["tool_turns"] += 1
+            m["before"] += int(e["words_before_tool"])
+    out["turns"] = len(turns)
+    return out
+
+
+def honesty_lines(h: dict) -> list:
+    if not h.get("turns"):
+        return ["- No turns with these numbers yet (they are logged from V7 on)."]
+    md = [f"- Last {h['turns']} turns: {h['claims']} claim(s) of an action without its tool result were caught, "
+          f"{h['hardware']} hardware answer(s) given without measuring were sent back to measure."]
+    for name, m in sorted(h["models"].items()):
+        avg = round(m["words"] / max(1, m["turns"]))
+        before = f", {round(m['before'] / m['tool_turns'])} words before the first tool call" if m["tool_turns"] else ""
+        md.append(f"- {name}: {m['turns']} turns, {avg} words per reply on average{before} "
+                  f"({m['tool_turns']} turns used tools)")
+    return md
+
+
+def report(label: str, rows: list, log: Optional[dict], note: str = "", honesty: Optional[dict] = None) -> list:
     md = [f"# Lucy reading speed {time.strftime('%Y-%m-%d %H:%M')}", "", f"model: {label}", ""]
     if note:
         md += [note, ""]
-    md += ["## Findings", ""] + summary(rows) + ["", "## Every model call", ""] + table(rows)
+    md += ["## Findings", ""] + summary(rows)
+    if honesty is not None:
+        md += ["", "## Honesty and narration (V7 B1 / B4)", ""] + honesty_lines(honesty)
+    md += ["", "## Every model call", ""] + table(rows)
     if log:
         md += ["", "## llama-server", "",
                f"- \"forcing full prompt re-processing\" during this run: {log['reprocess']} time(s)",
@@ -207,7 +264,7 @@ def main(argv=None) -> int:
         rows = speed_rows(trace, last=a.last)
         whole = _read_from(log_path, 0) if log_path else ""
         md = report(label, rows, llama_log_report("", whole) if whole else None,
-                    f"From the trace: the last {len(rows)} model calls of real chats.")
+                    f"From the trace: the last {len(rows)} model calls of real chats.", honesty=honesty_rows(trace))
     else:
         if not key:
             print("DEV_API_KEY is not set in this window.")

@@ -10,8 +10,6 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 from pathlib import Path
 import asyncio
-import json
-import time
 
 from fastapi import APIRouter
 
@@ -62,6 +60,7 @@ async def server_stop(
 
 @router.get("/api/logs")
 async def get_logs(
+    request: Request,
     lines: int = 100,
     follow: bool = False,
     _: bool = Depends(_api.verify_api_key),
@@ -82,21 +81,10 @@ async def get_logs(
             recent = deque(f, maxlen=lines) if lines > 0 else list(f)
         return {"logs": [line.rstrip("\n") for line in recent]}
 
-    def event_stream():
-        if not log_path.exists():
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            log_path.touch()
-        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-            f.seek(0, 2)
-            while True:
-                line = f.readline()
-                if line:
-                    payload = json.dumps({"log": line.rstrip()})
-                    yield f"data: {payload}\n\n"
-                else:
-                    time.sleep(0.5)
-
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    # G1: an async stream that notices a closed page (the old sync generator leaked one pool thread per viewer)
+    from lucy.server.log_follow import follow_sse
+    return StreamingResponse(follow_sse(log_path, request.is_disconnected), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.post("/api/health/fast")
@@ -236,7 +224,7 @@ async def ui_settings_get(_=Depends(_api.verify_api_key)):
 
 @router.post("/api/ui/settings")
 async def ui_settings_post(request: Request, _=Depends(_api.verify_api_key)):
-    """{theme}: circuit | oilslick | glass | paper | minimal."""
+    """{theme}: circuit | oilslick | luxury | glass | paper | minimal."""
     from lucy import paths, ui_settings
     try:
         body = await request.json()
