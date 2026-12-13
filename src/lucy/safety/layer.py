@@ -220,10 +220,13 @@ class SafetyLayer:
         self.audit.write(session=session, tool=name, tier=d.tier, decision="denied",
                          by="timeout" if decision == "timeout" else "user", reason=d.reason, args=args)
         if decision == "timeout":
-            head = (f"Not run: nobody answered the approval request for {name} within "
-                    f"{int(self.cfg.approval_timeout_s)} s, so it counts as a denial.")
-        else:
-            head = f"Not run: the user DENIED this {name} call ({req['summary']})."
+            # G7: nobody was at the screen. Not a "no": say plainly that it waits for the user's OK.
+            mins = max(1, round(self.cfg.approval_timeout_s / 60))
+            return (f"Not run yet: {name} ({req['summary']}) needs the user's OK and nobody answered within {mins} "
+                    "min (they may be away). This is NOT a denial. Do the parts that need no approval, then end your "
+                    "reply with one clear line: what is waiting for their OK and that you will run it when they say "
+                    "go ahead. Do not try to reach the same effect another way.")
+        head = f"Not run: the user DENIED this {name} call ({req['summary']})."
         return (head + " Do not ask for the same call again and do not get the same effect through another tool. "
                 "Carry on with the rest of the task; if this step was essential, tell the user what you wanted to do "
                 "and why, and ask how they want to proceed.")

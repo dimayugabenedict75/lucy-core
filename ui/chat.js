@@ -191,8 +191,18 @@ let _audioCtx = null;
 
 // Gapless scheduling state (browser fallback; the default path is server-side DirectSound).
 // Frames are counted as integers so chunk N+1 starts on exactly the sample chunk N ends on.
-const PCM_PREBUFFER_SEC = 0.80;   // lead before the first chunk of an utterance / after a stall (0.30 made a
-                                  // chop at every join on this PC: the voice is only ~1.4x faster than real time)
+const PCM_PREBUFFER_SEC = 1.00;   // lead before the first chunk of an utterance / after a stall (0.30 made a
+                                  // chop at every join on this PC; V6 C0: a whole reply needs ~0.85 s even idle)
+// V6 C3: while her text is still arriving the chat model shares the GPU and the voice runs ~9% slower than real time
+// (voice bench, 4B writing ~34 tokens/s): 0.8 s gave one stutter right after her first words, 1.1-1.2 s none.
+const PCM_WRITING_LEAD_SEC = 1.25;
+const PCM_WRITING_WINDOW_MS = 1500; // text this recent = she is still writing
+let _pcmTextAt = 0;               // performance.now() of the last text piece of a reply (main chat or avatar chat)
+function pcmNoteText() { _pcmTextAt = performance.now(); }
+function _pcmStartLead(textAgoMs) {
+    // the head start before a reply's first sound: longer while the chat model is still writing (pure; tested)
+    return textAgoMs >= 0 && textAgoMs < PCM_WRITING_WINDOW_MS ? PCM_WRITING_LEAD_SEC : PCM_PREBUFFER_SEC;
+}
 let _pcmBaseTime = 0;             // AudioContext time of scheduled frame 0
 let _pcmFrames = 0;               // frames scheduled since _pcmBaseTime
 let _pcmChain = Promise.resolve(); // chunks are scheduled strictly in arrival order
@@ -334,7 +344,9 @@ function _schedulePcm(arrayBuffer, sampleRate, pieceChars) {
         window.__pcmStats.resume = _pcmResume;
         // B0: a reply's first piece also waits long enough for itself when the voice is known to run behind
         const firstHold = !resumed && pieceChars > 0 ? _pcmPieceHold(pieceChars, buf.duration, _pcmRate) : 0;
-        _pcmBaseTime = now + (resumed ? _pcmResume : Math.max(PCM_PREBUFFER_SEC, firstHold));
+        const lead = _pcmStartLead(_pcmTextAt ? performance.now() - _pcmTextAt : -1);    // V6 C3
+        window.__pcmStats.startLead = resumed ? null : lead;
+        _pcmBaseTime = now + (resumed ? _pcmResume : Math.max(lead, firstHold));
         _pcmFrames = 0;
         start = _pcmBaseTime;
     }
@@ -653,6 +665,38 @@ function attachmentToFile(a) {
     return {name, size: a.size, sha: a.sha, type: a.type || getMimeType(name), url: libraryFileUrl(a.sha)};
 }
 
+// V7 A: "Context compacted" lines (like Claude). A long chat folds its oldest messages into one summary; the line
+// shows where that happened, and a click shows the summary she now works from. Text only through renderMarkdown().
+function renderCompactDivider(c) {
+    const box = document.createElement('div');
+    box.className = 'compact-divider';
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'compact-label';
+    const n = Number(c.messages) || 0;
+    head.textContent = `Context compacted \u00b7 ${n} earlier message${n === 1 ? '' : 's'} summarized` +
+        (c.mechanical ? ' (short note: the model was busy)' : '');
+    head.setAttribute('aria-expanded', 'false');
+    const body = document.createElement('div');
+    body.className = 'compact-summary';
+    body.hidden = true;
+    body.innerHTML = renderMarkdown(String(c.summary || ''));
+    head.addEventListener('click', () => {
+        body.hidden = !body.hidden;
+        head.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
+    });
+    box.append(head, body);
+    return box;
+}
+
+function placeCompactDividers(list) {
+    for (const c of list) {
+        const at = chatContainer.querySelector(`.message-row[data-mid="${CSS.escape(String(c.at_rid))}"]`);
+        if (at) chatContainer.insertBefore(renderCompactDivider(c), at);
+        else chatContainer.appendChild(renderCompactDivider(c));
+    }
+}
+
 function renderStoredMessage(msg) {
     const isUser = msg.role === 'user';
     const content = msg.content || '';
@@ -684,6 +728,7 @@ async function switchSession(id, force) {
             const session = sessions[id] || {title: data.title || 'Session', messages: []};
             if (data.title) session.title = data.title;
             session.messages = data.messages || [];
+            session.compactions = data.compactions || [];
             sessions[id] = session;
         }
     } catch (e) {
@@ -694,6 +739,7 @@ async function switchSession(id, force) {
     const session = sessions[id];
     chatContainer.innerHTML = '';
     if (session && session.messages) session.messages.forEach(renderStoredMessage);
+    placeCompactDividers((sessions[id] && sessions[id].compactions) || []);
 
     scrollToBottom();
     messageInput.focus();
@@ -1012,6 +1058,12 @@ function addMessage(text, isUser = false, files = [], timestamp = null) {
         fileGroup.style.maxWidth = '75%';
         fileGroup.style.marginTop = '4px';
         if (files.some(f => f.url && isTextFile(f.name || f.path || ''))) fileGroup.style.flexBasis = '100%';
+        if (isUser) {                                  // V6 UI: your attachments sit under your text, on your side
+            fileGroup.style.flexBasis = '100%';
+            fileGroup.style.maxWidth = '100%';
+            fileGroup.style.justifyContent = 'flex-end';
+            fileGroup.classList.add('user-files');
+        }
         files.forEach(f => {
             if (f.sticker) {                               // Lucy's stickers: shown as stickers, not as files
                 const st = document.createElement('img');
@@ -1151,20 +1203,90 @@ function formatFileSize(bytes) {
 }
 
 function handleFileSelect(event) {
-    const files = Array.from(event.target.files);
-    files.forEach(file => {
-        selectedFiles.push(file);
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            addFilePreview(file, e.target.result);
-        };
-        if (file.type.startsWith('image/')) {
-            reader.readAsDataURL(file);
-        }
-    });
+    addFiles(Array.from(event.target.files));
     event.target.value = '';
+}
+
+// V7 C1: one way in for picked, dropped and pasted files (the server's upload rules still decide what is kept).
+// Every file gets a chip; a file with the same name replaces the earlier one.
+function addFiles(files) {
+    for (const file of files) {
+        selectedFiles = selectedFiles.filter(f => f.name !== file.name);
+        const old = filePreviewContainer.querySelector(`.file-preview[data-filename="${CSS.escape(file.name)}"]`);
+        if (old) old.remove();
+        selectedFiles.push(file);
+        if (file.type.startsWith('image/')) {
+            const reader = new FileReader();
+            reader.onload = (e) => addFilePreview(file, e.target.result);
+            reader.readAsDataURL(file);
+        } else {
+            addFilePreview(file, null);
+        }
+    }
     updateSendButtonState();
 }
+
+// V7 C1: drag files from Explorer or a browser anywhere onto the window; folders are refused with a note.
+function dropNote(text) {
+    let n = document.getElementById('dropNote');
+    if (!n) {
+        n = document.createElement('div');
+        n.id = 'dropNote';
+        n.className = 'drop-note';
+        n.setAttribute('role', 'status');
+        document.body.appendChild(n);
+    }
+    n.textContent = text;
+    n.classList.add('show');
+    clearTimeout(n._t);
+    n._t = setTimeout(() => n.classList.remove('show'), 4000);
+}
+
+(function setupDropAndPaste() {
+    let depth = 0;
+    const zone = document.createElement('div');
+    zone.id = 'dropZone';
+    zone.className = 'drop-zone';
+    zone.innerHTML = '<div class="drop-zone-box"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg><span>Drop files to attach</span></div>';
+    document.body.appendChild(zone);
+    const hasFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+    const hide = () => { depth = 0; zone.classList.remove('active'); };
+    window.addEventListener('dragenter', e => { if (!hasFiles(e)) return; e.preventDefault(); depth++; zone.classList.add('active'); });
+    window.addEventListener('dragover', e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+    window.addEventListener('dragleave', e => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) hide(); });
+    window.addEventListener('drop', e => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();                          // never let the browser open (or run) the dropped file
+        hide();
+        const items = Array.from(e.dataTransfer.items || []);
+        const files = [], folders = [];
+        if (items.length) {
+            for (const it of items) {
+                if (it.kind !== 'file') continue;
+                const entry = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+                const f = it.getAsFile();
+                if (entry && entry.isDirectory) folders.push(entry.name);
+                else if (f) files.push(f);
+            }
+        } else {
+            files.push(...Array.from(e.dataTransfer.files || []));
+        }
+        if (files.length) addFiles(files);
+        if (folders.length) dropNote(`Folders can't be attached (${folders.join(', ')}). Drop the files inside instead.`);
+        else if (files.length) dropNote(`${files.length} file${files.length === 1 ? '' : 's'} attached.`);
+        if (typeof messageInput !== 'undefined' && messageInput) messageInput.focus();
+    });
+    // paste: images / files from the clipboard become attachments; plain text pastes as usual
+    if (typeof messageInput !== 'undefined' && messageInput) {
+        messageInput.addEventListener('paste', e => {
+            const files = Array.from((e.clipboardData && e.clipboardData.files) || []);
+            if (!files.length) return;
+            e.preventDefault();
+            addFiles(files.map((f, i) => (f.name && f.name !== 'image.png') ? f
+                : new File([f], `pasted-${Date.now()}-${i}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, {type: f.type})));
+        });
+    }
+})();
 
 function addFilePreview(file, dataUrl) {
     const preview = document.createElement('div');
@@ -1317,8 +1439,38 @@ function scrollToBottom() {
     chatContainer.scrollTop = chatContainer.scrollHeight;
 }
 
+// V7 G2: the streamed reply was re-parsed (markdown + DOMPurify) and re-drawn on EVERY chunk: the cost grew with the
+// square of the reply length and long answers stuttered on the phone. Now: at most one render per STREAM_RENDER_MS,
+// in an animation frame, always the newest text; the end of the stream draws the final text at once.
+const STREAM_RENDER_MS = 66;
+const streamRender = {bubble: null, text: '', timer: null, last: 0, count: 0};
+function drawStreamRender() {
+    streamRender.timer = null;
+    if (!streamRender.bubble) return;
+    streamRender.bubble.innerHTML = renderMarkdown(streamRender.text);
+    streamRender.last = performance.now();
+    streamRender.count++;
+}
+function queueStreamRender(bubble, text) {
+    streamRender.bubble = bubble;
+    streamRender.text = text;
+    if (streamRender.timer) return;
+    const wait = Math.max(0, STREAM_RENDER_MS - (performance.now() - streamRender.last));
+    streamRender.timer = setTimeout(() => requestAnimationFrame(drawStreamRender), wait);
+}
+function flushStreamRender() {
+    if (streamRender.timer) { clearTimeout(streamRender.timer); drawStreamRender(); }
+    streamRender.bubble = null;
+}
+function cancelStreamRender() {
+    if (streamRender.timer) clearTimeout(streamRender.timer);
+    streamRender.timer = null;
+    streamRender.bubble = null;
+}
+let streamingSid = null;      // V7 C3: the chat this page is replying in (sync events about it are its own)
 function setSending(sending) {
     isStreaming = sending;
+    if (!sending) streamingSid = null;
     avatarOnSending(sending);                        // V4: "thinking" face while she works
     // The input stays usable while a reply is running so the next message
     // can be prepared, queued, or used to interrupt.
@@ -1352,6 +1504,7 @@ async function sendMessage(queued) {
 
     // The start page is a draft: the session is only created now, by the first message you send.
     const sendSid = await ensureSession();
+    streamingSid = sendSid;
     if (window.deskOnSession) await deskOnSession(sendSid);
     const deskOpts = window.deskTakeOpts ? deskTakeOpts() : {};
 
@@ -1395,10 +1548,12 @@ async function sendMessage(queued) {
     let streamingBubble = addMessage('', false, [], now);
     const streamingRow = streamingBubble.closest('.message-row');
     if (streamingRow) {
-        streamingRow.parentNode.insertBefore(thinkingIndicator, streamingRow);
+        // V6: under her reply (text, approval cards, files all live inside the row), like Claude: while she is not
+        // done, the dot is the last thing of the reply.
+        streamingRow.parentNode.insertBefore(thinkingIndicator, streamingRow.nextSibling);
     }
     if (thinkingIndicator) {
-        thinkingIndicator.scrollIntoView({behavior: 'auto', block: 'start'});
+        thinkingIndicator.scrollIntoView({behavior: 'auto', block: 'nearest'});
     }
 
     let fullResponse = '';
@@ -1470,6 +1625,7 @@ filesToSend.forEach(f => formData.append('files', f));
                     try {
                         const data = JSON.parse(line.substring(6));
                         if (data.content) {
+                            pcmNoteText();                       // V6 C3: she is still writing
                             firstContentReceived = true;
                             if (window._pendingThink) {
                                 clearTimeout(window._pendingThink);
@@ -1479,9 +1635,9 @@ filesToSend.forEach(f => formData.append('files', f));
                                 thinkingIndicator.classList.remove('active');
                             }
                             fullResponse += data.content;
-                            streamingBubble.innerHTML = renderMarkdown(fullResponse);
+                            queueStreamRender(streamingBubble, fullResponse);   // V7 G2: at most ~15 renders a second
                             if (thinkingIndicator.classList.contains('active')) {
-                                thinkingIndicator.scrollIntoView({behavior: 'smooth', block: 'start'});
+                                thinkingIndicator.scrollIntoView({behavior: 'smooth', block: 'nearest'});
                             } else {
                                 scrollToBottom();
                             }
@@ -1491,7 +1647,11 @@ filesToSend.forEach(f => formData.append('files', f));
                             deskTurnDone(streamingBubble, data.turn_done);
                         } else if (data.attachment) {
                             const _af = attachmentToFile(data.attachment);
-                            if (_af) getFileGroup(streamingBubble).appendChild(renderFilePreview(_af));
+                            if (_af) {
+                                const _fg = getFileGroup(streamingBubble);
+                                _fg.appendChild(renderFilePreview(_af));
+                                if (!_af.sticker) toolGroupNoteFile(_fg, _af.name || String(_af.path || '').split(/[\\/]/).pop());
+                            }
                             scrollToBottom();
                         } else if (data.approval_request) {
                             // Safety layer: the agent is waiting for your OK (Approve / Deny / Always allow).
@@ -1499,6 +1659,13 @@ filesToSend.forEach(f => formData.append('files', f));
                             scrollToBottom();
                         } else if (data.approval_resolved) {
                             markApprovalResolved(data.approval_resolved.id, data.approval_resolved.decision);
+                        } else if (data.compacted) {
+                            // V7 A: the chat got long: older messages were folded into a summary (like Claude's
+                            // "context compacted"). The line goes above this turn's message, where it happened.
+                            const _row = streamingBubble.closest('.message-row');
+                            let _u = _row ? _row.previousElementSibling : null;
+                            while (_u && !(_u.classList.contains('message-row') && _u.classList.contains('user-message'))) _u = _u.previousElementSibling;
+                            chatContainer.insertBefore(renderCompactDivider(data.compacted), _u || _row);
                         } else if (data.memory_prompt) {
                             // "Save to memory?" Yes/No, outside the bubble so re-renders keep it.
                             getFileGroup(streamingBubble).appendChild(renderMemoryPrompt(data.memory_prompt));
@@ -1525,6 +1692,7 @@ filesToSend.forEach(f => formData.append('files', f));
 
                             const fileData = {path: mediaPath, name: fileName, url: fileUrl, type: mimeType};
                             pendingMedia.push(`MEDIA:${mediaPath}`);
+                            if (!/\.(wav|mp3|ogg)$/i.test(fileName)) toolGroupNoteFile(getFileGroup(streamingBubble), fileName);   // V6 UI
 
                             if (isTextFile(fileName)) {
                                 // Code / text file: show the viewer card (kept outside the bubble,
@@ -1553,7 +1721,7 @@ filesToSend.forEach(f => formData.append('files', f));
                                 audio.play().catch(e => console.warn('Voice autoplay failed:', e));
                             }
                             if (thinkingIndicator.classList.contains('active')) {
-                                thinkingIndicator.scrollIntoView({behavior: 'smooth', block: 'start'});
+                                thinkingIndicator.scrollIntoView({behavior: 'smooth', block: 'nearest'});
                             } else {
                                 scrollToBottom();
                             }
@@ -1614,6 +1782,7 @@ filesToSend.forEach(f => formData.append('files', f));
                                         'forget': 'Forgetting...',
                                         'history': 'Searching past chats...',
                                         'approval': 'Waiting for your OK...',
+                                        'compact': 'Tidying memory...',
                                     };
                                     if (activity.includes(':')) {
                                         const splitIdx = activity.indexOf(':');
@@ -1633,6 +1802,7 @@ filesToSend.forEach(f => formData.append('files', f));
             }
         }
 
+        flushStreamRender();                 // V7 G2: the last chunk is always drawn in full
         // Highlight code blocks once, now that the reply is complete (doing it on every
         // streamed chunk would re-colour the growing block hundreds of times).
         enhanceCodeBlocks(streamingBubble);
@@ -1650,6 +1820,7 @@ filesToSend.forEach(f => formData.append('files', f));
         if (error && error.name === 'AbortError') {
             // Stopped by the user: keep whatever was already streamed and mark it.
             const note = '\n\n*(stopped)*';
+            cancelStreamRender();
             streamingBubble.innerHTML = renderMarkdown((fullResponse || '') + note);
             enhanceCodeBlocks(streamingBubble);
         } else {
@@ -1692,6 +1863,8 @@ const AUTOSAVE_FIELDS = [
     {id: 'temperatureInput', key: 'temperature'},
     {id: 'reasoningSelect', key: 'reasoning'},
     {id: 'kvCacheSelect', key: 'kv_cache'},
+    {id: 'flashAttnSelect', key: 'flash_attn'},                  // V6 B3
+    {id: 'lucyModeSelect', key: 'mode'},                         // V6 E: lazy / proactive
     {id: 'ttsSelect', key: 'voice'},
 ];
 
@@ -1711,6 +1884,7 @@ const THEME_KEY = 'lucy.theme';
 const THEMES = [
     {id: 'circuit', name: 'Circuit', badge: 'Animated', bar: '#020a18'},
     {id: 'oilslick', name: 'Oilslick', badge: 'Animated', bar: '#050507'},
+    {id: 'luxury', name: 'Luxury', badge: 'Animated', bar: '#0c0e13'},
     {id: 'glass', name: 'Glass', bar: '#0b1022'},
     {id: 'paper', name: 'Soft light', bar: '#f5efe4'},
     {id: 'minimal', name: 'Clean minimal dark', bar: '#111214'},
@@ -1726,9 +1900,445 @@ function getSavedTheme() {
     try { return normalizeTheme(localStorage.getItem(THEME_KEY)); } catch (e) { return 'circuit'; }
 }
 
+// ---- OIL-FLOW-BEGIN: the Oilslick theme's flowing oil (plan V7 C5) ----------------------------------------------------
+// The Oilslick picture is one seamless tile of dark satin folds (--oil-img in themes.css, made by tools/gen_oil_texture.py).
+// Sliding copies of it looked frozen, so this makes it flow: every frame the tile is read through a slowly changing flow
+// field (the folds bend and glide like running oil, never a jump), a second, larger copy flows the other way and fades in
+// and out, and the colour is turned a few degrees around grey that changes slowly across the picture, so the hues shift.
+// It is drawn small (the picture is smooth) and stretched by the browser, about 20 times a second. Nothing runs for other
+// themes, hidden tabs or when the system asks for reduced motion (the plain CSS copies in themes.css stay, still).
+const OilFlow = (() => {
+    const TS = 512;                          // the tile is read at this size (a power of two, so it wraps with a mask)
+    const SPEED = 0.6;                       // 1 = brisk; 0.6 = slow running oil; raise it for more movement
+    const AMP = 0.055;                       // how far the flow bends the folds, in tiles (the tile is about 1500 px wide)
+    const HUE = 0.34;                        // how far the colour is turned, in radians, at most
+    const GAIN = 0.76;
+    let tile = null, host = null, canvas = null, ctx = null, raf = 0, last = 0, running = false, ro = null, loading = false;
+    let w = 0, h = 0, t0 = 0, image = null;
+    let div = 3.6, ema = 0, gap = 66;          // picture size divisor, smoothed cost of a frame (ms), ms between frames
+    const reduce = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    const TAU = Math.PI * 2;
+
+    // one layer: the flow that bends it, drawn with `weight` into the float buffer `acc` (3 numbers per pixel)
+    const LAYERS = [
+        {zoom: 0.80, drift: [0.0042, 0.0021], f: [1.1, 0.9, 0.8, 1.3], s: [0.021, 0.017, 0.013, 0.019], ph: 0.0, amp: 1.0},
+        {zoom: 1.15, drift: [-0.0030, 0.0036], f: [0.7, 1.2, 1.1, 0.8], s: [0.015, 0.023, 0.018, 0.012], ph: 2.1, amp: 0.8},
+    ];
+
+    function frame(out, W, H, tl, t) {
+        const n = W * H;
+        const acc = frame.acc && frame.acc.length === n * 3 ? frame.acc : (frame.acc = new Float32Array(n * 3));
+        acc.fill(0);
+        const mask = TS - 1;
+        const sx = new Float32Array(W), cx = new Float32Array(W), sx2 = new Float32Array(W), cx2 = new Float32Array(W);
+        const sy = new Float32Array(H), cy = new Float32Array(H), sy2 = new Float32Array(H), cy2 = new Float32Array(H);
+        const hx = new Float32Array(W), hy = new Float32Array(H), hxc = new Float32Array(W), hxs = new Float32Array(W);
+        const ts = t * SPEED;
+        LAYERS.forEach((L, li) => {
+            const weight = li === 0 ? 1.0 : 0.3 + 0.12 * Math.sin(TAU * ts / 52 + 1.0);
+            const amp = AMP * L.amp;
+            for (let x = 0; x < W; x++) {
+                const xn = x / W;
+                const T1 = 1.7 * Math.sin(TAU * (L.f[2] * xn - L.s[0] * ts) + L.ph);     // bends the rows' phase
+                sx[x] = Math.sin(T1); cx[x] = Math.cos(T1);
+                const psi = TAU * (L.f[1] * xn - L.s[1] * ts) + L.ph * 0.7;
+                sx2[x] = Math.sin(psi); cx2[x] = Math.cos(psi);
+            }
+            for (let y = 0; y < H; y++) {
+                const yn = y / W;                                                    // isotropic: the same scale both ways
+                const phi = TAU * (L.f[0] * yn + L.s[2] * ts) + L.ph;
+                sy[y] = Math.sin(phi); cy[y] = Math.cos(phi);
+                const T2 = 1.4 * Math.sin(TAU * (L.f[3] * yn + L.s[3] * ts));
+                sy2[y] = Math.sin(T2); cy2[y] = Math.cos(T2);
+            }
+            const u0 = 0.13 + L.drift[0] * ts, v0 = 0.31 + L.drift[1] * ts;
+            for (let y = 0; y < H; y++) {
+                const vb = v0 + L.zoom * (y / W) , sY = sy[y], cY = cy[y], sY2 = sy2[y], cY2 = cy2[y];
+                let o = y * W * 3;
+                for (let x = 0; x < W; x++) {
+                    const du = amp * (sY * cx[x] + cY * sx[x]);
+                    const dv = amp * (sx2[x] * cY2 + cx2[x] * sY2);
+                    const px = (u0 + L.zoom * (x / W) + du) * TS, py = (vb + dv) * TS;
+                    const fx0 = Math.floor(px), fy0 = Math.floor(py);
+                    const fx = px - fx0, fy = py - fy0;
+                    const ix0 = fx0 & mask, ix1 = (fx0 + 1) & mask, iy0 = (fy0 & mask) * TS, iy1 = ((fy0 + 1) & mask) * TS;
+                    const i00 = (iy0 + ix0) * 4, i10 = (iy0 + ix1) * 4, i01 = (iy1 + ix0) * 4, i11 = (iy1 + ix1) * 4;
+                    const w00 = (1 - fx) * (1 - fy) * weight, w10 = fx * (1 - fy) * weight, w01 = (1 - fx) * fy * weight, w11 = fx * fy * weight;
+                    acc[o] += tl[i00] * w00 + tl[i10] * w10 + tl[i01] * w01 + tl[i11] * w11;
+                    acc[o + 1] += tl[i00 + 1] * w00 + tl[i10 + 1] * w10 + tl[i01 + 1] * w01 + tl[i11 + 1] * w11;
+                    acc[o + 2] += tl[i00 + 2] * w00 + tl[i10 + 2] * w10 + tl[i01 + 2] * w01 + tl[i11 + 2] * w11;
+                    o += 3;
+                }
+            }
+        });
+        // the hue: turned around grey by an angle that changes slowly across the picture and with time
+        for (let x = 0; x < W; x++) { const a = TAU * (0.55 * x / W - 0.011 * ts); hx[x] = Math.sin(a); hxc[x] = Math.cos(a); hxs[x] = Math.sin(a * 0.5 + 1.3); }
+        for (let y = 0; y < H; y++) hy[y] = TAU * (0.4 * y / W + 0.009 * ts);
+        const k3 = 1 / Math.sqrt(3);
+        for (let y = 0; y < H; y++) {
+            const sa = Math.sin(hy[y]), ca = Math.cos(hy[y]);
+            let o = y * W * 3, q = y * W * 4;
+            for (let x = 0; x < W; x++) {
+                const th = HUE * (hx[x] * ca + hxc[x] * sa);                         // sin(a + b), no sin() per pixel
+                const c = 1 - th * th / 2, s = th * k3;
+                const r = acc[o] * GAIN, g = acc[o + 1] * GAIN, b = acc[o + 2] * GAIN;
+                const m = (r + g + b) / 3;
+                out[q] = m + (r - m) * c + (b - g) * s;
+                out[q + 1] = m + (g - m) * c + (r - b) * s;
+                out[q + 2] = m + (b - m) * c + (g - r) * s;
+                out[q + 3] = 255;
+                o += 3; q += 4;
+            }
+        }
+    }
+
+    function tileFromCss() {
+        const v = getComputedStyle(document.documentElement).getPropertyValue('--oil-img') || '';
+        const m = /url\(\s*["']?(data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+)["']?\s*\)/.exec(v);
+        return m ? m[1] : '';
+    }
+
+    function size() {
+        if (!canvas || !host) return;
+        const r = host.getBoundingClientRect();
+        w = Math.max(100, Math.min(340, Math.round(r.width / div)));
+        h = Math.max(70, Math.round(w * r.height / Math.max(1, r.width)));
+        canvas.width = w;
+        canvas.height = h;
+        image = ctx.createImageData(w, h);
+    }
+
+    function loop(now) {
+        raf = 0;
+        if (!running) return;
+        if (now - last >= gap) {                                  // 15 frames a second: slow oil needs no more
+            last = now;
+            const c0 = performance.now();
+            frame(image.data, w, h, tile, t0 + now / 1000);
+            ctx.putImageData(image, 0, 0);
+            const cost = performance.now() - c0;
+            ema = ema ? ema * 0.85 + cost * 0.15 : cost;
+            if (ema > 14 && div < 9) {                            // a slow device (a phone): draw smaller, then less often
+                div *= 1.25; ema = 7; size();
+            } else if (ema > 22) gap = 140;
+        }
+        raf = requestAnimationFrame(loop);
+    }
+
+    function onVisible() {
+        if (document.hidden) { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
+        else if (running && !raf) raf = requestAnimationFrame(loop);
+    }
+
+    function go() {
+        if (!running || !tile) return;
+        host = document.querySelector('.fx-oil');
+        if (!host) return;
+        canvas = document.createElement('canvas');
+        canvas.setAttribute('aria-hidden', 'true');
+        ctx = canvas.getContext('2d');
+        if (!ctx) { canvas = null; return; }
+        host.appendChild(canvas);
+        host.classList.add('has-flow');
+        size();
+        if (window.ResizeObserver) { ro = new ResizeObserver(size); ro.observe(host); }
+        else window.addEventListener('resize', size);
+        document.addEventListener('visibilitychange', onVisible);
+        raf = requestAnimationFrame(loop);
+    }
+
+    function start() {
+        if (running || (reduce && reduce.matches)) return;
+        running = true;
+        t0 = Math.random() * 300;
+        div = 3.6; ema = 0; gap = 66;
+        if (tile) { go(); return; }
+        if (loading) return;
+        const url = tileFromCss();
+        if (!url) { running = false; return; }
+        loading = true;
+        const img = new Image();
+        img.onload = () => {
+            loading = false;
+            const c = document.createElement('canvas');
+            c.width = c.height = TS;
+            const cc = c.getContext('2d');
+            cc.imageSmoothingQuality = 'high';
+            cc.drawImage(img, 0, 0, TS, TS);
+            tile = cc.getImageData(0, 0, TS, TS).data;
+            go();
+        };
+        img.onerror = () => { loading = false; running = false; };
+        img.src = url;
+    }
+
+    function stop() {
+        running = false;
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        if (ro) { ro.disconnect(); ro = null; }
+        window.removeEventListener('resize', size);
+        document.removeEventListener('visibilitychange', onVisible);
+        if (canvas) canvas.remove();
+        if (host) host.classList.remove('has-flow');
+        canvas = ctx = image = null;
+    }
+
+    function sync(theme) {
+        if (theme === 'oilslick') start(); else stop();
+    }
+    if (reduce && reduce.addEventListener) {
+        reduce.addEventListener('change', () => sync(document.documentElement.getAttribute('data-theme')));
+    }
+    return {sync, frame, TS};
+})();
+// ---- OIL-FLOW-END ---------------------------------------------------------------------------------------------------
+
+// ---- LUX-GEMS-BEGIN: the Luxury theme's moving light (plan V7 C5) ----------------------------------------------------
+// The Luxury background is a symmetrical cut (--lux-img in themes.css, made by tools/gen_facets.py). Two jobs here:
+//  1. place it: the picture is bigger than a window and its centre is the middle of the cut; the centre is put under the
+//     logo, so the logo is the centrepiece (this also runs when the system asks for reduced motion);
+//  2. light it, like a diamond turned in the hand: a virtual tilt drifts around, and each facet flashes when the tilt
+//     passes the way it faces, in its own colour that shifts through white as it shines. Now and then the whole stone
+//     catches a broad glare. Only lit facets are drawn, on a transparent canvas above the picture; nothing animates for
+//     other themes, hidden tabs or reduced motion.
+const LuxGems = (() => {
+    const PW = 2400, PH = 1600;               // the picture's own size (its viewBox); its centre is the middle of the cut
+    const DW = 1600, DH = 1000;               // the central part of it that a normal window shows
+    const SIGMA = 0.078;                      // how narrow a flash is, in tilt units
+    let facets = null, host = null, canvas = null, ctx = null, raf = 0, last = 0, running = false, placed = false;
+    let cw = 0, ch = 0, t0 = 0, ro = null, mo = null, lay = null, hostW = 1;
+    const reduce = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+
+    function parse(cssValue) {
+        const m = /base64,([A-Za-z0-9+/=]+)/.exec(cssValue || '');
+        if (!m) return [];
+        let svg = '';
+        try { svg = atob(m[1]); } catch (e) { return []; }
+        const out = [];
+        const re = /<polygon points="([^"]+)"[^>]*data-a="(-?[\d.]+)" data-b="(-?[\d.]+)" data-h="(\d+)"/g;
+        let hit;
+        while ((hit = re.exec(svg))) {
+            const pts = hit[1].trim().split(/\s+/).map(p => p.split(',').map(Number));
+            let cx = 0, cy = 0, ar = 0;
+            for (let i = 0; i < pts.length; i++) {
+                const [x1, y1] = pts[i], [x2, y2] = pts[(i + 1) % pts.length];
+                cx += x1; cy += y1; ar += x1 * y2 - x2 * y1;
+            }
+            const r = Math.sin(out.length * 12.9898) * 43758.5453;
+            const rnd = r - Math.floor(r);
+            cx /= pts.length; cy /= pts.length;
+            const th = rnd * Math.PI, ax = Math.cos(th), ay = Math.sin(th);      // the line the light band travels along
+            let ext = 1;
+            for (const [x, y] of pts) ext = Math.max(ext, Math.abs((x - cx) * ax + (y - cy) * ay));
+            const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+            out.push({pts, a: +hit[2], b: +hit[3], h: +hit[4], cx, cy, ax, ay, ext, area: Math.abs(ar) / 2, rnd,
+                      x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys)});
+        }
+        return out;
+    }
+
+    // two slow, unrelated tilts, so flashes are scattered and never repeat in a short time
+    function tilt1(t) { return [0.7 * Math.sin(0.31 * t) + 0.4 * Math.sin(0.83 * t + 1.3), 0.7 * Math.sin(0.23 * t + 2) + 0.4 * Math.sin(0.67 * t + 0.4)]; }
+    function tilt2(t) { return [0.75 * Math.sin(0.19 * t + 4) + 0.35 * Math.sin(0.97 * t), 0.65 * Math.sin(0.27 * t + 1) + 0.4 * Math.sin(0.71 * t + 2.2)]; }
+    function glare(t) { const u = ((t % 34) + 34) % 34 - 17; return Math.exp(-(u * u) / 1.8); }   // a broad glare every 34 s
+
+    // how lit one facet is at time t: strength f (0..1), the signed offset s from its peak (colour shift), whiteness w
+    function lit(fc, t, g) {
+        let best = 0, s = 0;
+        for (const [a, b] of [tilt1(t), tilt2(t)]) {
+            const da = a - fc.a, db = b - fc.b;
+            const f = Math.exp(-(da * da + db * db) / (2 * SIGMA * SIGMA));
+            if (f > best) { best = f; s = da / SIGMA; }
+        }
+        const f = Math.min(1, best + g * 0.5 * fc.rnd * fc.rnd);
+        return {f, s, w: Math.exp(-(s * s) / 0.35)};
+    }
+
+    function render(c, t, width, height, L) {
+        c.clearRect(0, 0, width, height);
+        const dflt = Math.max(width / DW, height / DH);
+        const scale = L ? L.scale : dflt;
+        const ox = L ? L.ox : width / 2 - (PW / 2) * dflt, oy = L ? L.oy : height / 2 - (PH / 2) * dflt;
+        const g = glare(t);
+        c.globalCompositeOperation = 'lighter';
+        c.lineJoin = 'round';
+        for (const fc of facets) {
+            if (ox + fc.x1 * scale < 0 || ox + fc.x0 * scale > width || oy + fc.y1 * scale < 0 || oy + fc.y0 * scale > height) continue;   // off screen
+            const {f, s} = lit(fc, t, g);
+            if (f < 0.05) continue;
+            c.beginPath();
+            fc.pts.forEach(([x, y], i) => { const px = ox + x * scale, py = oy + y * scale; i ? c.lineTo(px, py) : c.moveTo(px, py); });
+            c.closePath();
+            // a band of light slides across the facet as the tilt passes: white core, a blue and an orange fringe
+            const p = 0.5 + 0.5 * Math.max(-1, Math.min(1, s / 2.2));
+            const mx = ox + fc.cx * scale, my = oy + fc.cy * scale, e = fc.ext * scale;
+            const gr = c.createLinearGradient(mx - fc.ax * e, my - fc.ay * e, mx + fc.ax * e, my + fc.ay * e);
+            const stop = (at, col) => gr.addColorStop(Math.max(0, Math.min(1, at)), col);
+            const h1 = fc.h, h2 = (fc.h + 150) % 360;
+            const bw = Math.min(0.34, 95 / fc.ext), big = Math.max(0.38, 1 - fc.area / 420000);   // a big facet: narrow, quieter sweep
+            stop(0, 'rgba(255,255,255,0)');
+            stop(p - bw, 'rgba(255,255,255,0)');
+            stop(p - bw / 2, `hsla(${h1}, 100%, 62%, ${(f * 0.4 * big).toFixed(3)})`);
+            stop(p, `rgba(255,255,255,${(f * 0.72 * big).toFixed(3)})`);
+            stop(p + bw / 2, `hsla(${h2}, 100%, 62%, ${(f * 0.36 * big).toFixed(3)})`);
+            stop(p + bw, 'rgba(255,255,255,0)');
+            stop(1, 'rgba(255,255,255,0)');
+            c.fillStyle = gr;
+            c.fill();
+            c.fillStyle = `rgba(255, 255, 255, ${(f * f * 0.06).toFixed(3)})`;   // the whole facet brightens a little at its peak
+            c.fill();
+            c.strokeStyle = `rgba(235, 242, 255, ${(f * 0.6).toFixed(3)})`;
+            c.lineWidth = Math.max(1, 1.2 * scale);
+            c.stroke();
+            if (f > 0.7) {                                        // a four-point glint rides on the band of the brightest flashes
+                const k = (2 * p - 1) * 0.55;
+                const px = mx + fc.ax * e * k, py = my + fc.ay * e * k;
+                const r = (9 + 26 * f) * Math.max(0.7, scale) * (0.55 + Math.min(1, fc.area / 30000));
+                c.strokeStyle = `rgba(255, 255, 255, ${Math.min(1, (f - 0.7) * 3.2).toFixed(3)})`;
+                c.lineWidth = 1.2;
+                c.beginPath();
+                c.moveTo(px - r, py); c.lineTo(px + r, py); c.moveTo(px, py - r); c.lineTo(px, py + r);
+                c.stroke();
+            }
+        }
+        if (g > 0.02) {                                           // the glare: one soft broad highlight over the stone
+            const x = width * (0.42 + 0.12 * Math.sin(t * 0.2)), y = height * 0.38;
+            const rad = Math.max(width, height) * 0.5;
+            const grad = c.createRadialGradient(x, y, 0, x, y, rad);
+            grad.addColorStop(0, `rgba(255, 252, 245, ${(g * 0.13).toFixed(3)})`);
+            grad.addColorStop(1, 'rgba(255, 252, 245, 0)');
+            c.fillStyle = grad;
+            c.fillRect(0, 0, width, height);
+        }
+        c.globalCompositeOperation = 'source-over';
+    }
+
+    // put the picture's centre under the logo (or in the middle of the window when the chat is open)
+    function place() {
+        if (!host) return;
+        const r = host.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) return;
+        const scale = Math.max(r.width / DW, r.height / DH);
+        let cx = r.width / 2, cy = r.height * 0.44;
+        const logo = document.querySelector('.hero-logo');
+        const stage = host.closest('.chat-stage');
+        if (logo && (!stage || stage.classList.contains('is-empty'))) {
+            const l = logo.getBoundingClientRect();
+            if (l.width > 8) { cx = l.left + l.width / 2 - r.left; cy = l.top + l.height / 2 - r.top; }
+        }
+        // the picture is only so much bigger than the window: keep its edges outside it
+        const mx = ((PW - r.width / scale) / 2) * scale, my = ((PH - r.height / scale) / 2) * scale;
+        cx = Math.max(r.width / 2 - mx, Math.min(r.width / 2 + mx, cx));
+        cy = Math.max(r.height / 2 - my, Math.min(r.height / 2 + my, cy));
+        lay = {scale, ox: cx - (PW / 2) * scale, oy: cy - (PH / 2) * scale};
+        hostW = r.width;
+        host.style.backgroundSize = `${(PW * scale).toFixed(1)}px ${(PH * scale).toFixed(1)}px`;
+        host.style.backgroundPosition = `${lay.ox.toFixed(1)}px ${lay.oy.toFixed(1)}px`;
+        placed = true;
+    }
+
+    function resize() {
+        place();
+        if (!canvas || !host) return;
+        const r = host.getBoundingClientRect();
+        let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        if (r.width * r.height * dpr * dpr > 2.4e6) dpr = Math.sqrt(2.4e6 / Math.max(1, r.width * r.height));
+        cw = Math.max(2, Math.round(r.width * dpr));
+        ch = Math.max(2, Math.round(r.height * dpr));
+        canvas.width = cw;
+        canvas.height = ch;
+    }
+
+    function loop(now) {
+        raf = 0;
+        if (!running) return;
+        if (now - last >= 33) {                                   // about 30 frames a second is plenty for a glint
+            last = now;
+            const t = t0 + now / 1000;
+            const k = cw / Math.max(1, hostW);                    // css pixels -> canvas pixels
+            render(ctx, t, cw, ch, lay ? {scale: lay.scale * k, ox: lay.ox * k, oy: lay.oy * k} : null);
+            const [a, b] = tilt1(t);                              // the whole picture leans a hair with the stone
+            host.style.transform = `translate3d(${(a * 5).toFixed(1)}px, ${(b * 3).toFixed(1)}px, 0) scale(1.015)`;
+        }
+        raf = requestAnimationFrame(loop);
+    }
+
+    function onVisible() {
+        if (document.hidden) { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
+        else if (running && !raf) raf = requestAnimationFrame(loop);
+    }
+
+    function startCanvas() {
+        if (running || !host || (reduce && reduce.matches)) return;
+        if (!facets) facets = parse(getComputedStyle(document.documentElement).getPropertyValue('--lux-img'));
+        if (!facets.length) return;
+        canvas = document.createElement('canvas');
+        canvas.setAttribute('aria-hidden', 'true');
+        ctx = canvas.getContext('2d');
+        if (!ctx) { canvas = null; return; }
+        host.appendChild(canvas);
+        running = true;
+        t0 = Math.random() * 200;
+        resize();
+        document.addEventListener('visibilitychange', onVisible);
+        raf = requestAnimationFrame(loop);
+    }
+
+    function stopCanvas() {
+        running = false;
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        document.removeEventListener('visibilitychange', onVisible);
+        if (canvas) canvas.remove();
+        if (host) host.style.transform = '';
+        canvas = ctx = null;
+    }
+
+    function start() {
+        host = document.querySelector('.fx-lux');
+        if (!host) return;
+        if (!ro) {
+            if (window.ResizeObserver) { ro = new ResizeObserver(resize); ro.observe(host); }
+            else window.addEventListener('resize', resize);
+            const stage = host.closest('.chat-stage');
+            if (stage && window.MutationObserver) {                // the logo moves when a chat opens or closes
+                mo = new MutationObserver(place);
+                mo.observe(stage, {attributes: true, attributeFilter: ['class']});
+            }
+            const logo = document.querySelector('.hero-logo');
+            if (logo) logo.addEventListener('load', place);
+        }
+        place();
+        startCanvas();
+    }
+
+    function stop() {
+        stopCanvas();
+        if (ro) { ro.disconnect(); ro = null; }
+        if (mo) { mo.disconnect(); mo = null; }
+        window.removeEventListener('resize', resize);
+        if (host) { host.style.backgroundSize = ''; host.style.backgroundPosition = ''; }
+        placed = false;
+    }
+
+    function sync(theme) {
+        if (theme !== 'luxury') { stop(); return; }
+        start();
+        if (reduce && reduce.matches) stopCanvas();
+    }
+    if (reduce && reduce.addEventListener) {
+        reduce.addEventListener('change', () => sync(document.documentElement.getAttribute('data-theme')));
+    }
+    return {sync, parse, render, lit, place, _setFacets(f) { facets = f; }, PW, PH, DW, DH};
+})();
+// ---- LUX-GEMS-END ---------------------------------------------------------------------------------------------------
+
 function applyTheme(theme, persist = false) {
     theme = normalizeTheme(theme);
     document.documentElement.setAttribute('data-theme', theme);
+    LuxGems.sync(theme);
+    OilFlow.sync(theme);
     const bar = document.querySelector('meta[name="theme-color"]');
     if (bar) bar.setAttribute('content', THEMES.find(x => x.id === theme).bar);
     document.querySelectorAll('#themeTiles .theme-tile').forEach(t => t.setAttribute('aria-checked', String(t.dataset.theme === theme)));
@@ -1788,7 +2398,7 @@ function saveSetting(key, value) {
     if (key === 'theme') {
         chooseTheme(value);
         return;
-    } else if (key === 'model' || key === 'temperature' || key === 'reasoning' || key === 'kv_cache') {
+    } else if (key === 'model' || key === 'temperature' || key === 'reasoning' || key === 'kv_cache' || key === 'flash_attn' || key === 'mode') {
         saveLlmSetting(key, value);
         return;                       // flashSaved() is called once the server confirms
     } else {
@@ -1820,6 +2430,16 @@ function _applyLlmStatus(st) {
     if (r) r.value = st.reasoning ? 'on' : 'off';
     const kv = document.getElementById('kvCacheSelect');
     if (kv) kv.value = st.kv_cache.startsWith('q4') ? 'q4' : 'q8';
+    const lm = document.getElementById('lucyModeSelect');                      // V6 E
+    if (lm && st.mode) lm.value = st.mode === 'proactive' ? 'proactive' : 'lazy';
+    const fa = document.getElementById('flashAttnSelect');                     // V6 B3
+    if (fa && st.flash_attn) fa.value = st.flash_attn === 'on' ? 'on' : 'off';
+    const faNote = document.getElementById('flashAttnNote');
+    if (faNote && st.flash_attn) {
+        faNote.textContent = (st.flash_attn === 'off' && st.flash_attn_now === 'on')
+            ? 'Fast did not fit in GPU memory: the active model runs in Compact mode. Choose Fast again to retry.'
+            : 'Changing this reloads the active model. If Fast does not fit, Lucy loads it in Compact mode.';
+    }
 
     const label = document.getElementById('llmStatus');
     if (label) {
@@ -1916,6 +2536,8 @@ function switchSettingsTab(tab) {
     if (tab === 'evolve') loadEvolve();
     if (tab === 'overview') deskLoadOverview();
     if (tab === 'tasks') startTasksPolling(); else stopTasksPolling();
+    if (tab === 'awareness') loadAwareness();
+    if (tab === 'thoughts') loadThoughts();
     document.querySelectorAll('.settings-tab-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.tab === tab);
     });
@@ -3268,9 +3890,19 @@ function setAvatarStatus(text, isError) {
     el.classList.toggle('error', !!isError);
 }
 
+// V6 D0: when each step of opening Video happened (epoch ms); sent to Lucy with the renderer's own marks once she is
+// on screen (runtime/logs/avatar_timeline.jsonl, `.\\lucy.ps1 avatar timeline`).
+let _avatarMarks = {};
+function avatarMark(name) { if (!(name in _avatarMarks)) _avatarMarks[name] = Date.now(); }
+
 async function openAvatar() {
     if (_avatarOpen) return;
     _avatarOpen = true;
+    _avatarMarks = {};
+    avatarMark('click');
+    // V6 D1: her default look, fetched while the avatar starts, is handed to the renderer before her first frame
+    const lookP = fetch('/api/avatar/look-preload', {headers: authHeaders()})
+        .then(r => (r.ok ? r.json() : null)).catch(() => null);
     const modal = document.getElementById('avatarModal');
     const btn = document.getElementById('modeVideo');
     modal.style.display = 'flex';
@@ -3292,13 +3924,30 @@ async function openAvatar() {
         setAvatarStatus(res.error || 'Lucy Avatar did not start.', true);
         return;
     }
+    avatarMark('bridge_up');
     setAvatarStatus('Loading her model...');
-    document.getElementById('avatarFrame').src = '/avatar/';
+    const look = await Promise.race([lookP, new Promise(r => setTimeout(() => r(null), 2000))]);
+    const hasLook = !!(look && look.name);
+    const frame = document.getElementById('avatarFrame');
+    frame.addEventListener('load', () => {
+        const api = frame.contentWindow && frame.contentWindow.lucyAvatar;
+        if (hasLook && api && typeof api.preload === 'function') { api.preload(look); avatarMark('look_sent'); }
+    }, {once: true});
+    frame.src = avatarPageUrl(hasLook);
+    avatarMark('page_set');
     clearInterval(_avatarReadyTimer);
     _avatarReadyTimer = setInterval(() => {
         const f = document.getElementById('avatarFrame');
         const api = f && f.contentWindow && f.contentWindow.lucyAvatar;
-        if (api && api.ready && api.ready()) { setAvatarStatus(''); clearInterval(_avatarReadyTimer); avatarHookFrame(); loadAvatarIdle(); loadAvatarModels(); avatarWearDefault().then(avatarRestorePanels); }
+        if (api && api.ready && api.ready()) {
+            avatarMark('ready');
+            setAvatarStatus(''); clearInterval(_avatarReadyTimer); avatarHookFrame(); loadAvatarIdle(); loadAvatarModels();
+            // the renderer already wears the look (preload): only store it, no visible change (an older renderer
+            // build does not report it: then the look goes on the normal way)
+            const worn = typeof api.status === 'function' ? (api.status() || {}).look : null;
+            avatarWearDefault(hasLook && worn === look.name).then(avatarRestorePanels);
+            avatarSendTimeline(api);
+        }
     }, 400);
     if (!_mouthRaf) _mouthRaf = requestAnimationFrame(_mouthLoop);
     await voiceOn;
@@ -3468,6 +4117,7 @@ async function avatarChatSend() {
                     let data;
                     try { data = JSON.parse(payload); } catch (e) { continue; }
                     if (typeof data.content === 'string') {
+                        pcmNoteText();                           // V6 C3: she is still writing
                         shown += data.content;
                         avatarBubbleText(bubble, shown);       // V5 C: markdown, no written-out sticker tags
                     } else if (data.avatar_act) {
@@ -3529,8 +4179,23 @@ function avatarPaintFrame() {
 
 // V5 C: the model is on screen now: wear the look the loaded chat model is set to ("Lucy 4B wears" / "Lucy 12B wears").
 // (At start the server tried too, but the model was not loaded yet, so there was nothing to put it on.)
-async function avatarWearDefault() {
-    try { await fetch('/api/avatar/looks/wear-default', {method: 'POST', headers: authHeaders()}); } catch (e) { /* try next time */ }
+async function avatarWearDefault(quiet) {
+    const opts = {method: 'POST', headers: authHeaders()};
+    if (quiet) {                                              // V6 D1: she wears it already: store it, no fade
+        opts.headers = authHeaders({'Content-Type': 'application/json'});
+        opts.body = JSON.stringify({quiet: true});
+    }
+    try { await fetch('/api/avatar/looks/wear-default', opts); } catch (e) { /* try next time */ }
+}
+
+function avatarSendTimeline(api) {
+    // V6 D0: the page's steps + the renderer's (if it is new enough to have them), shown here and kept by Lucy
+    const marks = Object.assign({}, _avatarMarks, typeof api.timeline === 'function' ? (api.timeline() || {}) : {});
+    const t0 = marks.click || 0;
+    console.log('[avatar] opened in ' + ((marks.ready || t0) - t0) + ' ms: ' +
+        Object.entries(marks).sort((a, b) => a[1] - b[1]).map(([k, v]) => k + ' ' + (v - t0)).join(', '));
+    fetch('/api/avatar/timeline', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+                                   body: JSON.stringify({marks})}).catch(() => {});
 }
 
 // V5 C: pick another Live2D model (any folder under lucy_avatar\models); shown only when there is more than one
@@ -3569,6 +4234,13 @@ const AVATAR_PANEL_PREF = 'lucy.avatarPanels';
 
 function lookIsOpen() { const p = document.getElementById('avatarLook'); return !!p && !p.classList.contains('collapsed'); }
 function _avatarMobile() { return window.matchMedia('(max-width: 768px)').matches; }
+// V6 A1: phones get the lighter 2048 px textures (made by Lucy; the renderer falls back to the full ones).
+function avatarPageUrl(withLook) {
+    const q = [];
+    if (_avatarMobile()) q.push('tex=2048');
+    if (withLook) q.push('look=1');                  // V6 D1: the renderer waits for her look before showing her
+    return '/avatar/' + (q.length ? '?' + q.join('&') : '');
+}
 
 function _setPanel(id, open) {
     const panel = document.getElementById(id);
@@ -5087,7 +5759,57 @@ function markApprovalResolved(id, decision) {
         const row = card.querySelector('.approval-actions');
         if (row) row.textContent = APPROVAL_DONE[decision] || 'No longer pending';
         card.classList.add('resolved', decision === 'approve' || decision === 'always' ? 'yes' : 'no');
+        toolGroupAdd(card);                              // V6 UI: answered = folded away, like Claude
     });
+}
+
+// V6 UI: one folded group per reply, "Ran 3 commands, shared 1 file >": the answered approval cards and the names of
+// the files she shared. Cards still waiting for your OK stay open; shared pictures still show below the group.
+function toolGroupFor(container, before) {
+    let g = container.querySelector(':scope > details.tool-group');
+    if (!g) {
+        g = document.createElement('details');
+        g.className = 'tool-group';
+        const sum = document.createElement('summary');
+        sum.className = 'tool-group-summary';
+        const body = document.createElement('div');
+        body.className = 'tool-group-body';
+        g.append(sum, body);
+        container.insertBefore(g, before || null);
+    }
+    return g;
+}
+function toolGroupSummary(g) {
+    const cards = g.querySelectorAll('.approval-card');
+    const ran = g.querySelectorAll('.approval-card.yes').length;
+    const no = cards.length - ran;
+    const files = g.querySelectorAll('.tool-group-file').length;
+    const parts = [];
+    if (ran) parts.push(`Ran ${ran} command${ran === 1 ? '' : 's'}`);
+    if (no) parts.push(`${no} not run`);
+    if (files) parts.push(`${parts.length ? 'shared' : 'Shared'} ${files} file${files === 1 ? '' : 's'}`);
+    g.querySelector('.tool-group-summary').textContent = parts.join(', ') || 'Activity';
+}
+function toolGroupAdd(card) {
+    const container = card.parentElement;
+    if (!container || card.closest('details.tool-group')) {
+        const g = card.closest('details.tool-group');
+        if (g) toolGroupSummary(g);
+        return;
+    }
+    const g = toolGroupFor(container, card);
+    g.querySelector('.tool-group-body').appendChild(card);
+    toolGroupSummary(g);
+}
+function toolGroupNoteFile(container, name) {
+    if (!container || !name) return;
+    const first = container.querySelector(':scope > .approval-card, :scope > .file-preview, :scope > *');
+    const g = toolGroupFor(container, container.querySelector(':scope > details.tool-group') ? null : first);
+    const line = document.createElement('div');
+    line.className = 'tool-group-file';
+    line.textContent = 'Shared ' + name;
+    g.querySelector('.tool-group-body').appendChild(line);
+    toolGroupSummary(g);
 }
 
 // "Save to memory?" prompt, sent by the server as the SSE event {memory_prompt: {fact, session}}.
@@ -6004,8 +6726,48 @@ function deskPopInput() {
 }
 
 // ---------------------------------------------------------------- 4. usage meter + model / thinking, 5. plan mode
+// V6 UI: the 4B is the dark Lucy, the 12B the light one; the button in the input bar switches between them and the
+// sidebar logo follows the loaded model (the welcome screen keeps the logo with both).
+function modelLogo(id) {
+    const s = String(id || '').toLowerCase();
+    return s.includes('12b') ? '/assets/logo/lucy_light_logo.png'
+        : s.includes('4b') ? '/assets/logo/lucy_dark_logo.png' : '/assets/logo/lucy_logo.png';
+}
+function nextModel(st) {
+    const ids = (st && st.models || []).map(m => m.id);
+    if (ids.length < 2) return null;
+    return ids[(ids.indexOf(st.active) + 1) % ids.length];
+}
+function applyModelLogos(st) {
+    if (!st) return;
+    const logo = modelLogo(st.active);
+    const brand = document.querySelector('.sidebar .brand-logo, .brand-logo');
+    if (brand && brand.getAttribute('src') !== logo) brand.setAttribute('src', logo);
+    const btn = document.getElementById('modelBtn');
+    const img = document.getElementById('modelBtnImg');
+    if (!btn || !img) return;
+    if (img.getAttribute('src') !== logo) img.setAttribute('src', logo);
+    const label = id => ((st.models || []).find(m => m.id === id) || {}).label || id;
+    const nxt = nextModel(st);
+    const busy = st.phase === 'loading' || st.phase === 'switching';
+    btn.disabled = !nxt || busy;
+    btn.classList.toggle('busy', busy);
+    btn.dataset.model = st.active || '';
+    btn.title = busy ? 'Loading ' + label(st.active) + '...'
+        : label(st.active) + (nxt ? ' (click to switch to ' + label(nxt) + ')' : '');
+    btn.setAttribute('aria-label', btn.title);
+}
+function toggleModel() {
+    const nxt = nextModel(desk.llm);
+    if (!nxt) return;
+    const btn = document.getElementById('modelBtn');
+    if (btn) { btn.disabled = true; btn.classList.add('busy'); }
+    saveLlmSetting('model', nxt);
+}
+
 function deskApplyLlm(st) {
     desk.llm = st;
+    applyModelLogos(st);
     const sel = document.getElementById('deskModel');
     if (sel) { sel.innerHTML = st.models.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join(''); sel.value = st.active; }
     const t = document.getElementById('deskThink');
@@ -6290,6 +7052,223 @@ async function signOutOtherSessions() {
 // chat.html has no inline on*="" attributes (the CSP forbids them). Controls carry data-click / data-change /
 // data-input / data-submit = an action name from UI_ACTIONS, optionally data-arg (a fixed string) or data-pass
 // (checked | value | event). Each element gets its own listener, so stopPropagation works like it did inline.
+// ---- V6 E: "Lucy is noticing" (awareness) -------------------------------------------------------------------------
+// The header chip shows that she notices (and what, on hover); one click pauses it for an hour or resumes it.
+const AW_STATE_WORDS = {flow: 'in flow', steady: 'steady', winding_down: 'winding down', pausing: 'a short pause',
+                        away: 'away', gaming: 'gaming', idle: 'idle'};
+let _aw = null;
+async function loadAwareness() {
+    try {
+        const r = await fetch('/api/proactive/awareness', {headers: authHeaders()});
+        if (!r.ok) throw new Error(r.statusText);
+        _aw = await r.json();
+    } catch (e) { _aw = null; }
+    const chip = document.getElementById('noticeChip');
+    if (chip) {
+        chip.hidden = !(_aw && _aw.enabled);
+        const paused = !!(_aw && _aw.paused_until);
+        chip.classList.toggle('paused', paused);
+        chip.classList.toggle('watching', !!(_aw && _aw.screen === 'watch') && !paused);     // V6 H
+        const txt = document.getElementById('noticeChipText');
+        if (txt) txt.textContent = paused ? 'Paused' : 'Noticing';
+        const now = (_aw && _aw.now) || {};
+        const side = (_aw && _aw.side && _aw.side.app) ? ', ' + _aw.side.app + ' on the side' : '';
+        const watching = _aw && _aw.screen === 'watch' ? ' Watching the screen.' : '';
+        chip.title = paused ? 'Noticing is paused until ' + new Date(_aw.paused_until * 1000).toLocaleTimeString() + ' (click to resume)'
+            : 'Lucy notices what you are doing' + (now.category ? ': ' + now.category + (now.state ? ', ' + (AW_STATE_WORDS[now.state] || now.state) : '') : '') + side + '.' + watching + ' (click to pause for an hour)';
+    }
+    if (!_aw) return;
+    const en = document.getElementById('awEnabled'); if (en) en.checked = !!_aw.enabled;
+    const ti = document.getElementById('awTitles'); if (ti) ti.checked = !!_aw.titles;
+    const sc = document.getElementById('awScreen'); if (sc && document.activeElement !== sc) sc.value = _aw.screen === 'watch' ? 'watch' : 'ask';
+    const pv = document.getElementById('awPrivate');
+    if (pv && document.activeElement !== pv) pv.value = (_aw.private || []).join('\n');
+    const pd = document.getElementById('awPrivateDefault');
+    if (pd) pd.textContent = 'Always private: ' + (_aw.private_default || []).join(', ');
+    const pb = document.getElementById('awPauseBtn'); if (pb) pb.textContent = _aw.paused_until ? 'Resume noticing' : 'Pause for 1 hour';
+    const nw = document.getElementById('awNow');
+    if (nw) {
+        const now = _aw.now || {};
+        nw.textContent = !_aw.enabled ? 'Noticing is off.' : _aw.paused_until ? 'Paused.'
+            : 'Right now: ' + (now.app || 'nothing yet') + (now.category ? ' (' + now.category + ')' : '') + (now.state ? ', ' + (AW_STATE_WORDS[now.state] || now.state) : '');
+    }
+}
+
+async function saveAwareness() {
+    const body = {enabled: !!document.getElementById('awEnabled').checked, titles: !!document.getElementById('awTitles').checked,
+                  screen: (document.getElementById('awScreen') || {}).value === 'watch' ? 'watch' : 'ask',
+                  private: document.getElementById('awPrivate').value.split('\n').map(x => x.trim()).filter(Boolean)};
+    try {
+        await fetch('/api/proactive/awareness', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}), body: JSON.stringify(body)});
+    } catch (e) { /* shown as it was on the next load */ }
+    loadAwareness();
+}
+
+async function toggleNoticing() {
+    const minutes = _aw && _aw.paused_until ? 0 : 60;
+    try {
+        await fetch('/api/proactive/awareness/pause', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}), body: JSON.stringify({minutes})});
+    } catch (e) { /* the next load shows the real state */ }
+    loadAwareness();
+}
+
+async function forgetNoticed() {
+    if (!confirm('Forget everything Lucy noticed so far (the activity timeline)?')) return;
+    try { await fetch('/api/proactive/awareness/forget', {method: 'POST', headers: authHeaders()}); } catch (e) { /* ignore */ }
+    loadAwareness();
+}
+setTimeout(loadAwareness, 1500);
+setInterval(loadAwareness, 30000);
+
+// ---- V7 C3: realtime sync between screens (desktop app, PC browser, phone). Only ids travel; the page fetches what
+// changed. The user's choice: other screens show the FINISHED reply (no live text while she writes). Drafts and the
+// attached files are never synced. One EventSource per tab; the browser reconnects by itself (Last-Event-ID).
+const liveSync = {es: null, timer: null, listTimer: null, state: ''};
+
+function setLiveState(state) {
+    liveSync.state = state;
+    const dot = document.getElementById('liveDot');
+    if (!dot) return;
+    dot.className = 'live-dot ' + state;
+    const txt = {live: 'in sync with your other screens', reconnecting: 'reconnecting...', offline: 'offline'}[state] || state;
+    dot.title = 'Sync: ' + txt;
+    dot.setAttribute('aria-label', 'Sync: ' + txt);
+}
+
+function syncSessionList() {
+    clearTimeout(liveSync.listTimer);
+    liveSync.listTimer = setTimeout(() => { loadSessions(); }, 250);      // a burst of events -> one reload
+}
+
+async function syncOpenSession(sid) {
+    if (sid !== currentSessionId || (isStreaming && streamingSid === sid)) return;   // our own turn: already shown
+    try {
+        const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}`, {headers: authHeaders(), cache: 'no-cache'});
+        if (!r.ok || sid !== currentSessionId) return;
+        const data = await r.json();
+        const shown = [...chatContainer.querySelectorAll('.message-row[data-mid]')].map(e => Number(e.dataset.mid));
+        const last = shown.length ? Math.max(...shown) : 0;
+        const nearBottom = chatContainer.scrollHeight - chatContainer.scrollTop - chatContainer.clientHeight < 160;
+        const fresh = (data.messages || []).filter(m => Number(m.id) > last);
+        if (!fresh.length) return;
+        if (sessions[sid]) sessions[sid].messages = data.messages || [];
+        fresh.forEach(renderStoredMessage);
+        if (nearBottom) scrollToBottom();
+    } catch (e) { /* the next event or the resync tries again */ }
+}
+
+function onSyncEvent(ev) {
+    let d;
+    try { d = JSON.parse(ev.data); } catch (e) { return; }
+    if (d.type === 'resync') { syncSessionList(); if (currentSessionId) syncOpenSession(currentSessionId); return; }
+    if (['session_created', 'session_changed', 'session_deleted', 'turn_finished'].includes(d.type)) syncSessionList();
+    if (d.type === 'session_deleted' && d.session === currentSessionId && !(isStreaming && streamingSid === d.session)) {
+        chatContainer.textContent = '';
+        const note = document.createElement('div');
+        note.className = 'compact-divider sync-note';
+        note.textContent = 'This chat was deleted on another screen.';
+        chatContainer.appendChild(note);
+        currentSessionId = null;
+        return;
+    }
+    if ((d.type === 'message_added' || d.type === 'turn_finished') && d.session) syncOpenSession(d.session);
+}
+
+function startLiveSync() {
+    if (typeof EventSource === 'undefined') return;
+    if (liveSync.es) liveSync.es.close();
+    setLiveState('reconnecting');
+    const es = new EventSource('/api/events');
+    liveSync.es = es;
+    es.onopen = () => setLiveState('live');
+    es.onmessage = onSyncEvent;
+    es.onerror = () => setLiveState(navigator.onLine === false ? 'offline' : 'reconnecting');
+}
+
+// a phone that slept, a PC that resumed, the network coming back: catch up once
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (!liveSync.es || liveSync.es.readyState === 2) startLiveSync();
+    syncSessionList();
+    if (currentSessionId) syncOpenSession(currentSessionId);
+});
+window.addEventListener('online', () => { startLiveSync(); syncSessionList(); });
+window.addEventListener('offline', () => setLiveState('offline'));
+startLiveSync();
+
+// ---- V7 D4: Settings > Thoughts (her private side-thoughts; hidden unless opened). Text only through textContent.
+async function loadThoughts() {
+    const body = document.getElementById('thoughtsBody');
+    if (!body) return;
+    try {
+        const r = await fetch('/api/thoughts');
+        const d = await r.json();
+        document.getElementById('thoughtsPaused').checked = !!d.paused;
+        const lv = d.level || {};
+        const md = d.mood || {};
+        document.getElementById('moodOn').checked = md.enabled !== false;
+        const g = md.latest;
+        document.getElementById('moodNow').textContent = md.enabled === false ? 'Mood guess is off.'
+            : (g && g.mood && g.mood !== 'neutral' ? `Her current guess: ${g.mood} (${Math.round((g.confidence || 0) * 100)}%: ${(g.why || []).join(', ')})` : 'Her current guess: nothing clear yet.');
+        document.getElementById('thoughtsLevel').textContent = lv.level === 'high'
+            ? `PC under heavy load (${(lv.why || []).join(', ')}): no new thoughts, short answers.`
+            : (lv.level === 'low' ? 'PC nearly idle: everything on.' : '');
+        body.textContent = '';
+        const items = d.items || [];
+        if (!items.length) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 5;
+            td.textContent = 'No thoughts yet.';
+            tr.appendChild(td);
+            body.appendChild(tr);
+            return;
+        }
+        for (const t of items) {
+            const tr = document.createElement('tr');
+            const when = new Date((t.created || 0) * 1000);
+            for (const v of [when.toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}),
+                             t.kind, t.text, String(t.uses || 0)]) {
+                const td = document.createElement('td');
+                td.textContent = v;
+                tr.appendChild(td);
+            }
+            const td = document.createElement('td');
+            const b = document.createElement('button');
+            b.className = 'settings-action-btn';
+            b.textContent = 'Forget';
+            b.addEventListener('click', async () => {
+                await fetch(`/api/thoughts/${encodeURIComponent(t.id)}`, {method: 'DELETE'});
+                loadThoughts();
+            });
+            td.appendChild(b);
+            tr.appendChild(td);
+            body.appendChild(tr);
+        }
+    } catch (e) { console.error('Failed to load thoughts:', e); }
+}
+
+async function setMoodOn(on) {
+    await fetch('/api/thoughts/mood', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: !!on})});
+    loadThoughts();
+}
+
+async function resetMood() {
+    await fetch('/api/thoughts/mood', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({reset: true})});
+    loadThoughts();
+}
+
+async function clearThoughts() {
+    await fetch('/api/thoughts', {method: 'DELETE'});
+    loadThoughts();
+}
+
+async function setThoughtsPaused(paused) {
+    await fetch('/api/thoughts/pause', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                         body: JSON.stringify({paused: !!paused})});
+    loadThoughts();
+}
+
 const UI_ACTIONS = {
     openSettings, closeSettings, closeTokenModal, closeLogsModal, filterSkills, filterConnectors,
     switchSettingsTab, stopServer, sealSafetyChanges, saveToken, runTraceReview, runReflectionNow,
@@ -6301,6 +7280,10 @@ const UI_ACTIONS = {
     openAvatar, closeAvatar, avatarChatSend,
     pickAvatarModel, toggleLookEditor, toggleAvatarChat, closeAvatarDrawers, avatarResetView, lookUndo, lookSurprise,
     lookResetAll, lookSaveAs, lookImport, lookMakePictures,
+    toggleNoticing, saveAwareness, forgetNoticed,                      // V6 E
+    toggleModel,                                                       // V6 UI
+    loadThoughts, clearThoughts, setThoughtsPaused,                    // V7 D4
+    setMoodOn, resetMood,                                              // V7 F2
 };
 
 function runUiAction(name, el, ev) {

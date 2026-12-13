@@ -175,14 +175,14 @@ LUCY_AUDIO_MODEL = "cielvox26"
 #   "browser"     - old path: PCM chunk files are sent to the web UI and played with Web Audio
 #                   (use this when you chat from a phone/another device).
 LUCY_AUDIO_PLAYBACK = os.environ.get("LUCY_AUDIO_PLAYBACK", "directsound").lower()
-LUCY_AUDIO_PREBUFFER_MS = int(os.environ.get("LUCY_AUDIO_PREBUFFER_MS", "800"))   # lead before the first sound
+LUCY_AUDIO_PREBUFFER_MS = int(os.environ.get("LUCY_AUDIO_PREBUFFER_MS", "1000"))  # lead before the first sound
+# (V6 C3: 1000 like the browser player; the voice bench found 800 one stutter short for a whole reply)
 LUCY_AUDIO_RESUME_MS = int(os.environ.get("LUCY_AUDIO_RESUME_MS", "600"))         # lead after a real underrun
 # (the player's own default is 200: a 200 ms refill after a dry spell means another dry spell right away)
 LUCY_AUDIO_SAMPLE_RATE = 24000
-MAX_CONTEXT_TOKENS = 8192      # token budget for session history + system prompts
-MAX_CONTEXT_MESSAGES = 50      # hard ceiling on messages loaded (safety)
-COMPRESSION_THRESHOLD = 0.75   # start summarizing when 75% of budget is used
-SUMMARY_RESERVE_TOKENS = 2048  # keep this many tokens free for the response
+MAX_CONTEXT_MESSAGES = 400     # V7 A: only a safety ceiling now; compaction keeps long chats inside the context
+# (V7 G5: MAX_CONTEXT_TOKENS / COMPRESSION_THRESHOLD / SUMMARY_RESERVE_TOKENS were never read and are gone: the real
+#  limits are server/compaction.py (TRIGGER / TARGET / SAFETY) and the loop's ctx_safety, from the model's -c.)
 DEFAULT_TEMPERATURE = 0.5
 MAX_TOOL_ROUNDS = int(os.environ.get("LUCY_MAX_TOOL_ROUNDS", "0"))    # safety ceiling on tool rounds per turn; 0 = none (a task runs until it is done or you stop it)
 LUCY_MAX_TOKENS = int(os.environ.get("LUCY_MAX_TOKENS", "4096"))      # per model call (big tool args need room)
@@ -337,7 +337,8 @@ _DB_PATH = str(_paths.RUNTIME / "sessions.sqlite")
 _PATH = Path(_DB_PATH)
 _PATH.parent.mkdir(parents=True, exist_ok=True)
 
-_db_lock = threading.RLock()
+from lucy.server.timed_lock import TimedRLock  # noqa: E402
+_db_lock = TimedRLock("db")       # V7 G4: an RLock that reports holds longer than 250 ms (measure first)
 _conn = sqlite3.connect(_DB_PATH, check_same_thread=False)
 _conn.row_factory = sqlite3.Row
 
@@ -410,6 +411,11 @@ _conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updat
 _conn.execute("CREATE INDEX IF NOT EXISTS idx_summaries_session ON summaries(session_id)")   # V5: summary lookup
 _conn.commit()
 _MIGRATION_REPORT = _db_migrate.run(_conn, _db_lock, _PATH)      # numbered schema upgrades; copies the database first
+from lucy.server import compaction as _compaction  # noqa: E402  (V7 A: long chats fold into a running summary)
+from lucy import thoughts as _thoughts  # noqa: E402  (V7 D: her private side-thoughts, rules only)
+from lucy import friction as _friction  # noqa: E402  (V7 F4: optional work follows the PC's load)
+from lucy.server import events as _events  # noqa: E402  (V7 C3: realtime sync between screens)
+_compaction.ensure_schema(_conn, _db_lock)        # not a numbered migration: it must work even if an older one failed
 _health.install_log_capture()
 _STARTED_AT = time.time()
 
@@ -450,7 +456,7 @@ def _mask_token(token: str) -> str:
 from lucy.server import sessions_db as _sessions_db  # noqa: E402  (uses _conn, _db_lock, _library above at call time)
 from lucy.server.sessions_db import (_session_exists, _ensure_session, _fallback_session_title,  # noqa: E402,F401
                                      _generate_session_title, _llm_title_from_query, _get_messages,
-                                     _get_messages_full, _append_message, _list_sessions_db, _delete_session_db,
+                                     _get_messages_full, _get_history_after, _append_message, _list_sessions_db, _delete_session_db,
                                      _search_messages, _update_session, _import_session,
                                      _is_temp_session, _purge_temp_sessions, TEMP_PREFIX)
 
@@ -567,6 +573,7 @@ TOOLS.extend(_autonomy.TOOL_DEFS)        # task (P8)
 # schema of the same name in place; new ones are appended.
 from lucy.tools import registry as _tool_registry
 from lucy.tools import routing as _routing
+from lucy.server import tool_sets as _tool_sets          # V6 B2: one stable tool list per chat
 _tool_registry.default.discover()
 for _spec in _tool_registry.default.all_specs():
     _idx = next((i for i, t in enumerate(TOOLS) if t["function"]["name"] == _spec.name), None)
@@ -729,6 +736,16 @@ def _end_speech() -> None:
 # story; 8 / x runs at 1.6x real time (too slow). Override with LUCY_TTS_FRAMES_PER_EVENT / LUCY_TTS_LOOKAHEAD.
 from lucy.server.speech_pipeline import tts_stream_options as _tts_stream_options  # noqa: E402
 _TTS_STREAM_OPTIONS = _tts_stream_options()
+
+# V6 C2: short phrases play from a disk cache (server/phrase_cache.py); the key changes with the voice build/config.
+from lucy.server import phrase_cache as _phrase_cache   # noqa: E402
+_PHRASES = _phrase_cache.PhraseCache(_paths.RUNTIME / "cache" / "tts")
+
+
+def _voice_signature() -> str:
+    """The voice server's identity for the phrase cache: model, exe build, server.json (holds the voice), options."""
+    from lucy.server import voice_control as _vc
+    return _phrase_cache.signature("", LUCY_AUDIO_MODEL, _vc.LUCY_AUDIO_EXE, _vc.LUCY_AUDIO_CONFIG, _TTS_STREAM_OPTIONS)
 _TTS_FIRST_REFUSED = {"refused": False}   # set once if the running lucy_audio rejects the first-event option
 
 
@@ -1346,6 +1363,8 @@ async def _proactive_llm_complete(messages: list, opts: dict) -> str:
         payload["response_format"] = {"type": "json_schema",
                                       "json_schema": {"name": "reply", "schema": opts["json_schema"]}}
     async with httpx.AsyncClient(timeout=opts.get("timeout", 45.0)) as client:
+        from lucy.server import speed_probe as _speed
+        _speed.side_call("proactive")                      # V6 B0: may push the chat out of llama's cache
         resp = await client.post(f"{llm.api_url}/chat/completions", json=payload)
         if resp.status_code in (400, 422) and "response_format" in payload:
             logger.info(f"model refused response_format (HTTP {resp.status_code}); retrying without it")
@@ -1494,10 +1513,16 @@ async def _proactive_start():
             persona=_persona_text, llm_ready=_proactive_llm_ready, llm_complete=_proactive_llm_complete,
             run_agent=_proactive_run_agent, memory_context=_memory_manager.get_contextual_memory,
             sticker=_proactive_sticker, speak=_proactive_speak, greet=_proactive_greet, paused=lambda: _safety.get().paused,
-            job_hooks=_jobs_hooks()))
+            job_hooks=_jobs_hooks(), see=_proactive_see))
         await _proactive.start()
     except Exception as e:                                # noqa: BLE001 - Lucy must start even if this cannot
         logger.error(f"Proactive system failed to start: {e}", exc_info=True)
+
+
+async def _proactive_see(path: str, prompt: str) -> str:
+    """V6 H: the loaded model's description of a picture (watch mode); the same call as the analyze_image tool."""
+    from lucy.tools.media import _analyze_image
+    return await _analyze_image(path, prompt)
 
 
 @_on_shutdown
@@ -1699,6 +1724,10 @@ app.include_router(_routes_chat.router)
 from lucy.server.routes_chat import chat_endpoint, tts_endpoint, cua_endpoint, cli_chat_endpoint  # noqa: E402,F401
 from lucy.server import routes_avatar as _routes_avatar  # noqa: E402  (V4: Lucy Avatar control + /avatar proxy)
 app.include_router(_routes_avatar.router)
+from lucy.server import routes_thoughts as _routes_thoughts  # noqa: E402  (V7 D4: the Thoughts panel)
+app.include_router(_routes_thoughts.router)
+from lucy.server import routes_events as _routes_events  # noqa: E402  (V7 C3: /api/events)
+app.include_router(_routes_events.router)
 from lucy.server import avatar_control as _avatar_control  # noqa: E402
 _on_shutdown(_avatar_control.shutdown)                     # stop lucy_avatar with Lucy Core
 _on_startup(lambda: _purge_temp_sessions())               # V4: avatar mini-chat leftovers from a closed browser

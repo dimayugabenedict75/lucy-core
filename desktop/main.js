@@ -252,6 +252,7 @@ function createWindow() {
     if (input.type !== 'keyDown') return;
     if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) wc.toggleDevTools();
     if (input.control && !input.shift && input.key.toLowerCase() === 'r') wc.reload();
+    if (input.key === 'F5') wc.reload();                                  // V7 C3e: like a browser
     if (input.control && (input.key === '=' || input.key === '+')) wc.setZoomLevel(wc.getZoomLevel() + 0.5);   // menu is removed,
     if (input.control && input.key === '-') wc.setZoomLevel(wc.getZoomLevel() - 0.5);                         // so zoom keys are manual
     if (input.control && input.key === '0') wc.setZoomLevel(0);
@@ -284,6 +285,7 @@ function buildTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Lucy', click: () => showWindow() },
     { label: 'Open in browser', click: () => shell.openExternal(BASE) },
+    { label: 'Reload page', click: () => { if (win && !win.isDestroyed()) { win.webContents.reloadIgnoringCache(); showWindow(); } } },   // V7 C3e
     { type: 'separator' },
     { label: 'Restart Lucy Core', click: () => restartLucy() },
     { label: 'Stop Lucy Core (exit)', click: () => quitAll() },

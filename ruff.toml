@@ -10,5 +10,4 @@ ignore = ["F401"]          # unused imports: many are re-exports; enable after a
 
 [lint.per-file-ignores]
 "src/lucy/safety/policy.py" = ["F841"]   # sealed file: a cosmetic unused local, not worth a reseal
-"src/lucy/memory/hook.py" = ["F841"]      # unused duplicate, delete with: git rm src/lucy/memory/hook.py (C3)
 "tests/*" = ["F811", "F841"]

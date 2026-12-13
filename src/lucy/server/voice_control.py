@@ -111,8 +111,35 @@ def _warm_up() -> None:
                 for _ in r.iter_bytes():                  # read and throw away; the point is the load
                     pass
         _warm.update(state="ready", seconds=round(time.monotonic() - t0, 1))
+        _warm["fillers"] = _make_fillers(body)             # V6 C2: the short "Hmm." clips, if not cached yet
     except Exception as e:                                # noqa: BLE001 - warm-up is a nicety, never an error
         _warm.update(state="failed", error=str(e)[:200])
+
+
+def _make_fillers(body: dict) -> int:
+    """V6 C2: speak the fillers (phrase_cache.FILLERS) with the same stream options as real replies and keep their
+    audio, so a voice turn can play one at once while the model is still reading. Returns how many were made."""
+    try:
+        from lucy.server import phrase_cache as P
+        if not P.fillers_enabled():
+            return 0
+        import httpx
+        from lucy.server import api as _api                       # loaded by now (it includes this router)
+        opts = dict(_api._TTS_STREAM_OPTIONS or {})
+        if _api._TTS_FIRST_REFUSED.get("refused"):
+            opts.pop("stream_first_frames_per_event", None)
+
+        def synth(text):
+            req = {**body, "input": text, **({"options": opts} if opts else {})}
+            with httpx.Client(timeout=120.0) as c:
+                with c.stream("POST", f"http://127.0.0.1:{LUCY_AUDIO_PORT}/v1/audio/speech", json=req,
+                              headers={"Accept": "text/event-stream"}) as r:
+                    if r.status_code != 200:
+                        return None
+                    return P.parse_sse_audio(r.iter_lines())
+        return P.warm_fillers(_api._PHRASES, _api._voice_signature(), synth)
+    except Exception:                                     # noqa: BLE001 - fillers are a nicety
+        return 0
 
 
 def _start_warm_up() -> None:

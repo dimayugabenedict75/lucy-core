@@ -41,3 +41,4 @@ class ProactiveHost:
     speak: Callable[[str], Awaitable[None]] | None = None            # speak through Lucy Audio on this PC
     greet: Callable[[str], Awaitable[None]] | None = None            # V5 C: the avatar reacts when Lucy speaks first
     job_hooks: object | None = None                                  # lucy.autonomy.JobHostHooks (P8 task queue); None = tasks cannot run agents
+    see: Callable[[str, str], Awaitable[str]] | None = None          # V6 H: (image path, prompt) -> what the model sees

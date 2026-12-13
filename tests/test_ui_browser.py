@@ -8,6 +8,7 @@ import json
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -26,14 +27,25 @@ SESSIONS = {"sessions": [
 
 # C1/C3/C4 (memory review, chat search, memory health): stub answers for the new controls
 POSTED: list = []
+LLM_STATUS: dict = {"active": "lucy-4b", "phase": "idle", "message": "Lucy 4B ready", "sleeping": False,
+                    "temperature": 0.5, "reasoning": False, "kv_cache": "q8_0", "flash_attn": "off", "mode": "lazy",
+                    "models": [{"id": "lucy-4b", "label": "Lucy 4B", "ready": True, "port": 47822, "temperature": 0.5},
+                               {"id": "lucy-12b", "label": "Lucy 12B", "ready": False, "port": 47821, "temperature": 0.7}]}
+PRELOAD_LOOK: dict = {"name": None}
+AWARE: dict = {"enabled": True, "titles": True, "paused_until": 0, "screen": "ask", "side": {"app": "", "category": ""}, "private": [], "private_default": ["keepass", "bank"],
+               "categories": {}, "now": {"app": "Code.exe", "category": "coding", "state": "flow", "idle_s": 2}}   # V6 E                # V6 D1: what /api/avatar/look-preload answers (switched by the test)
 TIMES: dict = {}                                  # V4 phase 2: when the reply's voice chunk and its face action came
 CHAT_HITS = {"query": "drivers", "mode": "fts", "results": [
     {"session_id": "s1", "title": "GPU talk", "mid": 7, "role": "assistant", "date": "2026-11-30 10:00:00",
      "snippet": "the NVIDIA [[drivers]] crashed <b>again</b>"}]}
+SYNC_EVENTS: list = []                         # V7 C3: what the stub /api/events sends
 SESSION_S1 = {"title": "GPU talk", "messages": [
     {"id": 6, "role": "user", "content": "my screen froze", "timestamp": "2026-11-30 09:59:00", "attachments": []},
     {"id": 7, "role": "assistant", "content": "the NVIDIA drivers crashed again", "timestamp": "2026-11-30 10:00:00",
-     "attachments": []}]}
+     "attachments": []}],
+    # V7 A: compacted before message 6; the summary carries a hostile tag (must be sanitized)
+    "compactions": [{"at_rid": 6, "messages": 12, "mechanical": False, "created_at": "2026-11-30 09:59:00",
+                     "summary": "- The user picked port 47820.\n- <img src=x onerror=alert(1)> stays text"}]}
 MEM_ALL = {"active": [{"id": 5, "text": "Benny's build server is Gremlin", "category": "fact", "importance": 3,
                        "source": "agent"}], "archived": [], "vectors": {"mode": "tfidf", "have": 0, "total": 1}}
 MEM_REVIEW = {"count": 1, "items": [dict(MEM_ALL["active"][0], queued="2026-11-30 10:01:00", session_id="s1",
@@ -66,7 +78,11 @@ AVATAR_JS = (b"window.__mouth = []; window.__rows = []; window.lucyAvatar = {mou
              b"   var pic = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';"
              b"   return {ok: true, swaps: true, meshes: [a.param + '_m1', a.param + '_m2'],"
              b"   options: [{value: 0, empty: true}, {value: 10, thumb: pic}, {value: 20, thumb: pic}]}; },"
-             b" partMeshIds: function (p) { return []; }};")
+             b" partMeshIds: function (p) { return []; },"
+             # V6 D1/D0: the hand-over of her look, what she wears, the renderer's own timeline
+             b" preload: function (look) { window.__preloaded = look; },"
+             b" status: function () { return {loaded: true, look: window.__preloaded ? window.__preloaded.name : null}; },"
+             b" timeline: function () { return {renderer_boot: Date.now() - 300, first_frame: Date.now() - 100}; }};")
 
 
 TINY_PNG = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -145,6 +161,30 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
+        if path == "/api/events":                     # V7 C3: a stub event stream; "sync me" in a chat pushes one
+            import time as _t
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            try:
+                self.wfile.write(b"retry: 1000\n\n: hello\n\n")
+                self.wfile.flush()
+                sent, t0 = 0, _t.monotonic()
+                while _t.monotonic() - t0 < 6:
+                    while sent < len(SYNC_EVENTS):
+                        self.wfile.write(f"id: t-{sent + 1}\ndata: {json.dumps(SYNC_EVENTS[sent])}\n\n".encode())
+                        self.wfile.flush()
+                        sent += 1
+                    _t.sleep(0.1)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
+        if path == "/api/sessions/s1" and SYNC_EVENTS:                  # the message added on the other screen
+            extra = {"id": 8, "role": "user", "content": "sent from the phone", "timestamp": "2026-11-30 10:01:00",
+                     "attachments": []}
+            return self._send(json.dumps(dict(SESSION_S1, messages=SESSION_S1["messages"] + [extra])).encode(),
+                              "application/json")
         html = {"/": "chat.html", "/health-panel": "health.html", "/memory-panel": "memory.html"}
         if path in html:
             return self._send(_page(html[path]).encode(), "text/html; charset=utf-8", csp=True)
@@ -155,6 +195,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                   "/proactive.js": (ROOT / "src" / "lucy" / "proactive" / "client.js", "application/javascript")}
         if path in static:
             return self._send(static[path][0].read_bytes(), static[path][1])
+        if path.startswith("/assets/logo/"):                              # V6 UI: the real logo files
+            f = ROOT / "assets" / "logo" / path.rsplit("/", 1)[-1]
+            if f.is_file():
+                return self._send(f.read_bytes(), "image/png")
+        if path == "/api/proactive/awareness":                          # V6 E
+            return self._send(json.dumps(AWARE).encode(), "application/json")
+        if path == "/api/avatar/look-preload":
+            return self._send(json.dumps(PRELOAD_LOOK).encode(), "application/json")
+        if path == "/api/proactive/stream":            # V6: one greeting + one reminder for the toast-theme check
+            evs = [{"id": 1, "kind": "greeting", "title": "Lucy", "text": "Evening, Benny.", "mutable": True},
+                   {"id": 2, "kind": "reminder", "title": "Reminder", "text": "21:00 Take your meds"}]
+            body = "retry: 600000\n" + "".join(f"id: {e['id']}\ndata: {json.dumps(e)}\n\n" for e in evs)
+            return self._send(body.encode(), "text/event-stream")
         if path == "/vendor/fonts/fonts.css":
             return self._send(b"/* none */", "text/css")
         if path.startswith("/vendor/") and (UI / "vendor" / Path(path).name).is_file():
@@ -189,14 +242,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                  "/api/sessions": SESSION_LIST, "/api/safety/tools": TOOLS, "/api/safety/audit": AUDIT,
                  "/api/search/chats": CHAT_HITS, "/api/sessions/s1": SESSION_S1, "/api/memory/all": MEM_ALL,
                  "/api/memory/review": MEM_REVIEW, "/api/memory/health": MEM_HEALTH,
+                 "/api/thoughts": {"paused": False, "level": {"level": "high", "why": ["a full-screen game is running"]},
+                                   "items": [{"id": 7, "created": 1765600000, "kind": "observation", "uses": 2,
+                                              "text": "Benny has mentioned 'speed' 3 times <b>bold</b>"}]},
                  "/api/avatar/looks": LOOKS,
                  "/api/skills": {"skills": [{"id": 1, "name": "Web search", "trigger": "search, look up",
                                              "source": "imported", "enabled": True},
                                             {"id": 2, "name": "Calendar", "trigger": "meeting", "source": "learned",
                                              "enabled": False}]},
-                 "/api/llm/status": {"active": "lucy-4b", "phase": "idle", "message": "Lucy 4B ready", "sleeping": False,
-                                     "models": [{"id": "lucy-4b", "label": "Lucy 4B", "ready": True},
-                                                {"id": "lucy-12b", "label": "Lucy 12B", "ready": False}]}}
+                 "/api/llm/status": LLM_STATUS}
         if path == "/avatar/":
             return self._send(AVATAR_PAGE, "text/html; charset=utf-8")
         if path.startswith("/api/avatar/wardrobe/picture/"):              # V5 C round 3
@@ -249,7 +303,37 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._send(b'{"ok": true}', "application/json")
         if self.path.split("?")[0] == "/api/chat":                             # a reply with a face tag and a voice chunk
             n = int(self.headers.get("Content-Length") or 0)
-            self.rfile.read(n)
+            raw = self.rfile.read(n)
+            if b"long stream please" in raw:           # V7 G2: 600 chunks, ~24K characters
+                chunks = [{"content": f"Line {i}: " + "word " * 7 + ("\n\n" if i % 10 == 9 else " ")} for i in range(600)]
+                body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + 'data: {"content": "THE END"}\n\ndata: [DONE]\n\n'
+                return self._send(body.encode(), "text/event-stream")
+            if b"sync me" in raw:                     # V7 C3: the server tells every OTHER screen about the new message
+                SYNC_EVENTS.append({"type": "message_added", "session": "s1", "message": 8, "role": "user"})
+                SYNC_EVENTS.append({"type": "session_changed", "session": "s1"})
+                body = 'data: {"content": "Got it."}\n\ndata: [DONE]\n\n'
+                return self._send(body.encode(), "text/event-stream")
+            if b"slow reply" in raw:          # V6: a reply that is NOT done yet (text + an approval card, then a pause)
+                import time as _t
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                first = [{"content": "I'll run a network speed test for you."},
+                         {"approval_request": {"id": "slow-1", "tool": "run_shell_command", "summary": "Run a shell command",
+                                               "reason": "runs a program", "details": "ping -n 4 example.com"}},
+                         {"activity": "think"}]
+                self.wfile.write("".join(f"data: {json.dumps(e)}\n\n" for e in first).encode())
+                self.wfile.flush()
+                _t.sleep(2.5)
+                self.wfile.write(b'data: {"approval_resolved": {"id": "slow-1", "decision": "approve"}}\n\n'
+                                 b'data: {"content": " Done."}\n\ndata: [DONE]\n\n')
+                self.wfile.flush()
+                return
+            if b"long chat now" in raw:          # V7 A: the server folded old messages before this reply
+                events = [{"activity": "compact"}, {"compacted": {"messages": 3, "summary": "- folded", "mechanical": False,
+                                                                 "at_rid": 99}}, {"content": "Still here."}]
+                body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+                return self._send(body.encode(), "text/event-stream")
             import base64 as _b64                                             # V5 A2: the voice chunk inline
             events = [{"content": "That is wonderful! "}, {"avatar_act": {"emotion": "joy", "seconds": 6}},
                       {"pcm": _b64.b64encode(_loud_pcm(800)).decode()}, {"content": "Well done."}]
@@ -267,6 +351,32 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             UI_SETTINGS.update(json.loads(self.rfile.read(n) or b"{}"))
             POSTED.append(("/api/ui/settings", dict(UI_SETTINGS)))
             return self._send(json.dumps(UI_SETTINGS).encode(), "application/json")
+        if self.path.split("?")[0] == "/api/llm/settings":                 # V6 UI: the model button switches
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            POSTED.append(("/api/llm/settings", body))
+            st = dict(LLM_STATUS)
+            if body.get("model"):
+                st.update(active=body["model"], message=body["model"] + " ready")
+            return self._send(json.dumps(st).encode(), "application/json")
+        if self.path.split("?")[0] in ("/api/proactive/awareness", "/api/proactive/awareness/pause"):   # V6 E
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            POSTED.append((self.path.split("?")[0], body))
+            if self.path.endswith("/pause"):
+                AWARE["paused_until"] = (time.time() + 3600) if body.get("minutes") else 0
+            else:
+                AWARE.update({k: v for k, v in body.items() if k in ("enabled", "titles", "private", "screen")})
+            return self._send(json.dumps(AWARE).encode(), "application/json")
+        if self.path.split("?")[0] == "/__test/preload":                     # V6 D1: the test switches the look on/off
+            n = int(self.headers.get("Content-Length") or 0)
+            PRELOAD_LOOK.clear()
+            PRELOAD_LOOK.update(json.loads(self.rfile.read(n) or b'{"name": null}'))
+            return self._send(b'{"ok": true}', "application/json")
+        if self.path.split("?")[0] == "/api/avatar/timeline":                # V6 D0
+            n = int(self.headers.get("Content-Length") or 0)
+            POSTED.append(("/api/avatar/timeline", json.loads(self.rfile.read(n) or b"{}")))
+            return self._send(b'{"ok": true}', "application/json")
         if self.path.split("?")[0] == "/api/avatar/wardrobe/row":           # V5 C round 3
             n = int(self.headers.get("Content-Length") or 0)
             row = json.loads(self.rfile.read(n) or b"{}")
@@ -340,6 +450,13 @@ def test_pages_in_a_real_browser():
     assert {"meshes": ["ParamShirtType_m1", "ParamShirtType_m2"], "rgb": [1, 0, 0]} in tints, tints
     assert saved[-1]["tints"] == {"ParamShirtType": {"meshes": ["ParamShirtType_m1", "ParamShirtType_m2"], "rgb": [1, 0, 0]}}
     assert ("/api/avatar/looks/wear-default", {}) in POSTED, POSTED                   # the look comes back on open
+    # V6 D1: with a default look the renderer gets it first and the page only stores it (quiet)
+    assert ("/api/avatar/looks/wear-default", {"quiet": True}) in POSTED, POSTED
+    # V6 E: the chip paused for an hour, then resumed
+    pauses = [b for p, b in POSTED if p == "/api/proactive/awareness/pause"]
+    assert {"minutes": 60} in pauses and {"minutes": 0} in pauses, pauses
+    tl = [b for p, b in POSTED if p == "/api/avatar/timeline"]                        # V6 D0
+    assert tl and {"click", "bridge_up", "page_set", "ready", "renderer_boot"} <= set(tl[-1]["marks"]), tl
     assert ("/api/avatar/looks/default", {"chat_model": "lucy-12b", "name": "Rebel"}) in POSTED, POSTED
     assert ("DELETE /api/skills/2", {}) in POSTED, POSTED                              # B2: Remove works
     assert ("/api/skills", {"name": "Haiku", "trigger": "poem, haiku",

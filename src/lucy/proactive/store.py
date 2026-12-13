@@ -53,7 +53,7 @@ CREATE INDEX IF NOT EXISTS idx_ev_ts ON events(ts);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-INITIATIVE_KINDS = ("greeting", "checkin", "alert")
+INITIATIVE_KINDS = ("greeting", "checkin", "alert", "notice")   # notice: V6 E (awareness)
 
 
 class Store:

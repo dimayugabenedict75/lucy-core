@@ -15,7 +15,7 @@ from lucy import clock  # noqa: E402
 # no UTC anywhere
 # ====================================================================================================
 
-SKIP = {"install_proactive.py"}
+SKIP: set[str] = set()          # files allowed to use UTC helpers (none left)
 
 
 def test_no_utc_helpers_in_python_code():
@@ -52,8 +52,6 @@ def test_clock_roundtrip_and_label():
 
 def test_no_code_path_resolves_timezones_over_the_network_or_through_zoneinfo():
     for f in (ROOT / "src" / "lucy").rglob("*.py"):
-        if f.name == "install_proactive.py":           # old one-off installer, not loaded by the app
-            continue
         text = f.read_text(encoding="utf-8", errors="replace")
         assert "timeapi" not in text.lower(), f
         assert "zoneinfo" not in text and "tz_config" not in text, f

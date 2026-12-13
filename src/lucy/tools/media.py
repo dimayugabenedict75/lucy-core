@@ -64,6 +64,8 @@ async def _analyze_image(image_path: str, question: str = "") -> str:
 
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
+            from lucy.server import speed_probe as _speed
+            _speed.side_call("image")                       # V6 B0: may push the chat out of llama's cache
             resp = await client.post(
                 f"{llm.api_url}/chat/completions",
                 json=payload,

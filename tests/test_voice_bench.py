@@ -220,3 +220,52 @@ def test_old_reports_are_trimmed(tmp_path):
 def test_the_report_says_when_the_chat_busy_part_was_skipped():
     md = vb._md({"when": "x", "mode": "full", "streams": [], "chat_note": "no chat model was loaded"})
     assert "**Note:** no chat model was loaded." in md
+
+
+def test_xennas_setting_is_measured_idle_and_while_the_chat_model_writes():
+    """V6 C0: the cielvox author runs fixed 6-frame chunks with lookahead 12; the user hears her first word cut off
+    only while the model is still writing text, so the busy run must include it."""
+    from lucy import voice_bench as VB
+    assert VB.XENNA == ("6/12 (Xenna)", 6, 12)
+    assert VB.XENNA in VB.SETTINGS_FULL and VB.XENNA in VB.SETTINGS_QUICK
+    assert VB._setting_opts(VB.XENNA) == {"stream_frames_per_event": 6, "stream_lookahead_margin": 12} or \
+        {k: v for k, v in VB._setting_opts(VB.XENNA).items() if k.startswith("stream_")} == \
+        {"stream_frames_per_event": 6, "stream_lookahead_margin": 12}
+    src = open(VB.__file__, encoding="utf-8").read()
+    busy = src[src.index("busy_settings = []"):src.index('report["under_load"], report["chat_port"]')]
+    assert "XENNA" in busy and "for st in busy_settings:" in busy and "busy_check(" in busy
+
+
+def test_a_busy_row_says_whether_the_chat_model_was_really_writing():
+    """Session 8: 173 tokens in the whole busy run; the first row ran at RTF 3.7 (the model writing), the next two
+    looked idle (the load had stopped). Each row now carries its own tokens/s and a valid flag."""
+    from lucy import voice_bench as VB
+    assert VB.busy_check(700, 10.0) == {"chat_tokens_during": 700, "chat_tps_during": 70.0, "busy_valid": True}
+    assert VB.busy_check(20, 10.0)["busy_valid"] is False
+    assert VB.busy_check(0, 0)["busy_valid"] is False
+
+
+def test_the_chat_load_reports_refused_requests_instead_of_looping():
+    import http.server
+    import threading
+    from lucy import voice_bench as VB
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = b'{"error": "slot busy"}'
+            self.send_response(503)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    import time
+    with VB.ChatLoad(srv.server_address[1]) as load:
+        time.sleep(1.6)
+    srv.shutdown()
+    assert load.failed >= 1 and "503" in load.error and load.tokens == 0
+    assert load.requests <= 3                                   # waits a second between refusals: no tight loop

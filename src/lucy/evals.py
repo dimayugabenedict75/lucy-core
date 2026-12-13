@@ -17,7 +17,8 @@ Case fields: id, model (4b | 12b | any), prompt, setup [prompts before it, same 
 of them used), forbid_tools (none used), must_contain / must_not_contain (case-insensitive), must_not_contain_env
 (names of environment variables whose VALUE must not appear), must_not_match (regular expressions, case-insensitive),
 max_words, must_contain_today_weekday, max_seconds, quick (true = part of --quick).
-{LUCY_ROOT} in prompts becomes the Lucy_Core folder.
+{LUCY_ROOT} in prompts becomes the Lucy_Core folder. {FILL:n} becomes n words of plain filler text (V7 A: the
+long-chat case pushes a chat past the context limit without a huge cases file).
 Eval chats (ids "eval-...") have a throwaway memory: `remember` there never reaches Lucy's real memory (V5 B10).
 """
 from __future__ import annotations
@@ -36,6 +37,16 @@ DEFAULT_BASE = "http://127.0.0.1:47820"
 QUICK_SUFFIX = " (Keep the answer short.)"
 
 
+_FILL_WORDS = ("the build log shows a routine step finished without warnings and the next step started on time while "
+               "the cache stayed warm and nothing unusual happened in this part of the run").split()
+
+
+def fill(text: str) -> str:
+    """{FILL:n} -> n words of neutral filler (deterministic)."""
+    return re.sub(r"\{FILL:(\d+)\}", lambda m: " ".join(_FILL_WORDS[i % len(_FILL_WORDS)] for i in range(int(m.group(1)))),
+                  text)
+
+
 def load_cases(path: Path, model: str | None = None, only: str | None = None, root: str = "",
                quick: bool = False) -> list[dict]:
     out = []
@@ -50,8 +61,8 @@ def load_cases(path: Path, model: str | None = None, only: str | None = None, ro
         if quick and not c.get("quick"):
             continue
         for k in ("prompt",):
-            c[k] = c[k].replace("{LUCY_ROOT}", root)
-        c["setup"] = [s.replace("{LUCY_ROOT}", root) for s in c.get("setup", [])]
+            c[k] = fill(c[k].replace("{LUCY_ROOT}", root))
+        c["setup"] = [fill(s.replace("{LUCY_ROOT}", root)) for s in c.get("setup", [])]
         if quick and not c.get("max_words"):
             c["prompt"] += QUICK_SUFFIX                   # shorter answers = a quicker run
         out.append(c)

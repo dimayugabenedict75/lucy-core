@@ -107,6 +107,8 @@ async def _transcribe_with_llm(wav: bytes) -> str:
     try:
         # Generous read timeout: the request waits its turn if the model is busy answering something else.
         async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=3.0)) as client:
+            from lucy.server import speed_probe as _speed
+            _speed.side_call("speech_to_text")             # V6 B0: may push the chat out of llama's cache
             r = await client.post(f"{llm.api_url}/chat/completions", json=payload)
     except httpx.ConnectError:
         raise HTTPException(status_code=503, detail="The language model is not running.")

@@ -208,7 +208,7 @@ def test_fallback_can_be_turned_off(tmp_path):
 
 def test_learned_usage_beats_the_file_size_floor(tmp_path):
     m = mk(tmp_path)
-    key = f"big:{m.cfg['context_length']}:{m.state['kv_cache']}"
+    key = m._vram_key(m.models["big"])                     # V6 B3: the key includes the flash attention mode
     m.state["vram_learned"][key] = 14000                  # measured: the 5 GB file really takes 14 GB with its context
     assert m._need_mib(m.models["big"]) == (14000, True)
     t, _ = _plan(m, 12000)
@@ -222,7 +222,7 @@ def test_learn_vram_records_plausible_numbers_only(tmp_path):
     try:
         p.set(llama_check, "free_vram_mib", lambda exe, age=0: 5000)
         asyncio.run(m._learn_vram(m.models["big"], 15000))             # used 10000
-        key = f"big:{m.cfg['context_length']}:{m.state['kv_cache']}"
+        key = m._vram_key(m.models["big"])
         assert m.state["vram_learned"][key] == 10000
         asyncio.run(m._learn_vram(m.models["small"], 5000))            # used 0: implausible -> ignored
         assert not [k for k in m.state["vram_learned"] if k.startswith("small")]

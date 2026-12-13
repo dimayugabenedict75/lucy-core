@@ -430,11 +430,16 @@ def test_memory_and_reminder_adapters_dispatch():
 
 def test_tools_for_turn_shows_a_small_set_and_keeps_the_rest_searchable():
     msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi there"}]
-    shown, catalog = api._tools_for_turn(msgs)
+    shown, catalog = api._tools_for_turn(msgs, session_id="small-set-1")
     n = [t["function"]["name"] for t in shown]
-    assert "tool_search" in n and "read_local_file" in n and "run_shell_command" not in n and len(n) + 1 <= 10
+    # V6 B2: a 4B chat starts with the 4B core set (about the 15 tools it used to start with), nothing from the shell
+    core = set(api._routing.core_tools(api._chat_engine._current_model_id()))
+    assert "tool_search" in n and "read_local_file" in n and set(n) - {"tool_search"} <= core
+    if "12b" not in api._chat_engine._current_model_id().lower():
+        assert "run_shell_command" not in n and len(n) <= len(api._routing.CORE_4B) + 1
     assert catalog.get("run_shell_command") and catalog.get("web_search")
-    weather = [t["function"]["name"] for t in api._tools_for_turn(msgs[:1] + [{"role": "user", "content": "weather in Manila today?"}])[0]]
+    weather = [t["function"]["name"] for t in api._tools_for_turn(msgs[:1] + [{"role": "user", "content": "weather in Manila today?"}],
+                                                                  session_id="small-set-2")[0]]
     assert "web_search" in weather
     old = os.environ.get("LUCY_TOOL_ROUTING")
     os.environ["LUCY_TOOL_ROUTING"] = "0"
@@ -658,16 +663,19 @@ def test_tool_list_keeps_a_fixed_order_and_is_the_same_in_every_chat():
     assert body == sorted(body, key=order.get)                           # same order as api.TOOLS, whatever the keyword order
 
 
-def test_tools_picked_in_the_last_three_turns_stay_in_the_list():
+def test_a_chats_tool_list_only_grows_and_never_reorders():
+    """V6 B2 (replaces "sticky for 3 turns"): the list is at the top of the prompt; every change there made the
+    model re-read the whole chat. A family a message needs is appended once and stays; nothing moves."""
     sid = "po-sticky-1"
-    t1 = _turn("hi", sid); t2 = _turn("what's the weather today?", sid)
-    assert "web_search" not in t1 and "web_search" in t2
-    assert "web_search" in _turn("thanks", sid) and "web_search" in _turn("ok", sid)      # turns 3 and 4: still there
-    assert "web_search" not in _turn("cool", sid)                                         # turn 5: the list shrinks back
+    t1 = _turn("hi", sid)
+    t2 = _turn("make me a powerpoint about cats", sid)
+    assert "pptx_create" not in t1 and "pptx_create" in t2
+    assert t2[:len(t1) - 1] == t1[:-1] and t2[-1] == "tool_search"                     # old ones first, same order
+    assert _turn("thanks", sid) == t2 and _turn("cool", sid) == t2                       # stays, nothing moves
 
 
 def test_tools_the_model_pulled_in_mid_turn_are_kept_for_the_next_turns():
     sid = "po-added-1"
-    assert "run_shell_command" not in _turn("hi", sid)
-    api._note_added_tools(sid, ["run_shell_command"])                    # what AgentLoop reports after tool_search / auto-add
-    assert "run_shell_command" in _turn("hi again", sid)
+    assert "github" not in _turn("hi", sid)                             # in neither core set (V6 B2: run_shell_command
+    api._note_added_tools(sid, ["github"])                               # is in the 12B's): what AgentLoop reports
+    assert "github" in _turn("hi again", sid)                            # after tool_search / auto-add

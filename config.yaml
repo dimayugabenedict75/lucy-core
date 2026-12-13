@@ -3,7 +3,7 @@
 model:
   base_url: http://localhost:47821/v1
   default_model: D:/AI/lucy/LLM/Lux-Plus-M12B.i1-QAT_Q4_K.gguf
-  context_length: 100096
+  context_length: 100096   # the start value only: the real -c per model lives in runtime\data\llm_models.json (Settings > Model); V7 G5
   request_timeout: 600
   top_p: 0.9
 

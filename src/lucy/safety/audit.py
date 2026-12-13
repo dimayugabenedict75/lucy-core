@@ -1,7 +1,8 @@
 """Append-only audit log: one JSON line per tool call (runtime/logs/audit.jsonl).
 
 Fields: ts, session, tool, tier, decision (auto|approved|denied|refused), by (policy|user|session_rule|timeout|
-no_approver|hard_rule|direct), reason, args (shortened, secrets masked), ok, ms, result (first chars).
+no_approver|hard_rule|direct), reason, args (shortened, secrets masked), ok, ms, result (first chars), model (the model
+that asked for the call, e.g. "Lucy 12B"; set by the agent loop through MODEL, plan V7 G7).
 The agent's file tools cannot write this file (policy: Lucy safety state) and nothing in Lucy ever rewrites it.
 
 Tamper evidence (plan item O4): every line also has `prev` (the previous line's `h`) and `h` = sha256(prev + the
@@ -11,6 +12,7 @@ off the END cannot be detected from the file alone.
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import re
@@ -18,6 +20,9 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+
+# G7: which model made the tool call (the agent loop sets it before each call; tasks and threads inherit it).
+MODEL: contextvars.ContextVar = contextvars.ContextVar("lucy_audit_model", default=None)
 
 _SECRET_KEY = re.compile(r"(?i)(pass(word)?|secret|token|api[_-]?key|authorization|cookie)")
 _SECRET_VAL = re.compile(r"(?i)\b(sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{20,}|AIza[0-9a-z_-]{30,}|ya29\.[0-9a-z_-]{20,})")
@@ -103,6 +108,9 @@ class AuditLog:
 
     def write(self, **entry: Any) -> None:
         entry = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), **entry}
+        model = MODEL.get()
+        if model and "tool" in entry and "model" not in entry:
+            entry["model"] = str(model)[:60]
         if "args" in entry:
             entry["args"] = redact(entry["args"])
         entry = json.loads(json.dumps(entry, ensure_ascii=False, default=str))   # exactly what will be stored

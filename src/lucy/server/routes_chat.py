@@ -15,6 +15,7 @@ import json
 import os
 
 from lucy.server import api as _api
+from lucy.server import speed_probe as _speed
 
 router = APIRouter()
 
@@ -27,6 +28,7 @@ async def _title_after_reply(session_id: str, reply_done: asyncio.Event, timeout
         pass
     try:
         await _api._generate_session_title(session_id)
+        _api._events.bus.publish("session_changed", session=session_id)      # V7 C3: other screens see the title
     except Exception as e:                                  # noqa: BLE001 - a title is never worth an error
         _api.logger.warning(f"session title skipped: {e}")
 
@@ -49,6 +51,7 @@ async def chat_endpoint(
 
     Accepts multipart/form-data for file uploads, or JSON for plain text.
     """
+    _t_arrived = _speed.clock()                   # V6 B0: "Reading..." starts here (Lucy's prep + llama's reading)
     # Try JSON first (backward compat with plain text requests)
     file_paths: list[str] = []
     if not files and not message:
@@ -159,14 +162,20 @@ async def chat_endpoint(
     _mode = (mode or "").strip().lower()
     _mode = _mode if _mode in ("plan", "research") else ""
 
+    _speed.turn_started(session_id, _t_arrived)
     # If the user just stopped a reply in this session, let it finish saving first
     await _api._wait_for_previous_reply(session_id)
 
     # Build messages (includes system persona, memory, skills, history, and new user message)
     # Image paths are embedded directly in the user message as multimodal content
-    await _api.llm.wake()                 # unloaded for idle / games? start loading now, while the prompt is being built
+    # unloaded for idle / games? start loading now. V6 B: the check runs WHILE the prompt is being built (it took
+    # ~0.2 s of every "Reading..." when it ran first).
+    _wake = asyncio.create_task(_api.llm.wake())
     # in a worker thread: the memory lookup may call the embed server and must never stall the event loop
     messages = await asyncio.to_thread(_api._build_messages, session_id, message, image_paths=image_paths if image_paths else None)
+    _speed.mark(session_id, "built")
+    await _wake
+    _speed.mark(session_id, "wake")
     # If non-image files were uploaded, add a system note about them
     non_image_files = [p for p in uploaded_file_paths if p not in image_paths]
     if non_image_files:
@@ -195,6 +204,9 @@ async def chat_endpoint(
             if _a:
                 user_atts.append(_a)
     _user_rowid = _api._append_message(session_id, "user", message or "", user_atts)
+    if not _api._is_temp_session(session_id):            # V7 C3: other screens show the message / "she is replying"
+        _api._events.bus.publish("message_added", session=session_id, message=_user_rowid, role="user")
+        _api._events.bus.publish("turn_started", session=session_id)
     _cp_id = None
     try:                                                 # P9: a rewind point for this turn (files + chat)
         _cp_id = await asyncio.to_thread(_api._desk_ctx.checkpoints.begin, session_id, _user_rowid)
@@ -247,6 +259,7 @@ async def chat_endpoint(
             # Store assistant response in session history (including any media markers)
             if full_response.strip() or media_atts:
                 _aid = _api._append_message(session_id, "assistant", full_response, media_atts)
+                _api._events.bus.publish("message_added", session=session_id, message=_aid, role="assistant")
                 yield f"data: {json.dumps({'turn_done': {'assistant_id': _aid}})}\n\n"
                 try:
                     await asyncio.to_thread(_api._library.enforce_cap)      # P9: keep the cache under its cap
@@ -278,6 +291,8 @@ async def chat_endpoint(
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
         finally:
             reply_done.set()
+            if not _api._is_temp_session(session_id):
+                _api._events.bus.publish("turn_finished", session=session_id)
             _api._proactive.touch(session_id)
             if _api._session_inflight.get(session_id) is reply_done:
                 _api._session_inflight.pop(session_id, None)

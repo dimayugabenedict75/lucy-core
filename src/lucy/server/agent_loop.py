@@ -58,8 +58,10 @@ from lucy.server.multistep import (FINISH_TOOL, FINISH_TOOL_NAME, PLAN_TOOL, PLA
 from lucy.server.repeat_guard import RepeatGuard
 from lucy.server.turn_guards import TurnGuard, TurnLimits
 from lucy.server import llm_stats as _llm_stats
+from lucy.server import speed_probe as _speed
 from lucy.server import usage_stats as _usage
 from lucy import secret_scan as _secret_scan
+from lucy.safety import audit as _audit
 from lucy.server.text_tool_calls import TextToolCallFilter
 from lucy.tools.routing import TOOL_SEARCH_NAME, describe_tools
 
@@ -121,6 +123,18 @@ def unbacked_claim(text: str, ok_tools: set) -> tuple[str, set] | None:
                     and re.search(objects, s, re.IGNORECASE) and not (tools & ok_tools):
                 return s, tools
     return None
+
+
+# V7 B2: a question about this PC's hardware, and an answer that states hardware numbers or models.
+_HW_ASK = re.compile(r"\b(cpu|processor|gpu|graphics card|vram|ram|specs?|hardware|temps?|temperatures?|how hot|"
+                     r"utili[sz]ation|cores?|ssd|nvme|drives?|disk space|health ?check)\b", re.IGNORECASE)
+_HW_FACT = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:GB|GiB|MB|MHz|GHz|TB|cores?|threads?|%|°\s*C|C\b|degrees)|"
+                      r"\b(?:Ryzen|Core i[3579]|Radeon|GeForce|RTX|GTX|RX\s?\d{3,4}|Arc A\d)\b", re.IGNORECASE)
+
+
+def hardware_guess(answer: str, user_text: str) -> bool:
+    """The user asked about the PC's hardware and the answer states hardware facts (numbers, models)."""
+    return bool(_HW_ASK.search(user_text or "") and _HW_FACT.search(answer or ""))
 
 
 _LOCAL_HINT = re.compile(r"find_file|list_local_files|read_local_file|edit_local_file|write_local_file|"
@@ -208,6 +222,7 @@ class TurnState:
     glue: bool = False              # next text continues a cut-off reply: no paragraph break
     ok_tools: set = field(default_factory=set)   # names of tools that succeeded this turn
     claim_nudges: int = 0
+    hw_nudges: int = 0              # V7 B2: hardware facts stated without measuring them
     promise_streak: int = 0         # consecutive replies that announced an action without taking it
     auto_acts: int = 0              # searches the harness ran on the model's behalf
     auto_calls: list = field(default_factory=list)
@@ -409,6 +424,18 @@ class AgentLoop:
         return ""
 
     async def run(self, messages: list[dict]) -> AsyncIterator[Event]:
+        """One turn (see _run_turn). V7 B1 / B4: counts what she says before her first tool call and in the whole turn
+        (the trace event "narration", shown by `.\\lucy.ps1 speed`), so less narration can be measured, not felt."""
+        self._words_out, self._first_tool_words, self._said = 0, None, ""
+        async for ev in self._run_turn(messages):
+            if ev.kind == "content" and isinstance(ev.data, str):
+                self._words_out += len(ev.data.split())
+                self._said = (self._said + ev.data)[-2000:]        # V7 F1: her words before each decision
+            yield ev
+        self._trace(event="narration", model=getattr(self.brain, "label", None), words=self._words_out,
+                    words_before_tool=self._first_tool_words)
+
+    async def _run_turn(self, messages: list[dict]) -> AsyncIterator[Event]:
         """Work on the user's request until it is DONE.
 
         The turn does not end because a step budget ran out or because a tool failed. It ends when the model
@@ -654,6 +681,7 @@ class AgentLoop:
             timeout = httpx.Timeout(cfg.http_timeout, connect=cfg.connect_timeout)
             async with httpx.AsyncClient(timeout=timeout) as client:
                 for extra in variants:
+                    _speed.side_call("forced_tool_json")
                     resp = await client.post(f"{brain.base_url}/chat/completions", json={**base, **extra})
                     if resp.status_code != 200:
                         continue
@@ -721,6 +749,10 @@ class AgentLoop:
                 payload["dry_multiplier"] = max(float(payload.get("dry_multiplier", 0.0)), 0.5)
                 payload["dry_base"], payload["dry_allowed_length"] = 1.75, 4     # long runs only: JSON stays intact
             failure: _Retry | None = None
+            try:                                    # V6 B0: reading speed and what changed in the prompt (measuring only)
+                speed = _speed.Call(getattr(brain, "label", "?"), messages, tools, self.session_id, st.rounds)
+            except Exception:                       # noqa: BLE001 - measuring never breaks a turn
+                speed = None
             try:
                 timeout = httpx.Timeout(cfg.http_timeout, connect=cfg.connect_timeout)
                 async with httpx.AsyncClient(timeout=timeout) as client:
@@ -742,9 +774,14 @@ class AgentLoop:
                                 continue
                             if obj.get("timings"):                  # V1: llama.cpp speed / prompt-cache numbers
                                 _llm_stats.STATS.record(getattr(brain, "label", "?"), obj["timings"])
+                                if speed:
+                                    speed.got_timings(obj["timings"])
                             if not choice:
                                 continue
                             delta = choice.get("delta") or {}
+                            if speed and (delta.get("content") or delta.get("reasoning_content")
+                                          or delta.get("tool_calls")):
+                                speed.first_token()         # reading is over: the model answers
                             if delta.get("reasoning_content") and not announced_reasoning:
                                 announced_reasoning = True          # real reasoning, not prompt reading
                                 yield Event("activity", "reasoning")
@@ -790,6 +827,11 @@ class AgentLoop:
             except (httpx.ReadError, httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.WriteError) as e:
                 failure = _Retry("dropped" if res.emitted else "transient", f"{type(e).__name__}: {e}")
 
+            if failure is None and speed:
+                try:
+                    self._trace(**speed.result())
+                except Exception:                   # noqa: BLE001
+                    pass
             if failure is None:
                 # --- text-format tool calls ("Action: tool(...)"): recover instead of losing the turn ---
                 rest = tcf.finish()
@@ -870,6 +912,9 @@ class AgentLoop:
                 msg["status"] = failure.status
             if failure.kind == "dropped":
                 msg["error"] = "Connection to the brain dropped mid-reply"
+            elif failure.kind == "context":                 # V7 A3: name the real cause, not a connection problem
+                msg["error"] = ("This chat is too long for the model's context right now, even after tidying. "
+                                "Start a new chat, or raise the context size in Settings > Model.")
             yield Event("error", msg)
             yield Event("_round", None)
             return
@@ -1076,6 +1121,12 @@ class AgentLoop:
     async def _execute_one(self, c: dict, st: TurnState) -> tuple[str, bool, str]:
         name, args = c["name"], c["args"]
         cfg = self.cfg
+        _audit.MODEL.set(getattr(self.brain, "label", None) or getattr(self.brain, "model", None))   # G7: audit rows
+        if getattr(self, "_first_tool_words", 0) is None:
+            self._first_tool_words = getattr(self, "_words_out", 0)       # B4: words said before the first tool ran
+        from lucy.consistency import reason_from                         # V7 F1: the reason AT decision time
+        self._trace(event="why", tool=name, args=json.dumps(args, ensure_ascii=False)[:120],
+                    reason=reason_from(getattr(self, "_said", "")))
 
         def fail(text: str, flag: str) -> tuple[str, bool, str]:
             st.tool_errors += 1
@@ -1272,6 +1323,15 @@ class AgentLoop:
                     "that briefly.) Never report an action as done without its tool result.")})
                 self._trace(event="unbacked_claim", sentence=sentence[:140])
                 return "retry", ""
+        if cfg.narration_guard and st.hw_nudges < 1 and not final_round and "hardware_info" in self.schemas \
+                and "hardware_info" not in st.ok_tools and hardware_guess(text, self._last_user_text(messages)):
+            st.hw_nudges += 1                                  # V7 B2: specs / use / temperatures from memory = a guess
+            messages.append({"role": "assistant", "content": hist})
+            messages.append({"role": "user", "content": _NOTE + (
+                "You stated hardware facts without measuring them. Call hardware_info now and answer only from its "
+                "result; what it lists as not measured, say is not measured.")})
+            self._trace(event="hardware_nudge", sentence=text[:140])
+            return "retry", ""
         promise = find_promise(text) if cfg.narration_guard and not final_round and self.tools else None
         if promise and "remember" in st.ok_tools and re.search(r"remember|note|save|store|record", text, re.IGNORECASE):
             promise = None                                     # "I'll remember that" after remember() already ran
@@ -1420,5 +1480,24 @@ class AgentLoop:
             for j in reversed(drop):
                 total -= self._msg_tokens(messages[j])
                 del messages[j]
+        # 4) V7 A: still over? Then nothing is protected just for being recent. Cut the biggest non-system messages to
+        #    their start and end, biggest first, the user's newest message last (A0: one 85K-character reply among the
+        #    last 4 messages made the old pruner give up and send a request llama had to refuse).
+        last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=-1)
+        while total > budget:
+            cands = [(self._msg_tokens(m), i) for i, m in enumerate(messages)
+                     if m["role"] != "system" and isinstance(m.get("content"), str) and len(m["content"]) > 1200]
+            cands.sort(key=lambda t: (t[1] == last_user, -t[0]))
+            if not cands:
+                break
+            size, i = cands[0]
+            m = messages[i]
+            keep = max(1200, int(len(m["content"]) * max(0.05, 1 - (total - budget) / max(size, 1)) * 0.9))
+            if keep >= len(m["content"]):
+                break
+            head = int(keep * 0.7)
+            m["content"] = (m["content"][:head].rstrip() + f"\n[... {len(m['content']) - keep} characters left out "
+                            "to fit the model's context ...]\n" + m["content"][-(keep - head):].lstrip())
+            total -= size - self._msg_tokens(m)
         logger.warning(f"Context pruned: ~{before} -> ~{total} tokens (budget {budget})")
         self._trace(event="prune", before=before, after=total, budget=budget)

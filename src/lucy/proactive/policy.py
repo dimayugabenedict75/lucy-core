@@ -98,7 +98,7 @@ class Policy:
             return Verdict(False, "muted")
         if self.is_quiet():
             return Verdict(False, "quiet_hours")
-        if kind in ("greeting", "checkin") and not ui_connected:
+        if kind in ("greeting", "checkin", "notice") and not ui_connected:
             return Verdict(False, "no_ui")
         if busy:
             return Verdict(False, "busy")
@@ -114,6 +114,10 @@ class Policy:
             return Verdict(False, "rate_hour")
         if self.store.count_sent(self.local_midnight_ts()) >= int(cfg["limits"]["max_per_day"]):
             return Verdict(False, "rate_day")
+        if kind == "notice":
+            nc = cfg.get("notice") or {}
+            if self.store.count_sent(self.local_midnight_ts(), ("notice",)) >= int(nc.get("max_per_day", 10)):
+                return Verdict(False, "rate_day")
         if kind == "checkin":
             ck = cfg["checkin"]
             if self.store.count_sent(self.local_midnight_ts(), ("checkin",)) >= int(ck["max_per_day"]):

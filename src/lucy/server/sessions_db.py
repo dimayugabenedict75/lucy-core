@@ -109,6 +109,8 @@ async def _llm_title_from_query(content: str) -> Optional[str]:
     }
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
+            from lucy.server import speed_probe as _speed
+            _speed.side_call("title")                       # V6 B0: may push the chat out of llama's cache
             resp = await client.post(
                 f"{_api.llm.api_url}/chat/completions", json=payload
             )
@@ -140,6 +142,17 @@ def _get_messages(session_id: str) -> list[dict]:
             (session_id,),
         ).fetchall()
     return [{"role": r["role"], "content": r["content"], "timestamp": r["created_at"]} for r in rows]
+
+
+def _get_history_after(session_id: str, after_rid: int = 0) -> list[dict]:
+    """The chat history for the prompt (V7 A): messages after the last compaction, each marked with its row id
+    (`_rid`) so compaction knows what it folds."""
+    _api._ensure_session(session_id)
+    with _api._db_lock:
+        rows = _api._conn.execute(
+            "SELECT rowid AS rid, role, content, created_at FROM messages WHERE session_id = ? AND rowid > ? "
+            "ORDER BY rowid ASC", (session_id, int(after_rid or 0))).fetchall()
+    return [{"role": r["role"], "content": r["content"], "timestamp": r["created_at"], "_rid": r["rid"]} for r in rows]
 
 
 def _get_messages_full(session_id: str) -> list[dict]:

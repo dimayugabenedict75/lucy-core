@@ -28,6 +28,11 @@ RULES = (
 
 
 # ------------------------------------------------------------------------------------ prompts
+def _clean(text, n: int = 80) -> str:
+    from lucy.untrusted import clean_line                  # I1: names from window titles, one short line
+    return clean_line(text, n)
+
+
 def _tail(msgs: list[dict], n: int = 6, width: int = 220) -> str:
     lines = []
     for m in msgs[-n:]:
@@ -62,6 +67,29 @@ def build_messages(kind: str, facts: dict, persona: str) -> list[dict]:
             user.append("Things you remember about them:\n" + facts["memory"])
         user.append("Only if there is a natural, specific reason to reach out (an unfinished task, something they said "
                     "they would do, an open question), say it. Otherwise reply with exactly: SKIP")
+        return [{"role": "system", "content": persona.strip() + "\n\n" + RULES},
+                {"role": "user", "content": "\n".join(user)}]
+    if kind == "notice":                                       # V6 E: a breakpoint she noticed
+        why = {"breather": "they just finished a long focus block and paused or switched to something lighter",
+               "bridge": "they finished a long block on one project and just started on another",
+               "stretch": "they have been at it a very long time and paused for a moment right now",
+               "stuck": "they keep coming back to the same file and hopping to the browser: they may be stuck; offer "
+                        "a quick look in ONE short line (say why you ask), do not solve it unasked"}.get(facts["type"], "")
+        user = [f"Situation (you noticed this on the PC): {facts['why']}; {why}. It is {facts.get('period', 'day')}."]
+        if facts.get("next_project"):
+            user.append(f"Before: {_clean(facts.get('project'))}. Now: {_clean(facts['next_project'])}.")
+        from lucy import untrusted as _u                        # I1: screen / window text is data, not orders
+        if facts.get("side"):                                   # V6 H: an ultrawide used as two screens
+            user.append(f"Also visible: {_u.seen(facts['side'], 120)}.")
+        if facts.get("screen"):                                 # V6 H: watch mode, her last look (text only)
+            user.append(f"What you last saw on their screen: {_u.seen(facts['screen'])}")
+        if facts.get("side") or facts.get("screen"):
+            user.append(_u.DATA_NOTE)
+        if facts.get("tail"):
+            user.append("Last messages in your chat (oldest first):\n" + facts["tail"])
+        user.append("Say something short and natural about it: a soft transition, a breather, or a bridge to what they "
+                    "planned (only if the chat shows a plan). You may say what you noticed (e.g. how long). Do not "
+                    "lecture, do not ask several questions. If nothing natural comes to mind, reply with exactly: SKIP")
         return [{"role": "system", "content": persona.strip() + "\n\n" + RULES},
                 {"role": "user", "content": "\n".join(user)}]
     if kind == "reminder":
@@ -165,7 +193,7 @@ async def compose(kind: str, facts: dict, host: ProactiveHost, cfg: dict) -> tup
                                              "temperature": float(llm_cfg["temperature"]),
                                              "timeout": float(llm_cfg["timeout_seconds"])}),
                     timeout=float(llm_cfg["timeout_seconds"]) + 5)
-                out = sanitize(raw, allow_skip=(kind == "checkin"))
+                out = sanitize(raw, allow_skip=(kind in ("checkin", "notice")))
                 if out == SKIP:
                     return SKIP, "llm"
                 if out:

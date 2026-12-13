@@ -42,7 +42,9 @@ ACTION_TIERS = {
 }
 # Ask every time, in every mode (no "Always allow"): changes a small model should never make alone.
 HARD_ACTIONS = {("registry", "write"), ("service", "stop"), ("service", "restart"), ("winget", "uninstall"),
-                ("scheduled_task", "disable"), ("process", "kill")}
+                ("scheduled_task", "disable"), ("process", "kill"),
+                ("user_tool", "create")}       # V7 B3 (the user's rule): she or the user proposes, the USER approves
+
 # Tools whose `dry_run: true` only describes what would happen (each handler honours it; checked by tests).
 DRY_RUN_TOOLS = {"service", "process", "winget", "scheduled_task", "registry", "file_ops", "window", "desktop",
                  "click_on_screen"}
@@ -306,10 +308,18 @@ class Policy:
     def _mode_level(self, name, eff, args, paths, cmd, hosts) -> Tuple[int, str]:
         cfg, mode = self.cfg, self.mode
         if mode == "full_auto":
-            # K8 (user's choice a): a shell command could change anything anywhere, so even Full-auto asks for it,
-            # unless it only looks at things (dir, type, git status ...; no redirection or chaining).
+            # G7 (user's choice, session 9: "true full auto"; replaces K8): only the hard rules ask. They were
+            # applied before this point (risky / wipe commands, Lucy's safety files, blocked paths, storage-drive
+            # deletes, ask_paths for the file tools, injection suspects). One more, so the shell is not a way around
+            # the file tools: a command that may CHANGE things inside an ask_path (Lucy's own code and settings) or a
+            # system folder still asks. Commands that only read never ask.
             if eff == "exec" and cmd and not read_only_command(cmd):
-                return ASK, "runs a command that may change things (Full-auto runs only read-only commands alone)"
+                cwd = next((p for k, p in paths if k == "cwd"), None)
+                for p in command_paths(cmd, self.home) + ([cwd] if cwd else []):
+                    if self._in(p, cfg.ask_paths):
+                        return ASK, f"a command that may change things in a folder that always asks ({p})"
+                    if self._in(p, cfg.readonly_paths):
+                        return ASK, f"a command that may change a system folder ({p})"
             return AUTO, ""
         if eff == "read":
             outside = [p for _k, p in paths if not self._readable(p)]
@@ -360,11 +370,105 @@ _RO_GIT = {"status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "d
 _RO_BAD_ARGS = re.compile(r"(?i)(^|\s)(/release|/renew|/flushdns|/o\b|-delete|-exec|--output|-outfile|-out\b)")
 _RO_CHAIN = re.compile(r"[;&<>`]|\$\(|\|\|")
 
+# G7: `powershell -Command "<inner>"` is judged by what <inner> does. Read-only PowerShell = every pipeline stage starts
+# with one of these (or any Get-* cmdlet), and nothing anywhere names a verb that changes things, a method call outside
+# the harmless list, a .NET static call other than [math]::, or -Force. When unsure: not read-only (it asks).
+_PS_HOSTS = {"powershell", "powershell.exe", "pwsh", "pwsh.exe"}
+_PS_RO_FIRST = {"where-object", "where", "?", "select-object", "select", "sort-object", "sort", "measure-object",
+                "measure", "group-object", "group", "foreach-object", "%", "foreach", "out-string", "select-string",
+                "sls", "test-path", "resolve-path", "split-path", "join-path", "write-output", "write-host", "echo",
+                "ft", "fl", "fw", "format-table", "format-list", "format-wide", "format-custom"}
+_PS_RO_PREFIX = ("get-", "convertto-", "format-")
+# Every Verb-Noun word in the command must be one of these (an allowlist: an unknown cmdlet asks).
+_PS_CMDLET = re.compile(r"(?i)(?<![\w$.\-:\\/])[a-z]+-[a-z]\w*")
+_PS_OK_CMDLET = re.compile(r"(?i)^(?:(?:get|select|where|sort|measure|group|foreach|format|convertto|convertfrom|"
+                           r"compare)-\w+|write-output|write-host|out-string|out-host|test-path|resolve-path|"
+                           r"split-path|join-path)$")
+_PS_BAD = re.compile(r"(?i)(?<![\w-])(iex|icm|saps|spps|kill|ni|ri|rm|del|rd|mi|mv|cpi|cp|sc|ac|sp|clc|cli|"
+                     r"start|&)(?![\w-])|-force\b|-encodedcommand\b|-enc\b|-file\b|\[(?!math\])[\w.]+\]::"
+                     r"|\.(?!(?:tostring|trim|trimstart|trimend|tolower|toupper|substring|split|replace|contains|"
+                     r"startswith|endswith|gettype|padleft|padright|round|indexof|equals)\()[a-z_]\w*\(")
+_PS_NULL_REDIRECT = re.compile(r"(?i)\s*(?:2|\*)?>\s*\$null|\s*2>&1|\s*\|\s*out-null\b")
+_PS_FLAGS_NO_ARG = {"-noprofile", "-nop", "-nologo", "-noninteractive", "-noni", "-sta", "-mta"}
+_PS_FLAGS_ARG = {"-executionpolicy", "-ep", "-ex", "-windowstyle", "-w", "-outputformat", "-of", "-inputformat", "-if",
+                 "-version", "-v"}
+
+
+def _ps_inner(c: str) -> str | None:
+    """The command text of `powershell [flags] -Command "<inner>"` (None when it is not a plain -Command call)."""
+    words = c.split(None, 1)
+    rest = words[1] if len(words) > 1 else ""
+    while rest:
+        head, _, tail = rest.partition(" ")
+        h = head.lower()
+        if h in _PS_FLAGS_NO_ARG:
+            rest = tail.lstrip()
+        elif h in _PS_FLAGS_ARG:
+            rest = tail.lstrip().partition(" ")[2].lstrip()
+        elif h in ("-command", "-c"):
+            inner = tail.strip()
+            if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in "\"'":
+                inner = inner[1:-1]
+            return inner.strip() or None
+        else:
+            return None                                       # -File, -EncodedCommand, a bare script: not judged
+    return None
+
+
+def _ps_stages(s: str) -> list | None:
+    """Split a PowerShell pipeline at | outside { } ( ) and quotes; None on unbalanced brackets."""
+    out, cur, depth, quote = [], [], 0, ""
+    for ch in s:
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "{(":
+            depth += 1
+        elif ch in "})":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif ch == "|" and depth == 0:
+            out.append("".join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    if depth or quote:
+        return None
+    out.append("".join(cur))
+    return out
+
+
+def read_only_powershell(inner: str) -> bool:
+    """True if a PowerShell command line only reads (G7)."""
+    s = _PS_NULL_REDIRECT.sub(" ", inner or "").strip()
+    if not s or _RO_CHAIN.search(s) or _RO_BAD_ARGS.search(s) or ";" in s or _PS_BAD.search(s):
+        return False
+    if any(not _PS_OK_CMDLET.match(w) for w in _PS_CMDLET.findall(s)):
+        return False
+    stages = _ps_stages(s)
+    if not stages:
+        return False
+    for stage in stages:
+        first = stage.strip().lstrip("(").split(None, 1)[0].strip("\"'").lower() if stage.strip().lstrip("(") else ""
+        if not first:
+            return False
+        if not (first in _PS_RO_FIRST or first.startswith(_PS_RO_PREFIX) or first in _RO_FIRST):
+            return False
+    return True
+
 
 def read_only_command(cmd: str) -> bool:
-    """True if every part of a shell command only reads (Full-auto may run it without asking, K8). Chaining and
-    redirection (; && || > < ` $()) make it not read-only; pipes are fine when every stage is read-only."""
+    """True if every part of a shell command only reads (Full-auto and the ask_path check use it). Chaining and
+    redirection (; && || > < ` $()) make it not read-only; pipes are fine when every stage is read-only.
+    `powershell -Command "..."` is judged by the PowerShell inside (G7)."""
     c = (cmd or "").strip()
+    first_word = c.split(None, 1)[0].strip("\"'").lower() if c else ""
+    if first_word.replace("\\", "/").rsplit("/", 1)[-1] in _PS_HOSTS:
+        inner = _ps_inner(c)
+        return inner is not None and read_only_powershell(inner)
     if not c or _RO_CHAIN.search(c) or _RO_BAD_ARGS.search(c):
         return False
     for stage in c.split("|"):

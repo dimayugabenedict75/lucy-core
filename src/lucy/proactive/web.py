@@ -182,3 +182,75 @@ def inject_client(html: str, api_key: str | None = None) -> str:
     tag = f'<script src="/proactive.js?v={v}" defer></script>'
     i = html.lower().rfind("</body>")
     return html[:i] + tag + html[i:] if i != -1 else html + tag
+
+
+# ------------------------------------------------------------------- V6 E: awareness ("Lucy is noticing")
+_CATS = ("coding", "docs", "browser", "chat", "media", "game", "lucy", "other", "private")
+
+
+def _aw():
+    svc = getattr(_eng(), "awareness", None)
+    if svc is None:
+        raise HTTPException(503, "awareness is off (LUCY_AWARENESS=0 or it could not start)")
+    return svc
+
+
+@router.get("/awareness")
+async def awareness_status():
+    """What she notices right now (for the "Lucy is noticing" indicator) and the settings."""
+    return _aw().status()
+
+
+@router.post("/awareness")
+async def awareness_settings(request: Request):
+    """{enabled?, titles?, private?: [words], categories?: {"app.exe": category}}."""
+    try:
+        b = await request.json()
+    except ValueError:
+        b = None
+    if not isinstance(b, dict):
+        raise HTTPException(422, "send a JSON object")
+    ch = {}
+    for k in ("enabled", "titles"):
+        if k in b:
+            if not isinstance(b[k], bool):
+                raise HTTPException(422, f"{k} must be true or false")
+            ch[k] = b[k]
+    if "private" in b:
+        if not isinstance(b["private"], list) or not all(isinstance(x, str) for x in b["private"]):
+            raise HTTPException(422, "private must be a list of words")
+        ch["private"] = [x.strip()[:60] for x in b["private"] if x.strip()][:100]
+    if "screen" in b:                                          # V6 H
+        if b["screen"] not in ("ask", "watch"):
+            raise HTTPException(422, "screen must be ask or watch")
+        ch["screen"] = b["screen"]
+    if "categories" in b:
+        c = b["categories"]
+        if not isinstance(c, dict) or not all(isinstance(v, str) and v in _CATS for v in c.values()):
+            raise HTTPException(422, f"categories: app -> one of {', '.join(_CATS)}")
+        ch["categories"] = {str(k).lower()[:80]: v for k, v in c.items()}
+    svc = _aw()
+    svc.settings.save(ch)
+    return svc.status()
+
+
+@router.post("/awareness/pause")
+async def awareness_pause(request: Request):
+    """{minutes}: 0 = resume. While paused nothing is sampled or kept."""
+    try:
+        b = await request.json()
+        minutes = float((b or {}).get("minutes", 60))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(422, "send {\"minutes\": number}")
+    svc = _aw()
+    until = svc.clock() + max(0.0, min(minutes, 7 * 24 * 60)) * 60 if minutes > 0 else 0
+    svc.settings.save({"paused_until": until})
+    return svc.status()
+
+
+@router.post("/awareness/forget")
+async def awareness_forget():
+    """Settings > Awareness > Forget what you noticed: the whole activity timeline is deleted."""
+    svc = _aw()
+    svc.timeline.forget_all()
+    return {"ok": True}

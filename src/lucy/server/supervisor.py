@@ -113,11 +113,14 @@ class Supervisor:
     async def _idle_check(self, busy: bool) -> None:
         llm = self.llm
         minutes = float(llm.state.get("idle_unload_min", 0) or 0)
+        proactive = llm.state.get("mode") == "proactive"
+        if not busy:
+            await self._proactive_wake(proactive)
         if minutes <= 0 or busy:
             return
         limit = minutes * 60.0
         now = self.clock()
-        if llm.phase == "idle" and not llm.sleeping and llm.active["id"] in llm._owned \
+        if not proactive and llm.phase == "idle" and not llm.sleeping and llm.active["id"] in llm._owned \
                 and now - llm.last_used >= limit and getattr(llm, "inflight", 0) == 0:
             if await llm.sleep_now(f"idle for {int(minutes)} min"):
                 self.last_action = f"unloaded {llm.active['label']} after {int(minutes)} min idle"
@@ -129,6 +132,32 @@ class Supervisor:
                 log.info(self.last_action)
         except Exception as e:
             log.warning(f"embed idle stop failed: {e}")
+
+    _woken_at = 0.0
+    WAKE_EVERY_S = 300.0
+
+    async def _proactive_wake(self, proactive: bool) -> None:
+        """V6 E, Proactive mode: the active model comes back by itself when it sleeps (after a start, a game, a manual
+        sleep), so she can speak first. Never while a full-screen app or game owns the screen; at most every 5 min."""
+        llm = self.llm
+        if not proactive or not getattr(llm, "sleeping", False) or getattr(self, "gave_up", False):
+            return
+        now = self.clock()
+        if now - self._woken_at < self.WAKE_EVERY_S:
+            return
+        try:
+            from lucy import pc_state
+            if pc_state.fullscreen_state():
+                return
+        except Exception:                                     # noqa: BLE001
+            pass
+        self._woken_at = now
+        try:
+            await llm.wake()
+            self.last_action = f"woke {llm.active['label']} (Proactive mode)"
+            log.info(self.last_action)
+        except Exception as e:                                # noqa: BLE001
+            log.warning(f"proactive wake failed: {e}")
 
     def status(self) -> dict:
         return {"restarts_recent": len(self.restarts), "gave_up": self.gave_up, "last_action": self.last_action,

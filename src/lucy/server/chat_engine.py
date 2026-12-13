@@ -144,10 +144,70 @@ def _build_messages(session_id: str, user_message: str, image_paths: List[str] =
             messages += [m for m in (facts, skills) if m]
     late_context = [m["content"] for m in (facts, skills) if m] if order == "late" else []
 
-    # Session history (limit to last N messages to avoid context overflow)
-    # Lucy can now speak first, so stored history may hold two assistant messages in a row: repair for the template
-    _hist = _api._get_messages(session_id)
+    # Session history. V7 A: what came before the last compaction is ONE summary message (stable until the next
+    # compaction, so the prompt cache stays valid); after it, the messages word for word. MAX_CONTEXT_MESSAGES is only a
+    # safety ceiling now. Lucy can speak first, so stored history may hold two assistant messages in a row: repaired.
+    _summ = _api._compaction.latest(_api._conn, _api._db_lock, session_id)
+    if _summ:
+        messages.append(_api._compaction.summary_message(_summ))
+    _hist = _api._get_history_after(session_id, _summ["upto_rid"] if _summ else 0)
     messages.extend(_api._proactive.normalize_history(_hist[-_api.MAX_CONTEXT_MESSAGES:], truncated=len(_hist) > _api.MAX_CONTEXT_MESSAGES))
+    if order == "late" and (user_message or "").strip():
+        try:                                        # V7 D: rules note side-thoughts; the relevant ones ride along late
+            _ts = _api._thoughts.get()
+            _ts.observe_user(session_id, user_message)
+            _blk = _ts.block(_ts.relevant(session_id, user_message))
+            if _blk:
+                late_context.append(_blk)
+        except Exception as e:                      # noqa: BLE001 - thoughts are optional
+            _api.logger.warning(f"Thoughts skipped: {e}")
+        try:                                        # V7 E1 / E2: time passed, the room the user chose (one line each)
+            import time as _t
+            from lucy import clock as _clk, presence as _presence
+            _last_here = next((_clk.parse(m.get("timestamp")) for m in reversed(_hist)
+                               if m.get("role") == "user" and m.get("timestamp")), None)
+            _eng = _api._proactive.get_engine() if hasattr(_api._proactive, "get_engine") else None
+            _tn = _presence.time_note(_t.time(), _last_here, float(getattr(_eng, "last_user_ts", 0) or 0) or None)
+            if _tn:
+                late_context.append(_tn)
+            from lucy.room import get_lights
+            _L = get_lights()
+            _rs = _L.settings.load()
+            _rn = _presence.room_note({"scene": _L.current_scene, "scene_by": _L.scene_by, "color": _L.last_color,
+                                       "fan_profile": _rs.get("fan_profile"), "enabled": _rs.get("room_tone", True)},
+                                      _rs.get("tone_map") or {})
+            if _rn:
+                late_context.append(_rn)
+        except Exception as e:                      # noqa: BLE001 - presence is optional
+            _api.logger.warning(f"Presence note skipped: {e}")
+        try:                                        # V7 F: why (on request), mood (tone / length only), dispute check
+            from lucy import consistency as _cons
+            _wn = _cons.why_note(user_message, _cons.why_log().recent(session_id))
+            if _wn:
+                late_context.append(_wn)
+            if _cons.mood_enabled():
+                _guess = _cons.mood().observe(session_id, user_message)
+                if _api._friction.allows("mood"):
+                    _mn = _cons.mood_note(_guess)
+                    if _mn:
+                        late_context.append(_mn)
+                        _api._agent_trace({"event": "mood", "session": session_id, "mood": _guess.get("mood"),
+                                           "confidence": _guess.get("confidence"), "why": _guess.get("why")})
+            if _api._friction.allows("self_check"):
+                _dn = _cons.dispute_note(user_message)
+                if _dn:
+                    late_context.append(_dn)
+                    _api._agent_trace({"event": "self_check", "session": session_id})
+        except Exception as e:                      # noqa: BLE001 - optional
+            _api.logger.warning(f"Consistency notes skipped: {e}")
+        try:                                        # V7 F4: heavy load -> a short, direct answer (never less careful)
+            _fl = _api._friction.level()
+            if _fl["level"] == "high":
+                late_context.append(_api._friction.reply_note())
+                _api._agent_trace({"event": "friction", "session": session_id, "level": "high", "why": _fl["why"],
+                                   "skipped": ["thoughts", "long answer"]})
+        except Exception as e:                      # noqa: BLE001
+            _api.logger.warning(f"Friction check skipped: {e}")
     # The clock goes on the LAST message only, and only when the message is about time (keeps the KV cache valid, avoids noise)
     _note = _api._proactive.now_note() if _api._proactive.wants_clock(user_message) else ""
     if _note:
@@ -199,6 +259,8 @@ async def _generate_once(messages: List[Dict[str, Any]], stream: bool) -> Any:
     max_retries = 1
     for attempt in range(max_retries + 1):
         async with httpx.AsyncClient(timeout=60.0) as client:
+            from lucy.server import speed_probe as _speed
+            _speed.side_call("plain_completion")            # V6 B0: may push the chat out of llama's cache
             if stream:
                 resp = await client.stream("POST", f"{_api.llm.api_url}/chat/completions", json=payload)
                 # Check if the stream response started with an error
@@ -334,9 +396,11 @@ def _sticky_tool_names(session_id: str | None, names: list) -> set:
 
 
 def _note_added_tools(session_id: str | None, names: list) -> None:
-    """Tools the model pulled in mid-turn (tool_search / by name) stay available for the next turns."""
+    """Tools the model pulled in mid-turn (tool_search / by name) stay for the rest of the chat (V6 B2), appended at
+    the end of its tool list."""
     hist = _api._RECENT_TOOLS.setdefault(session_id or "_", [[]])
     hist[-1] = sorted(set(hist[-1]) | set(names))
+    _api._tool_sets.SETS.add(session_id, _current_model_id(), names)
 
 
 def _mcp_for_turn():
@@ -371,29 +435,42 @@ def _tools_for_turn(messages: List[Dict[str, Any]], skill_list: list[dict] | Non
         return (_api._resolve_skills_to_tools(skill_list) if skill_list else _api.TOOLS), None
     last_user = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None)
     text = _api._routing._text_of(messages[last_user].get("content")) if last_user is not None else ""
+    text = _api._routing.user_words(text)                    # V6 B2: not the recalled facts in the harness note
     history = messages[:last_user] if last_user is not None else []
     names = _api._routing.select_tools(text, history, available=_api.TOOL_REGISTRY)
     if skill_list:                                           # skills can still pull their tools in
         names += [t["function"]["name"] for t in _api._resolve_skills_to_tools(skill_list) if t["function"]["name"] not in names]
-    keep = _api._sticky_tool_names(session_id, names)
     mcp_tools, mcp_kw, mcp_core, mcp_more, mcp_hint = _api._mcp_for_turn()
     user_tools, user_kw = _api._user_tools_for_turn()
     names_in_tools = {t["function"]["name"] for t in _api.TOOLS}
     user_tools = [t for t in user_tools if t["function"]["name"] not in names_in_tools]
     denied = _denied_tools()                                  # D3: a tool set to "deny" in Settings is not offered
+    wanted = list(names)
     if _avatar_running():
-        keep = set(keep) | {"avatar_act"}                     # V4: she can be seen -> her face tool is always at hand
+        wanted.append("avatar_act")                           # V4: she can be seen -> her face tool is always at hand
         denied = set(denied) | {"send_sticker"}               # V5 B9: her face shows the feeling: no stickers then
     else:
         denied = set(denied) | {"avatar_act"}                 # nothing to move: not shown, not findable
-    keep = {n for n in keep if n not in denied}
-    shown = ([t for t in _api.TOOLS if t["function"]["name"] in keep]                 # TOOLS order = stable prompt
-             + [t for t in mcp_tools if t["function"]["name"] in keep]           # MCP tools the model pulled in recently
-             + [t for t in user_tools if t["function"]["name"] in keep]          # P7: Lucy's own tools, same rule
+    # V6 B2: one stable list per chat (server/tool_sets.py): the model's core set + what earlier messages needed,
+    # new ones appended at the end. The tool list sits at the top of the prompt: any change there = a full re-read.
+    model_id = _current_model_id()
+    order = [t["function"]["name"] for t in _api.TOOLS]
+    keep = _api._tool_sets.SETS.for_turn(session_id, model_id, _api._routing.core_tools(model_id), wanted, order)
+    by_name = {t["function"]["name"]: t for t in _api.TOOLS + mcp_tools + user_tools}
+    shown = ([by_name[n] for n in keep if n in by_name and n not in denied]      # the chat's own, stable order
              + [_api._routing.tool_search_schema(mcp_hint)])
     catalog = [t for t in _api.TOOLS + mcp_tools + user_tools if t["function"]["name"] not in denied]
-    return shown, _api._routing.ToolCatalog(catalog, keywords={**user_kw, **mcp_kw}, core=mcp_core,
-                                       more=mcp_more, live=lambda: _api._user_tools_for_turn()[0])
+    cat = _api._routing.ToolCatalog(catalog, keywords={**user_kw, **mcp_kw}, core=mcp_core,
+                                    more=mcp_more, live=lambda: _api._user_tools_for_turn()[0])
+    cat.picked = [n for n in wanted if n in by_name]          # what THIS message asked for (coding / office notes)
+    return shown, cat
+
+
+def _current_model_id() -> str:
+    try:
+        return str((getattr(_api.llm, "state", None) or {}).get("active", "") or "")
+    except Exception:                                          # noqa: BLE001
+        return ""
 
 
 def _avatar_running() -> bool:
@@ -442,6 +519,22 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
         yield f"data: {json.dumps({'error': _halt})}\n\n"
         return
     available_tools, _catalog = _api._tools_for_turn(messages, skill_list, session_id)
+    if session_id and any(m.get("_rid") for m in messages):       # V7 A: fold old history before it overflows
+        try:
+            _ctx = int(_api.llm.cfg.get("context_length", 100000))
+            _need = _api._compaction.choose(messages, _api._count_tokens, _api._compaction.fits(
+                _ctx, _api.LUCY_MAX_TOKENS, _api._count_tokens(json.dumps(available_tools)) if available_tools else 0))
+            if _need:
+                yield f"data: {json.dumps({'activity': 'compact'})}\n\n"
+                _cinfo = await _api._compaction.maybe_compact(
+                    messages, session_id=session_id, ctx_tokens=_ctx, reply_tokens=_api.LUCY_MAX_TOKENS,
+                    tools_tokens=_api._count_tokens(json.dumps(available_tools)) if available_tools else 0,
+                    count=_api._count_tokens, complete=_api._proactive_llm_complete, conn=_api._conn,
+                    lock=_api._db_lock, trace=_api._agent_trace)
+                if _cinfo:
+                    yield f"data: {json.dumps({'compacted': {k: _cinfo.get(k) for k in ('messages', 'before', 'after', 'mechanical', 'summary', 'at_rid')}})}\n\n"
+        except Exception as e:                                      # noqa: BLE001 - the loop's pruner still protects
+            _api.logger.warning(f"Compaction skipped: {e}")
     _model_id = str((getattr(_api.llm, "state", None) or {}).get("active", ""))
     if avatar_open:                       # V5 C: the chat model changed (4B <-> 12B)? wear that model's default look
         try:
@@ -453,13 +546,18 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
         messages = list(messages)
         _last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=len(messages))
         messages.insert(_last_user, {"role": "system", "content": _avatar_tags.prompt_block(_model_id)})
-    if _catalog is not None and _api._routing.coding_mode(t["function"]["name"] for t in available_tools):
-        messages = list(messages)             # coding turn: add the short work-method note after the stable system blocks
-        _at = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
+    # V6 B2: the coding / office notes follow what THIS message asked for and sit right before it. Before the
+    # history they came and went between turns, and every change there made the model re-read the whole chat.
+    _picked = getattr(_catalog, "picked", None) if _catalog is not None else None
+    if _picked is None:
+        _picked = [t["function"]["name"] for t in available_tools]
+    if _catalog is not None and _api._routing.coding_mode(_picked):
+        messages = list(messages)             # coding turn: the short work-method note
+        _at = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=len(messages))
         messages.insert(_at, {"role": "system", "content": _api._routing.CODING_ADDENDUM})
-    if _catalog is not None and _api._routing.office_mode(t["function"]["name"] for t in available_tools):
-        messages = list(messages)             # Word / Excel / PowerPoint / PDF turn: add the office guidance (.core/skills/definitions/office/SKILL.md)
-        _at = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
+    if _catalog is not None and _api._routing.office_mode(_picked):
+        messages = list(messages)             # Word / Excel / PowerPoint / PDF turn: the office guidance (.core/skills/definitions/office/SKILL.md)
+        _at = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=len(messages))
         messages.insert(_at, {"role": "system", "content": _api._routing.office_guidance()})
     if plan_mode:                         # P9 plan mode: look things up and write a plan; nothing is changed until the user approves
         _spec_tier = lambda n: getattr(_api._tool_registry.default.get(n), "tier", None)      # noqa: E731
@@ -485,6 +583,16 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
                 pass
         return res
 
+    def _trace_with_thoughts(ev):                  # V7 D: tool failures / denials become side-thoughts
+        _api._agent_trace(ev)
+        try:
+            _api._thoughts.get().on_trace(ev)
+            if ev.get("event") == "why":            # V7 F1: kept per chat, read back when he asks "why?"
+                from lucy import consistency as _cons
+                _cons.why_log().add(session_id, ev.get("tool"), ev.get("args"), ev.get("reason"))
+        except Exception as e:                      # noqa: BLE001 - never break a turn over a side record
+            _api.logger.debug(f"thoughts / why record skipped: {e}")
+
     agent = _api.AgentLoop(
         brain=_api._BRAIN, tools=available_tools,
         execute=_run_tool,
@@ -492,7 +600,7 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
         cfg=_api.LoopConfig(max_rounds=_api.MAX_TOOL_ROUNDS, max_tokens=_api.LUCY_MAX_TOKENS, tool_timeout=_api.LUCY_TOOL_TIMEOUT,
                        ctx_tokens=int(_api.llm.cfg.get("context_length", 100000)), http_timeout=_api.LUCY_TIMEOUT,
                        plan_tool=not plan_mode),
-        trace=_api._agent_trace, session_id=session_id, tool_catalog=_catalog,
+        trace=_trace_with_thoughts, session_id=session_id, tool_catalog=_catalog,
         on_tools_added=lambda names: _api._note_added_tools(session_id, names),
         gate=_api._safety.get().gate_for(session_id))    # may pause the turn to show an approval card
     # V5 B9: stickers are occasional: none if one of her last few replies in this chat already had one
@@ -505,9 +613,21 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
         clean = _api._clean_text_for_tts(text)
         if not clean:
             return
+        # V6 C2: a short phrase she said before plays from the cache at once (browser playback only)
+        use_cache = voice_browser and _api._phrase_cache.cacheable(clean)
+        sig = _api._voice_signature() if use_cache else ""
+        cached = _api._PHRASES.get(clean, sig) if use_cache else None
+        if cached:
+            yield f"PCMS:{len(clean)}:{cached[0]}"
+            for c in cached[1:]:
+                yield f"PCM:{c}"
+            return
+        got = [] if use_cache else None
         first = True
         async for media_event in _api._stream_tts_to_sse(clean, _tts_voice, end=False, browser=voice_browser):
             if media_event.startswith("PCM:"):
+                if got is not None:
+                    got.append(media_event[4:])
                 if first:                     # B0: mark where a piece (a group of whole sentences) starts + its length
                     first = False
                     yield f"PCMS:{len(clean)}:{media_event[4:]}"
@@ -515,11 +635,21 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
                     yield media_event
             elif media_event.startswith("MEDIA:"):
                 yield media_event.split(" ", 1)[0].replace("MEDIA:", "")
+        if got and _api._TTS_HUSH["seq"] == _hush0:            # finished, not cut off by a barge-in
+            _api._PHRASES.put(clean, sig, got)                  # (put() also checks the length is plausible)
 
     # Voice mode: speech runs BESIDE the text (speech_pipeline.py): the text never waits for the voice, the next
     # piece is synthesized while the current one plays, and the player hears "end" once. A barge-in (E1) stops it.
     _speech = _SpeechPipeline(_speak_media, end_stream=_api._end_speech,
                               is_hushed=lambda: _api._TTS_HUSH["seq"] != _hush0) if voice_mode else None
+    if _speech is not None and voice_browser and _api._phrase_cache.fillers_enabled():
+        def _filler():                         # V6 C2: a cached "Hmm." while she is still reading (made at warm-up)
+            got = _api._phrase_cache.pick_filler(_api._PHRASES, _api._voice_signature())
+            if not got:
+                return None
+            text, chunks = got
+            return text, [f"PCMS:{len(text)}:{chunks[0]}"] + [f"PCM:{c}" for c in chunks[1:]]
+        _speech.start_filler_timer(_filler, _api._phrase_cache.FILLER_AFTER_S)
     _speech_announced = False
 
     def _speech_lines():
