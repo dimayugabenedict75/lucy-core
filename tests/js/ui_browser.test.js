@@ -198,7 +198,7 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             const sent = [];
             th.page.on('request', rq => { if (rq.url().includes('/api/thoughts')) sent.push(rq.method() + ' ' + new URL(rq.url()).pathname); });
             await th.page.click('[data-click="openSettings"]');
-            await th.page.click('[data-click="switchSettingsTab"][data-arg="thoughts"]');
+            await th.page.evaluate(() => switchSettingsTab('thoughts'));          // V8 N1: Thoughts is a section of Core now
             await th.page.waitForTimeout(500);
             const rows = await th.page.$$eval('#thoughtsBody tr', trs => trs.map(t => ({text: t.textContent, html: t.innerHTML})));
             if (rows.length !== 1 || !rows[0].text.includes("mentioned 'speed' 3 times <b>bold</b>") || rows[0].html.includes('<b>bold'))
@@ -279,7 +279,7 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             const sk = await open('/');
             sk.page.on('dialog', d => d.accept());                // the Remove confirmation
             await sk.page.click('[data-click="openSettings"]');
-            await sk.page.click('[data-click="switchSettingsTab"][data-arg="skills"]');
+            await sk.page.evaluate(() => switchSettingsTab('skills'));            // V8 N1: Skills is a section of Abilities now
             await sk.page.waitForSelector('#skillsTableBody tr[data-id="2"]', {timeout: 3000}).catch(() => {});
             const rows = await sk.page.$$eval('#skillsTableBody tr[data-id]', els => els.map(e =>
                 [e.dataset.id, e.classList.contains('skill-off'), e.querySelector('.skill-toggle').checked]));
@@ -338,9 +338,9 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
         {
             const th = await open('/');
             const themes = await th.page.evaluate(() => THEMES.map(t => t.id));
-            if (JSON.stringify(themes) !== JSON.stringify(['circuit', 'oilslick', 'luxury', 'glass', 'paper', 'minimal'])) fail('themes: ' + themes);
+            if (JSON.stringify(themes) !== JSON.stringify(['circuit', 'oilslick', 'luxury', 'rgb', 'glass', 'paper', 'minimal', 'christmas', 'newyear'])) fail('themes: ' + themes);
             const tiles = await th.page.$$eval('#themeTiles .theme-tile', els => els.map(e => e.dataset.theme));
-            if (tiles.length !== 6) fail('theme tiles: ' + JSON.stringify(tiles));
+            if (tiles.length !== themes.length) fail('theme tiles: ' + JSON.stringify(tiles));
             for (const t of themes) {
                 const r = await th.page.evaluate(async (t) => {
                     chooseTheme(t);
@@ -911,6 +911,7 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
         if (!bound[0] || bound[0] !== bound[1]) fail(`chat: ${bound[1]} of ${bound[0]} controls wired up`);
         await page.click('[data-click="openSettings"]');
         await page.click('[data-click="switchSettingsTab"][data-arg="general"]');
+        await page.evaluate(() => switchSettingsTab('chats'));                      // V8 N1: the signed-in devices live in "Chats and sign-ins"
         await page.waitForTimeout(400);
         const rows = await page.$$eval('.auth-session-row', els => els.map(e => e.textContent));
         if (rows.length !== 2 || !rows.some(r => r.includes('this device'))) fail('settings: signed-in devices not shown: ' + JSON.stringify(rows));

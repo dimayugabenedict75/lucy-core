@@ -10,9 +10,10 @@ import threading
 from pathlib import Path
 from typing import Optional
 
+from . import personality
 from .self_store import SelfStore
 
-DEFAULT_CORE = "You are Lucy, a helpful and witty AI companion."
+DEFAULT_CORE = "You are Lucy, Benny's helpful and witty companion."
 
 
 class PersonaLoader:
@@ -40,8 +41,11 @@ class PersonaLoader:
             return self._core
 
     def prompt(self) -> str:
-        """CORE, then SELF (if it has anything in it)."""
-        core = self.core()
+        """CORE, then PERSONALITY, then SELF (each only if it has anything in it)."""
+        core = self.core().rstrip()
+        mine = personality.prompt(personality.path_for(self.core_path))
+        if mine:
+            core += "\n\n" + mine
         try:
             own = self.store.prompt()
         except Exception:                         # noqa: BLE001 - a broken SELF must never take the chat down

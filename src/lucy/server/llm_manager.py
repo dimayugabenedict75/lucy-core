@@ -31,6 +31,7 @@ Logs of each llama-server: runtime/logs/llama_<model-id>.log
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 
 from lucy import ports as _ports
@@ -122,13 +123,15 @@ def _mib(path: str | None) -> int:
 
 
 def _read_json(path: Path, default: dict) -> dict:
+    # deep copies: the defaults hold nested dicts and lists (vram_learned, models); a shallow copy would let one manager's learned
+    # memory numbers or edited model list leak into the next one (found while testing the MoE slot, V8)
     try:
-        return {**default, **json.loads(path.read_text(encoding="utf-8"))}
+        return {**copy.deepcopy(default), **json.loads(path.read_text(encoding="utf-8"))}
     except FileNotFoundError:
-        return dict(default)
+        return copy.deepcopy(default)
     except Exception as e:                                # corrupt file: keep running with defaults
         logger.warning(f"{path.name}: {e}; using defaults")
-        return dict(default)
+        return copy.deepcopy(default)
 
 
 # ---------------------------------------------------------------- process helpers
@@ -369,8 +372,17 @@ class LLMManager:
 
     def request_extras(self) -> dict:
         """Extra fields for chat/completions payloads. Reasoning is a launch flag now. cache_prompt makes llama-server
-        reuse the KV cache of the unchanged start of the prompt (persona, rules, history) instead of re-reading it."""
-        return {"cache_prompt": True}
+        reuse the KV cache of the unchanged start of the prompt (persona, rules, history) instead of re-reading it.
+        A model entry may add request fields for each Reasoning state ("reasoning_on_request" / "reasoning_off_request", a dict), for example
+        {"chat_template_kwargs": {"enable_thinking": false}} for a model whose template switches thinking per request."""
+        out: dict = {"cache_prompt": True}
+        try:
+            own = self.active.get("reasoning_on_request" if self.reasoning else "reasoning_off_request")
+        except KeyError:
+            own = None
+        if isinstance(own, dict):
+            out.update(copy.deepcopy(own))
+        return out
 
     # -- health -----------------------------------------------------------------
     async def _healthy(self, port: int) -> bool:
@@ -574,6 +586,18 @@ class LLMManager:
         """The cache type: Settings' KV choice with flash attention on; f16 with it off (a quantized V cache needs it)."""
         return self.state["kv_cache"] if self._fa_for(m) == "on" else "f16"
 
+    @staticmethod
+    def _moe_offload(m: dict) -> str:
+        """V8 (MoE in the 12B slot): "" when the experts are on the GPU, "all" (--cpu-moe) or the layer count (--n-cpu-moe N)
+        when a mixture-of-experts model keeps its experts in system RAM. Read from the model's extra_args."""
+        a = [str(x) for x in (m.get("extra_args") or [])]
+        for i, x in enumerate(a):
+            if x in ("--cpu-moe", "-cmoe"):
+                return "all"
+            if x in ("--n-cpu-moe", "-ncmoe") and i + 1 < len(a):
+                return a[i + 1]
+        return ""
+
     def _vram_key(self, m: dict) -> str:
         """The memory planner's key: the same as before for flash on (keeps what was learned), its own otherwise."""
         key = f"{m['id']}:{self.cfg['context_length']}:{self._kv_for(m)}"
@@ -581,14 +605,21 @@ class LLMManager:
             key += ":fa-off"
         if m.get("swa_full"):
             key += ":swa-full"
+        moe = self._moe_offload(m)
+        if moe:
+            key += f":moe{moe}"                       # another --n-cpu-moe is another memory use: learn it again
         return key
 
     def _need_mib(self, m: dict) -> tuple[int, bool]:
-        """(MiB the model needs on the GPU, measured?). Unmeasured = just the file sizes: a floor, never an overestimate."""
+        """(MiB the model needs on the GPU, measured?). Measured first; then the model's own "vram_mib" hint (V8: a MoE with its
+        experts in RAM needs far less than its file size); else just the file sizes: a floor, never an overestimate."""
         key = self._vram_key(m)
         learned = self.state["vram_learned"].get(key)
         if learned:
             return int(learned), True
+        hint = m.get("vram_mib")
+        if isinstance(hint, (int, float)) and not isinstance(hint, bool) and hint > 0:
+            return int(hint), False
         return _mib(m["gguf"]) + _mib(m.get("mmproj")), False
 
     async def _fit_target(self, target: dict) -> tuple[dict, int | None]:
@@ -625,13 +656,23 @@ class LLMManager:
         if after is None:
             return
         used = free_before - after
-        floor = max(300, int(_mib(m["gguf"]) * 0.5))
+        # a MoE with its experts in RAM legitimately uses far less than half of its file size (V8): only the small floor applies
+        floor = 300 if (m.get("vram_mib") or self._moe_offload(m)) else max(300, int(_mib(m["gguf"]) * 0.5))
         if used < floor:                                           # implausible: something else freed memory meanwhile
             return
         key = self._vram_key(m)
         self.state["vram_learned"][key] = int(used)
         self._save()
         logger.info(f"{m['label']} uses about {used} MiB of GPU memory (saved for load planning)")
+
+    def _reasoning_args(self, m: dict) -> list[str]:
+        """Launch flags for the Reasoning setting. A model entry may replace them ("reasoning_on_args" / "reasoning_off_args", a list;
+        [] = no flag at all): some thinking models loop on `--reasoning-budget 0` (the server forces the end of every thought they start,
+        so they never answer), which is why the MoE entry (`moe on`) can use `--reasoning off` alone. Default as always."""
+        own = m.get("reasoning_on_args" if self.reasoning else "reasoning_off_args")
+        if isinstance(own, list):
+            return [str(x) for x in own]
+        return ["--reasoning", "on", "--reasoning-budget", "-1"] if self.reasoning else ["--reasoning", "off", "--reasoning-budget", "0"]
 
     def _build_argv(self, m: dict) -> list[str]:
         exe = self.cfg["llama_server"]
@@ -645,8 +686,7 @@ class LLMManager:
                 "-c", str(self.cfg["context_length"]), "-ngl", str(self.cfg["gpu_layers"]),
                 "--flash-attn", self._fa_for(m), "--cache-type-k", kv, "--cache-type-v", kv,
                 *(["--swa-full"] if m.get("swa_full") else []),
-                *(["--reasoning", "on", "--reasoning-budget", "-1"] if self.reasoning
-                  else ["--reasoning", "off", "--reasoning-budget", "0"]),
+                *self._reasoning_args(m),
                 *self.cfg["extra_args"], *m.get("extra_args", [])]
         if m.get("mmproj"):
             argv += ["--mmproj", m["mmproj"]]

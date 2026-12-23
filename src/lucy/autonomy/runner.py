@@ -65,7 +65,7 @@ class JobHostHooks:
     """What the runner needs from the rest of Lucy. api.py fills these in; every field has a harmless default."""
     make_agent: Callable[..., Any] | None = None                    # (job, execute, gate, session_id, access, read_tools) -> agent
     execute: Callable[[str, dict], Awaitable[str]] | None = None    # runs one tool (the registry: hard rules + audit)
-    persona: Callable[[], str] = lambda: "You are Lucy, a helpful assistant."
+    persona: Callable[[], str] = lambda: "You are Lucy, Benny's companion."
     llm_ready: Callable[[], Awaitable[bool]] = _true
     llm_complete: Callable[[list, dict], Awaitable[str]] | None = None
     count_tokens: Callable[[str], int] = lambda text: max(1, len(text) // 4)

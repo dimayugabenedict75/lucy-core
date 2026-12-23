@@ -579,3 +579,154 @@ def test_api_wiring_is_in_place():
         text = (ui / page).read_text(encoding="utf-8")
         assert "__API_KEY_PLACEHOLDER__" not in text and "X-API-Key" not in text
         assert '<script nonce="__CSP_NONCE__">' in text
+
+# ====================================================================================================
+# V8: a MoE model in the 12B slot (experts in RAM): the planner and the launch command
+# ====================================================================================================
+def test_moe_offload_is_read_from_the_extra_args():
+    f = LLMManager._moe_offload
+    assert f({"extra_args": ["--n-cpu-moe", "9", "-t", "8"]}) == "9" and f({"extra_args": ["-ncmoe", "12"]}) == "12"
+    assert f({"extra_args": ["--cpu-moe"]}) == "all" and f({"extra_args": ["-cmoe"]}) == "all"
+    assert f({"extra_args": []}) == "" and f({}) == "" and f({"extra_args": ["--n-cpu-moe"]}) == ""        # a flag without its number: not offloading
+
+
+def test_the_vram_hint_is_used_before_the_file_size_and_after_what_was_measured(tmp_path):
+    m = mk(tmp_path, big=12000)
+    big = m.models["big"]
+    assert m._need_mib(big) == (12000, False)                                   # no hint: the file size, as before
+    big["vram_mib"] = 9500
+    assert m._need_mib(big) == (9500, False)                                    # the hint: far less than the file
+    m.state["vram_learned"][m._vram_key(big)] = 9100
+    assert m._need_mib(big) == (9100, True)                                     # measured beats the hint
+    for bad in (0, -5, True, "9500", None):
+        m2 = mk(tmp_path / str(bad), big=12000)
+        m2.models["big"]["vram_mib"] = bad
+        assert m2._need_mib(m2.models["big"]) == (12000, False), bad            # a nonsense hint is ignored
+
+
+def test_the_learned_key_changes_with_n_cpu_moe_and_stays_the_same_for_other_models(tmp_path):
+    m = mk(tmp_path)
+    plain = m._vram_key(m.models["big"])
+    assert ":moe" not in plain and plain == m._vram_key(m.models["small"]).replace("small:", "big:")        # nothing changed for ordinary models
+    m.models["big"]["extra_args"] = ["--n-cpu-moe", "9"]
+    k9 = m._vram_key(m.models["big"])
+    m.models["big"]["extra_args"] = ["--n-cpu-moe", "11"]
+    k11 = m._vram_key(m.models["big"])
+    m.models["big"]["extra_args"] = ["--cpu-moe"]
+    assert k9.endswith(":moe9") and k11.endswith(":moe11") and m._vram_key(m.models["big"]).endswith(":moeall") and len({plain, k9, k11}) == 3
+
+
+def test_a_10_gb_file_with_experts_in_ram_is_not_pushed_out_by_the_file_size(tmp_path):
+    free = 10500                                                              # e.g. CieloVox already holds some of the 16 GB
+    m = mk(tmp_path, big=10600)
+    t, _ = _plan(m, free)
+    assert t["id"] == "small"                                                 # without the hint the planner believes it needs 10.6 GB: falls back to the small model
+    m = mk(tmp_path / "hint", big=10600)
+    m.models["big"]["vram_mib"] = 9500
+    t, _ = _plan(m, free)
+    assert t["id"] == "big" and m.fallback_note == ""                         # with the hint (9500 + 700 margin) it loads
+    t, _ = _plan(m, 9000)
+    assert t["id"] == "small"                                                 # and when the GPU is really short it still falls back
+
+
+def test_experts_in_ram_may_use_far_less_than_half_the_file_and_are_still_learned(tmp_path):
+    m = mk(tmp_path, big=11000)
+    p = Patch()
+    p.set(asyncio, "sleep", _instant_sleep())
+    try:
+        p.set(llama_check, "free_vram_mib", lambda exe, age=0: 10000)
+        asyncio.run(m._learn_vram(m.models["big"], 14000))                      # used 4000 < half of 11000
+        assert not m.state["vram_learned"]                                      # an ordinary model: implausible, as before
+        m.models["big"]["extra_args"] = ["--n-cpu-moe", "20"]
+        asyncio.run(m._learn_vram(m.models["big"], 14000))
+        assert m.state["vram_learned"][m._vram_key(m.models["big"])] == 4000    # a MoE: plausible, remembered
+        m.models["big"]["vram_mib"] = 5000
+        m.models["big"]["extra_args"] = []
+        asyncio.run(m._learn_vram(m.models["big"], 14000))
+        assert m._vram_key(m.models["big"]) in m.state["vram_learned"]          # a hint alone also lowers the floor
+        asyncio.run(m._learn_vram(m.models["big"], 10100))                      # used 100: under the small floor, still ignored
+        assert m.state["vram_learned"][m._vram_key(m.models["big"])] == 4000
+    finally:
+        p.close()
+
+
+def test_the_launch_command_of_the_moe_follows_the_settings_like_the_12b(tmp_path):
+    import json
+    from lucy import moe_setup
+    mdir = tmp_path / "models"
+    mdir.mkdir()
+    (mdir / "Epsilon-IQ3_S.gguf").write_bytes(b"x")
+    (mdir / "Epsilon-mmproj-Q8_0.gguf").write_bytes(b"x")
+    m = mk(tmp_path)
+    cfg = json.loads(m.models_path.read_text(encoding="utf-8"))
+    cfg["models"][0] = moe_setup.build_entry(mdir / "Epsilon-IQ3_S.gguf", mdir / "Epsilon-mmproj-Q8_0.gguf", port=18080)
+    cfg["models"][0]["id"] = "big"                                              # the slot id of this test's manager
+    m.models_path.write_text(json.dumps(cfg), encoding="utf-8")
+    m = LLMManager(runtime=m.runtime)
+    big = m.models["big"]
+    argv = m._build_argv(big)
+    assert argv[argv.index("--n-cpu-moe") + 1] == str(moe_setup.DEFAULT_N_CPU_MOE) and "--no-mmproj-offload" in argv
+    assert argv[argv.index("--mmproj") + 1].endswith("Epsilon-mmproj-Q8_0.gguf") and argv[argv.index("-m") + 1].endswith("Epsilon-IQ3_S.gguf")
+    assert argv[argv.index("-b") + 1] == "2048" and argv[argv.index("-ub") + 1] == "512" and argv[argv.index("-t") + 1] == str(moe_setup.DEFAULT_THREADS) and argv[argv.index("-tb") + 1] == str(moe_setup.DEFAULT_THREADS_BATCH)
+    for flag in ("--flash-attn", "--cache-type-k", "--cache-type-v", "-c", "-ngl", "--reasoning", "--parallel"):
+        assert argv.count(flag) == 1, flag                                     # Settings and the defaults add these once; the entry adds none
+    assert argv[argv.index("--reasoning") + 1] == "off" and argv[argv.index("--flash-attn") + 1] == "off" and argv[argv.index("--cache-type-k") + 1] == "f16"
+    assert "--reasoning-budget" not in argv                                    # the MoE entry turns Reasoning off without the forced budget (V8)
+    # Settings > Core > Model keep working for the MoE: Reasoning, Reading speed and the KV cache
+    m.state["reasoning"] = True
+    on = m._build_argv(big)
+    assert on[on.index("--reasoning") + 1] == "on" and on[on.index("--reasoning-budget") + 1] == "-1"      # ON keeps Lucy's default (unlimited)
+    m.state["reasoning"] = False
+    m.state["flash_attn"] = "on"
+    m.state["kv_cache"] = "q4_0"
+    a2 = m._build_argv(big)
+    assert a2[a2.index("--flash-attn") + 1] == "on" and a2[a2.index("--cache-type-k") + 1] == "q4_0" and a2[a2.index("--cache-type-v") + 1] == "q4_0"
+    assert m.update({"temperature": 0.55}) == [] and abs(m.temperature - 0.55) < 1e-9
+
+
+def test_two_managers_do_not_share_what_one_of_them_learned(tmp_path):
+    a = mk(tmp_path / "a")
+    a.state["vram_learned"]["big:100000:f16:fa-off"] = 7777
+    a.models["big"]["label"] = "changed in a"
+    b = mk(tmp_path / "b")
+    assert b.state["vram_learned"] == {} and b.models["big"]["label"] != "changed in a"        # the defaults are copied, not shared
+
+
+def test_reasoning_launch_flags_default_and_per_model_override(tmp_path):
+    m = mk(tmp_path)
+    big = m.models["big"]
+    assert m._reasoning_args(big) == ["--reasoning", "off", "--reasoning-budget", "0"]              # the default, unchanged
+    m.state["reasoning"] = True
+    assert m._reasoning_args(big) == ["--reasoning", "on", "--reasoning-budget", "-1"]
+    big["reasoning_on_args"] = ["--reasoning", "on", "--reasoning-budget", "512"]
+    assert m._reasoning_args(big) == ["--reasoning", "on", "--reasoning-budget", "512"]
+    m.state["reasoning"] = False
+    big["reasoning_off_args"] = ["--reasoning", "off"]
+    assert m._reasoning_args(big) == ["--reasoning", "off"]
+    big["reasoning_off_args"] = []
+    assert m._reasoning_args(big) == []                                                           # an empty list means no flag at all
+    for junk in (None, "off", {"a": 1}, 5):
+        big["reasoning_off_args"] = junk
+        assert m._reasoning_args(big) == ["--reasoning", "off", "--reasoning-budget", "0"], junk     # not a list: ignored
+    assert m._reasoning_args(m.models["small"]) == ["--reasoning", "off", "--reasoning-budget", "0"]   # other models are untouched
+
+
+def test_per_request_reasoning_fields_follow_the_setting_and_the_active_model(tmp_path):
+    m = mk(tmp_path)
+    assert m.request_extras() == {"cache_prompt": True}                                          # no entry fields: exactly as before
+    m.models["big"]["reasoning_off_request"] = {"chat_template_kwargs": {"enable_thinking": False}}
+    m.models["big"]["reasoning_on_request"] = {"chat_template_kwargs": {"enable_thinking": True}, "max_tokens": 5000}
+    m.state["active"] = "big"
+    m.state["reasoning"] = False
+    assert m.request_extras() == {"cache_prompt": True, "chat_template_kwargs": {"enable_thinking": False}}
+    m.state["reasoning"] = True
+    assert m.request_extras()["chat_template_kwargs"] == {"enable_thinking": True} and m.request_extras()["max_tokens"] == 5000
+    m.state["active"] = "small"
+    assert m.request_extras() == {"cache_prompt": True}                                          # the 4B does not get the MoE's fields
+    m.state["active"] = "big"
+    m.state["reasoning"] = False
+    got = m.request_extras()
+    got["chat_template_kwargs"]["enable_thinking"] = True                                         # a caller changing its copy ...
+    assert m.models["big"]["reasoning_off_request"]["chat_template_kwargs"]["enable_thinking"] is False      # ... never changes the entry
+    m.models["big"]["reasoning_off_request"] = "junk"
+    assert m.request_extras() == {"cache_prompt": True}

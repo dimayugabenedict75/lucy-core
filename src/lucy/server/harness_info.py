@@ -27,6 +27,7 @@ KEY_FILES = [
     ("lucy_audio/", "Lucy Audio text-to-speech server (port 47824), DirectSound player"),
     ("lucy_avatar/", "Lucy Avatar: the Live2D Bridge (Rust, Cubism 5) in embedded mode on port 47825; shown at /avatar/"),
     (".core/personas/lucy.md", "your CORE persona (the user's; locked: you cannot edit it)"),
+    (".core/personas/lucy_personality.md", "your PERSONALITY: yours to rewrite with the update_personality tool"),
     (".core/personas/lucy_self.md", "your SELF notes: change them only with the update_self tool (re-read every message)"),
     (".core/harness.md", "longer reference about this harness"),
     ("runtime/", "sessions.sqlite, data/, logs/ (lucy_core.log, agent_trace.jsonl, llama_*.log), backups/"),

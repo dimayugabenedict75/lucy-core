@@ -47,8 +47,8 @@ def ut_world(tmp_path, monkeypatch):
     env.close()
 
 
-def make(m, name="word_count", code=CODE, tests=TESTS, **kw):
-    return m.create(name=name, description="Count the words in a text. Returns the number.", code=code, tests=tests,
+def make(m, name="word_count", code=CODE, tests=TESTS, description="Count the words in a text. Returns the number.", **kw):
+    return m.create(name=name, description=description, code=code, tests=tests,
                     parameters={"text": "string: the text"}, reason="user asks for word counts often", session="s1", **kw)
 
 
@@ -88,7 +88,17 @@ def test_names_cannot_shadow_builtins_and_limits_hold(ut_world, monkeypatch):
     monkeypatch.setattr(UT, "DAILY_LIMIT", 1)
     make(m)
     with pytest.raises(UT.ToolError, match="daily limit"):
-        make(m, name="other_tool")
+        make(m, name="other_tool", description="Something else entirely.")   # not a twin, so the limit is what stops it
+
+
+def test_a_second_tool_for_the_same_job_is_refused(ut_world):
+    env, m, reg, _ = ut_world
+    make(m)
+    with pytest.raises(UT.ToolError, match="word_count already does this"):
+        make(m, name="word_counter", description="Different words.")        # same name stem
+    with pytest.raises(UT.ToolError, match="word_count already does this"):
+        make(m, name="tally")                                               # same description
+    assert [t["name"] for t in m.list()] == ["word_count"] and not m.files("tally")[0].exists()
 
 
 def test_probation_ends_after_enough_good_runs(ut_world, monkeypatch):
@@ -144,7 +154,8 @@ def test_only_the_user_controls_tier_and_switching_back_on(ut_world):
     m.enable("word_count")
     m.set_tier("word_count", "read")
     assert reg.get("word_count").tier == "read"
-    make(m, name="saver", code="def run(args):\n    return 'ok'\n", tests="assert run({}) == 'ok'", needs=["files"])
+    make(m, name="saver", code="def run(args):\n    return 'ok'\n", tests="assert run({}) == 'ok'", needs=["files"],
+         description="Save a note to a file.")
     with pytest.raises(UT.ToolError, match="cannot be lower than write"):
         m.set_tier("saver", "read")
     # the TIER line in the tool file is informational: editing it changes nothing (and is caught as tampering)

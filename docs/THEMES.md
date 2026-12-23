@@ -7,11 +7,14 @@ avatar window follow it.
 | Theme | What it is |
 |---|---|
 | **Circuit** (animated) | the look Lucy had before: deep navy, cyan neon circuitry with travelling pulses |
-| **Oilslick** (animated, V7) | oil on black water, after the concept art: near-black navy with long, soft satin folds; colour (teal, violet, a little gold) only as a faint haze on the fold crests; the folds bend and glide like slow running oil and the colours drift as they go; the coloured buttons are held back (teal, blue, violet) and shift gently; a muted name |
+| **Oilslick** (animated, V7) | oil on black water, after the concept art: near-black navy with long, soft satin folds; colour only as a faint haze on the fold crests; the folds bend and glide like slow running oil; around the logo frame, layers of oil-spill rings (nested uneven bands of thin-film colour, brighter on one side so they read as crescents) move outward; the coloured buttons are held back (teal, blue, violet); a muted name |
 | **Luxury** (animated, V7) | a cut diamond: a symmetrical cut (12 spokes, interlocking rings of dark facets with silver edges) whose centre sits under the logo, so the logo is the centrepiece; light that moves over it like a stone turned in the hand (each facet flashes white with a blue and an orange fringe as the light passes, now and then a broad glare); crystal buttons whose facets each show a different colour as the light slides by; a silver name |
 | **Glass** (V7 rework) | clear glass: every pane (sidebar, header, composer, bubbles, chips, dialogs) is frosted and see-through over a bright backdrop of colour spheres, with a white light edge and dark ink; a light theme |
 | **Soft light** | warm paper, ink-brown text, a terracotta accent, serif headings |
 | **Clean minimal dark** | calm graphite, one soft blue accent, no art, no glow |
+| **Christmas** (seasonal, animated) | night blue and gold: snow falling in two sizes with a few big crystals, pine garlands with holly and lights in the top corners, a strip of decorated trees, snowmen and gifts above the message box, snow-capped buttons, a red candy-cane New Session button and message box, an ice-crystal logo frame with a Santa hat on the top corner, gold name |
+| **New Year** (seasonal, animated) | midnight navy and gold: fireworks launch from the bottom and burst at random places in the chat area every second or two, then fade (fewer while a conversation is open); gold buttons and name; a double gold hexagon with sparkles round the logo |
+| **RGB lights** (animated) | RGB light strips: one colour angle turns on the whole page, so every rainbow border runs in step: the chat area is an infinity mirror of nested rectangles that follow its shape, rainbow borders on the controls and the message box, a colour strip sliding along the sidebar edge and under the header, a rainbow hexagon on the logo |
 
 - The old Light / Dark switch is gone: a saved "Dark" becomes Circuit, "Light" becomes Soft light.
 - The animated themes stop moving when Windows / the phone asks for reduced motion (Settings > Accessibility >
@@ -61,3 +64,43 @@ avatar window follow it.
   and a bright top edge. The blur only shows because the backdrop (`--bg-page`: a pale gradient and four colour spheres) has
   edges; keep them if you change the colours. Each pane's blur costs a little graphics power; if a phone is slow, lower the
   blur radius in the Glass block.
+- **Logo frame** (V7): the logo has a thin metal hexagon painted into it (gold on the light half, steel on the dark half), and
+  the dark Lucy's horns reach out over it, by design. Each theme dresses it differently; the horns are always cut out of the
+  frame and stay on top. `tools/gen_logo_frame.py` measures the hexagon and the horns in each picture in `assets/logo/`
+  (the whole logo on the welcome screen, the dark 4B and the light 12B in the sidebar) and writes two things: the hexagon masks
+  (`--logo-frame-mask`, `-dark`, `-light` in `chat.css`) and the numbers for the drawn frames (`LOGO_GEO` in `chat.js`).
+  - **Circuit** (animated): after the old logo: a neon double hexagon with bracketed corners, circuit traces ending in nodes,
+    clusters of small hexagons on both sides and four-point sparkles top and bottom; light runs round the outline, nodes blink,
+    hexagons pulse, sparkles twinkle.
+  - **Luxury** (animated): the bezel of a hexagon-cut gemstone: two rows of facets (36), lit from the top left; the facets flash
+    white one after another, each with a flash of its own fire colour just before, so the light runs round the stone; corner sparkles.
+  - **Oilslick** (animated): oil-spill rings around the hexagon (`OilRings` in `chat.js`): nested, uneven bands of thin-film colour
+    in the order of a real spill (violet, blue, green, yellow, orange, magenta, again, fading to grey-brown at the edge); near the
+    frame they follow the hexagon, further out they round into a circle; each band is brighter on one side that turns slowly, so
+    the bands read as crescents; they wobble and move outward as new ones appear at the frame. A small radius; a still picture
+    with reduced motion. The thin iridescent frame stays on the hexagon.
+  - **Christmas** (seasonal): an ice-crystal hexagon with snowflake arms at five corners and a Santa hat on the sixth (the top).
+  - **New Year** (seasonal): a double gold hexagon (a bold band over the painted rim, a thin line outside) with sparkles, and
+    a light that runs round the gold band.
+  - **RGB lights**: the rainbow itself, through the plain frame mask; it turns with the page's colour angle.
+  - **Glass, Soft light, Clean minimal**: a still frame in the theme's material (`--logo-frame`: pale blue rim, terracotta,
+    graphite) through the mask.
+  Circuit and Luxury are drawn as SVG by `LogoFx` in `chat.js` (one drawing per logo, the CSS shows the one for the theme and
+  animates it; small details are hidden in the sidebar); the others use the plain mask. A new theme must set `--logo-frame`.
+  The sidebar logo follows the loaded model (4B dark, 12B light): `chat.js` tags which picture is showing (`data-logo`), redraws
+  the frame for it and enlarges the dark and light pictures, whose hexagon fills only about half of their canvas. The small
+  model button in the composer shows the face cropped, with the painted rim. If you change a logo picture, run
+  `python tools\\gen_logo_frame.py > frame.txt` and `python tools\\gen_logo_frame.py js > geo.txt`, replace the three
+  `--logo-frame-mask` lines in `chat.css` and the `LOGO_GEO` line in `chat.js`; `tests/test_themes.py` checks both match the pictures.
+- **Changing a logo file**: the browser keeps pictures for days, so every logo address ends in `?v=<number>` (in `chat.html`
+  and `modelLogo()` in `chat.js`); change the number whenever a file in `assets/logo` changes. A test keeps them all in step.
+- **App icon**: `assets/logo/lucy_logo.ico` is made from `lucy_logo.png` (cropped to the art, square, sizes 16 to 256).
+- **Seasonal themes and RGB** (V7): their scenery is drawn by `SeasonFx` in `chat.js` (snow and fireworks on a canvas, the
+  Christmas strip and garlands as SVG built from a fixed seed) and styled in `themes.css`; the five layer containers
+  (`fx-snow`, `fx-fire`, `fx-village`, `fx-garland`, `fx-rgb`) are in `chat.html` inside the chat stage. All of it stops for hidden
+  tabs and reduced motion (the village and garlands then stay still). The village is trees, snowmen and gifts only (no houses);
+  to change it edit `village()` (positions are the lists in it). The fireworks rate is the `next = t + ...` line in `fireScene`.
+  The RGB mirror is nine nested rectangles (`.fx-rgb span`), each the chat area shrunk by the same share on every side, so it
+  follows the chat area's shape. **A new theme must also be added to `THEMES` in `src/lucy/ui_settings.py`** (the server keeps
+  the choice there and rejects names it does not know), and its colours to `health.html` and `memory.html`.
+

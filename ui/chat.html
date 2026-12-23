@@ -10,11 +10,46 @@
         // Apply the last theme before first paint (no flash). The real choice is kept in Lucy (same on phone and PC);
         // chat.js loads it right after and updates this copy. "dark" / "light" are the old values (V5 D).
         try { var t = localStorage.getItem('lucy.theme'); t = {dark: 'circuit', light: 'paper'}[t] || t;
-            var bar = {circuit: '#020a18', oilslick: '#050507', luxury: '#0c0e13', glass: '#0b1022', paper: '#f5efe4', minimal: '#111214'};
+            var bar = {circuit: '#020a18', oilslick: '#050507', luxury: '#0c0e13', glass: '#0b1022', paper: '#f5efe4', minimal: '#111214',
+                       rgb: '#0b0c11', christmas: '#0a1428', newyear: '#07091c'};
             if (bar[t]) { document.documentElement.setAttribute('data-theme', t);
                 document.querySelector('meta[name="theme-color"]').setAttribute('content', bar[t]); } } catch (e) {}
 
-        // The logo is served from /assets/logo/lucy_logo.png when the server exposes that path.
+        // V8 N2: the other Appearance settings (font, text size in chats, zoom, density, chat width, animations), same idea: the
+        // last values this browser saw, painted before the first frame. Only values that differ from the default set an attribute.
+        // The lists must match src/lucy/ui_settings.py (tests/test_ui_appearance.py checks that).
+        try { var A = JSON.parse(localStorage.getItem('lucy.appearance') || '{}') || {};
+            var okv = {font: ['vt323', 'jetbrains-mono', 'space-mono', 'orbitron', 'ibm-plex-sans', 'courier-prime'],
+                       font_size: ['small', 'large', 'xlarge'], zoom: ['80', '90', '110', '125', '150'], density: ['compact'],
+                       chat_width: ['narrow', 'wide'], animations: ['calm', 'off']};
+            var atr = {font: 'data-font', font_size: 'data-font-size', zoom: 'data-zoom', density: 'data-density',
+                       chat_width: 'data-width', animations: 'data-anim'};
+            for (var k in okv) { var v = String(A[k]); if (okv[k].indexOf(v) >= 0) document.documentElement.setAttribute(atr[k], v); }
+        } catch (e) {}
+
+        // V8 N2: preview mode. Settings > Appearance shows this same page in a small frame (/?preview=<theme>) when the mouse rests
+        // on a theme tile. Only when framed, and only for a known theme. In that frame there is NO network (fetch, event stream,
+        // sockets, beacons), no microphone, no notifications and nothing is written to storage, so a preview can never change
+        // the real settings or talk to Lucy. chat.js then shows a demo chat.
+        try { var pv = new URLSearchParams(location.search).get('preview');
+            if (pv && window.top !== window && ['circuit', 'oilslick', 'luxury', 'rgb', 'glass', 'paper', 'minimal', 'christmas', 'newyear'].indexOf(pv) >= 0) {
+                window.__LUCY_PREVIEW__ = pv;
+                document.documentElement.setAttribute('data-preview', '1');
+                document.documentElement.setAttribute('data-theme', pv);
+                var noop = function () {};
+                window.fetch = function () { return Promise.resolve(new Response('{}', {status: 200, headers: {'Content-Type': 'application/json'}})); };
+                window.EventSource = function () { this.close = noop; this.addEventListener = noop; this.removeEventListener = noop; };
+                window.WebSocket = function () { this.close = noop; this.send = noop; this.addEventListener = noop; };
+                window.XMLHttpRequest = function () { throw new Error('preview: no network'); };
+                window.Notification = function () {}; window.Notification.permission = 'denied';
+                window.Notification.requestPermission = function () { return Promise.resolve('denied'); };
+                try { navigator.sendBeacon = function () { return true; }; } catch (e1) {}
+                try { Object.defineProperty(navigator, 'mediaDevices', {value: undefined, configurable: true}); } catch (e2) {}
+                try { Storage.prototype.setItem = noop; Storage.prototype.removeItem = noop; Storage.prototype.clear = noop; } catch (e3) {}
+            } } catch (e) {}
+
+        // The logo is served from /assets/logo/lucy_logo.png when the server exposes that path. The ?v= on the logo addresses makes the browser fetch a
+        // changed picture again (it kept old ones for days): change the number whenever a file in assets/logo changes.
         // If it does not, fall back to this embedded 512px copy of the same logo, so it always shows.
         // <img data-logo-fallback> uses the embedded copy below if /assets/logo fails. A capture listener, because
         // the CSP allows no inline event-handler attributes and image errors do not bubble.
@@ -47,7 +82,7 @@
     <!-- Sidebar -->
     <div class="sidebar" id="sidebar">
         <div class="brand">
-            <img class="brand-logo" src="/assets/logo/lucy_logo.png" alt="" decoding="async" data-logo-fallback="1">
+            <span class="brand-emblem" data-logo="main"><img class="brand-logo" src="/assets/logo/lucy_logo.png?v=20261214" alt="" decoding="async" data-logo-fallback="1"></span>
             <span class="brand-word">LUCY</span>
             <button id="sidebarToggle" class="sidebar-toggle" title="Collapse sidebar" aria-label="Collapse sidebar">
                 <svg class="ico sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 17-5-5 5-5M19 17l-5-5 5-5"/></svg>
@@ -176,6 +211,11 @@
             <!-- Decorative circuitry. Purely visual: hidden from assistive tech and never catches clicks. -->
             <div class="fx-oil" aria-hidden="true"><span></span><span></span><span></span></div>
             <div class="fx-lux" aria-hidden="true"></div>
+            <div class="fx-snow" aria-hidden="true"></div>
+            <div class="fx-fire" aria-hidden="true"></div>
+            <div class="fx-village" aria-hidden="true"></div>
+            <div class="fx-garland" aria-hidden="true"></div>
+            <div class="fx-rgb" aria-hidden="true"><span style="--n:0"></span><span style="--n:1"></span><span style="--n:2"></span><span style="--n:3"></span><span style="--n:4"></span><span style="--n:5"></span><span style="--n:6"></span><span style="--n:7"></span><span style="--n:8"></span></div>
             <div class="fx" aria-hidden="true">
                 <div class="fx-hex"></div>
                 <svg class="fx-corner tl" viewBox="0 0 380 280" aria-hidden="true">
@@ -247,7 +287,7 @@
             <!-- Shown while the open session has no messages -->
             <div class="hero" id="hero">
                 <div class="hero-emblem">
-                    <img class="hero-logo" src="/assets/logo/lucy_logo.png" alt="Lucy" decoding="async" data-logo-fallback="1">
+                    <img class="hero-logo" src="/assets/logo/lucy_logo.png?v=20261214" alt="Lucy" decoding="async" data-logo-fallback="1">
                 </div>
                 <div class="hero-word">LUCY</div>
                 <p class="hero-sub">I'm LUCY. How can I help you today?</p>
@@ -283,7 +323,7 @@
             <textarea id="messageInput" name="chat_message" rows="1" placeholder="Type your message..." autocomplete="off"
                 enterkeyhint="send" data-lpignore="true" data-1p-ignore data-bwignore="true"></textarea>
             <button type="button" class="model-btn" id="modelBtn" data-click="toggleModel" title="Switch model"
-                aria-label="Switch model"><img id="modelBtnImg" src="/assets/logo/lucy_dark_logo.png" alt="" decoding="async"></button>
+                aria-label="Switch model"><img id="modelBtnImg" src="/assets/logo/lucy_dark_logo.png?v=20261214" alt="" decoding="async"></button>
             <button type="button" class="emoji-btn" id="pickerBtn" title="Emoji &amp; stickers"
                 aria-label="Emoji and stickers" aria-haspopup="dialog" aria-expanded="false" aria-controls="pickerPop"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9.5h.01M15 9.5h.01"/></svg></button>
             <button type="button" class="mic-btn" id="micButton" title="Voice message (tap to talk)" aria-label="Voice message" aria-pressed="false">
@@ -323,24 +363,19 @@
             </div>
 
             <div class="settings-tabs">
-                <button class="settings-tab-btn active" data-tab="general"
-                    data-click="switchSettingsTab" data-arg="general">General</button>
-                <button class="settings-tab-btn" data-tab="model" data-click="switchSettingsTab" data-arg="model">Model</button>
-                <button class="settings-tab-btn" data-tab="skills" data-click="switchSettingsTab" data-arg="skills">Skills</button>
-                <button class="settings-tab-btn" data-tab="connectors"
-                    data-click="switchSettingsTab" data-arg="connectors">Connectors</button>
+                <button class="settings-tab-btn active" data-tab="general" data-click="switchSettingsTab" data-arg="general">General</button>
+                <button class="settings-tab-btn" data-tab="core" data-click="switchSettingsTab" data-arg="core">Core</button>
+                <button class="settings-tab-btn" data-tab="abilities" data-click="switchSettingsTab" data-arg="abilities">Abilities</button>
                 <button class="settings-tab-btn" data-tab="safety" data-click="switchSettingsTab" data-arg="safety">Safety</button>
-                <button class="settings-tab-btn" data-tab="persona" data-click="switchSettingsTab" data-arg="persona">Persona</button>
-                <button class="settings-tab-btn" data-tab="evolve" data-click="switchSettingsTab" data-arg="evolve">Evolve</button>
-                <button class="settings-tab-btn" data-tab="tasks" data-click="switchSettingsTab" data-arg="tasks">Tasks</button>
-                <button class="settings-tab-btn" data-tab="awareness" data-click="switchSettingsTab" data-arg="awareness">Awareness</button>
-                <button class="settings-tab-btn" data-tab="thoughts" data-click="switchSettingsTab" data-arg="thoughts">Thoughts</button>
                 <button class="settings-tab-btn" data-tab="overview" data-click="switchSettingsTab" data-arg="overview">Overview</button>
             </div>
 
             <div class="settings-panels">
                 <!-- GENERAL -->
                 <div class="settings-panel active" id="panel-general">
+<section class="settings-section" data-section="appearance">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-appearance" aria-expanded="true" aria-controls="sec-appearance" data-click="toggleSection" data-arg="appearance">Appearance</button></h4>
+<div class="section-body" id="sec-appearance" role="region" aria-labelledby="secbtn-appearance">
                     <div class="setting-group">
                         <label id="themeLabel">Theme</label>
                         <div class="theme-tiles" id="themeTiles" role="radiogroup" aria-labelledby="themeLabel"></div>
@@ -348,7 +383,8 @@
                     <div class="setting-group">
                         <label for="fontSelect">Font</label>
                         <select id="fontSelect">
-                            <option value="vt323" selected>VT323 (Terminal)</option>
+                            <option value="theme" selected>Theme's own font</option>
+                            <option value="vt323">VT323 (Terminal)</option>
                             <option value="jetbrains-mono">JetBrains Mono</option>
                             <option value="space-mono">Space Mono</option>
                             <option value="orbitron">Orbitron (Futuristic)</option>
@@ -357,7 +393,7 @@
                         </select>
                     </div>
                     <div class="setting-group">
-                        <label for="fontSizeSelect">Font Size</label>
+                        <label for="fontSizeSelect">Text size in chats</label>
                         <select id="fontSizeSelect">
                             <option value="small">Small</option>
                             <option value="medium" selected>Medium</option>
@@ -366,11 +402,126 @@
                         </select>
                     </div>
                     <div class="setting-group">
+                        <label for="zoomSelect">Zoom</label>
+                        <select id="zoomSelect">
+                            <option value="80">80%</option>
+                            <option value="90">90%</option>
+                            <option value="100" selected>100%</option>
+                            <option value="110">110%</option>
+                            <option value="125">125%</option>
+                            <option value="150">150%</option>
+                        </select>
+                    </div>
+                    <div class="setting-group">
+                        <label for="densitySelect">Density</label>
+                        <select id="densitySelect">
+                            <option value="comfortable" selected>Comfortable</option>
+                            <option value="compact">Compact</option>
+                        </select>
+                    </div>
+                    <div class="setting-group">
+                        <label for="chatWidthSelect">Chat width</label>
+                        <select id="chatWidthSelect">
+                            <option value="narrow">Narrow</option>
+                            <option value="normal" selected>Normal</option>
+                            <option value="wide">Wide</option>
+                        </select>
+                    </div>
+                    <div class="setting-group">
+                        <label for="animationsSelect">Animations</label>
+                        <select id="animationsSelect">
+                            <option value="full" selected>Full</option>
+                            <option value="calm">Calm (slower)</option>
+                            <option value="off">Off (saves battery and fans)</option>
+                        </select>
+                    </div>
+</div>
+</section>
+<section class="settings-section" data-section="language">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-language" aria-expanded="false" aria-controls="sec-language" data-click="toggleSection" data-arg="language">Language</button></h4>
+<div class="section-body" id="sec-language" role="region" aria-labelledby="secbtn-language" hidden>
+                    <div class="setting-group">
                         <label for="languageSelect">Language</label>
                         <select id="languageSelect">
                             <option value="en" selected>English</option>
                         </select>
                     </div>
+</div>
+</section>
+<section class="settings-section" data-section="devices">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-devices" aria-expanded="false" aria-controls="sec-devices" data-click="toggleSection" data-arg="devices">Devices</button></h4>
+<div class="section-body" id="sec-devices" role="region" aria-labelledby="secbtn-devices" hidden>
+                    <!-- V8 H Devices: microphone, speaker, camera. Kept in THIS browser only. Nothing starts until you press a button;
+                         the mic test and the camera stop when this section or the Settings window closes. -->
+                    <div class="llm-status" id="devicesNote">These choices are kept in this browser only: your phone and your PC have different devices.</div>
+                    <div class="llm-status" id="devicesBlocked" hidden></div>
+
+                    <div class="setting-group">
+                        <label for="micDeviceSelect">Microphone</label>
+                        <select id="micDeviceSelect" data-change="pickMicDevice" data-pass="value"><option value="">Default microphone</option></select>
+                        <div class="llm-status" id="micDeviceNote"></div>
+                        <div class="device-meter" id="micMeter" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><span id="micMeterBar"></span></div>
+                        <div class="device-row">
+                            <button type="button" class="settings-row-btn" id="micTestBtn" data-click="toggleMicTest">Test microphone</button>
+                            <span class="device-live" id="micLive" hidden>Microphone on</span>
+                        </div>
+                    </div>
+
+                    <div class="setting-group" id="speakerGroup">
+                        <label for="speakerDeviceSelect">Speaker</label>
+                        <select id="speakerDeviceSelect" data-change="pickSpeakerDevice" data-pass="value"><option value="">Default speaker</option></select>
+                        <div class="llm-status" id="speakerDeviceNote"></div>
+                        <div class="device-row">
+                            <button type="button" class="settings-row-btn" id="speakerTestBtn" data-click="playSpeakerTest">Play a test sound</button>
+                        </div>
+                    </div>
+
+                    <div class="setting-group">
+                        <label for="cameraDeviceSelect">Camera</label>
+                        <select id="cameraDeviceSelect" data-change="pickCameraDevice" data-pass="value"><option value="">Default camera</option></select>
+                        <div class="llm-status" id="cameraDeviceNote"></div>
+                        <div class="device-row">
+                            <button type="button" class="settings-row-btn" id="cameraToggleBtn" data-click="toggleCamera">Turn camera on</button>
+                            <span class="device-live" id="cameraLive" hidden>Camera on</span>
+                        </div>
+                        <div class="camera-box" id="cameraBox" hidden>
+                            <video id="cameraPreview" muted playsinline aria-label="Camera preview"></video>
+                        </div>
+                        <div class="camera-ask" id="cameraAsk" hidden>
+                            <input type="text" id="cameraQuestion" maxlength="500" placeholder="Ask about it (optional)" autocomplete="off">
+                            <button type="button" class="settings-row-btn" id="cameraShowBtn" data-click="showHerFrame">Show her</button>
+                        </div>
+                        <div class="llm-status" id="cameraReply" role="status"></div>
+                        <div class="llm-status">The camera is off until you turn it on, and it turns itself off when you close this section or Settings. "Show her" sends one picture to Lucy's model and nothing else: it is not saved and is not part of any chat.</div>
+                    </div>
+</div>
+</section>
+<section class="settings-section" data-section="phone">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-phone" aria-expanded="false" aria-controls="sec-phone" data-click="toggleSection" data-arg="phone">Phone link</button></h4>
+<div class="section-body" id="sec-phone" role="region" aria-labelledby="secbtn-phone" hidden>
+                    <!-- V8 B Phone link: Tailscale Serve for the phone mic (https). Self-contained block, filled by
+                         loadPhoneLink() in chat.js; the address and QR show only while Serve is on. -->
+                    <div class="phone-link" id="phoneLink">
+                        <div class="auth-sessions-head">
+                            <label>Phone link</label>
+                            <button type="button" class="settings-row-btn" data-click="loadPhoneLink">Refresh</button>
+                        </div>
+                        <div class="llm-status" id="phoneLinkState">Open this tab to check.</div>
+                        <div class="llm-status" id="phoneLinkNext"></div>
+                        <div class="phone-link-address" id="phoneLinkAddress" hidden>
+                            <div id="phoneLinkQr" class="phone-link-qr" role="img" aria-label="QR code of the phone address"></div>
+                            <code id="phoneLinkUrl"></code>
+                        </div>
+                        <div class="phone-link-buttons">
+                            <button type="button" class="settings-row-btn" id="phoneServeOn" data-click="setPhoneServe" data-arg="on" disabled>Switch on</button>
+                            <button type="button" class="settings-row-btn" id="phoneServeOff" data-click="setPhoneServe" data-arg="off" disabled>Switch off</button>
+                        </div>
+                    </div>
+</div>
+</section>
+<section class="settings-section" data-section="chats">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-chats" aria-expanded="false" aria-controls="sec-chats" data-click="toggleSection" data-arg="chats">Chats and sign-ins</button></h4>
+<div class="section-body" id="sec-chats" role="region" aria-labelledby="secbtn-chats" hidden>
                     <!-- Signed-in browsers (plan item F4): filled by loadAuthSessions() in chat.js -->
                     <div class="auth-sessions">
                         <div class="auth-sessions-head">
@@ -387,10 +538,15 @@
                         <input type="file" id="chatImportFile" accept=".json,application/json" hidden data-change="importChatFile" data-pass="event">
                         <div class="llm-status" id="chatImportStatus">A chat exported as JSON becomes a new chat (text only, no attachments).</div>
                     </div>
-                </div>
+</div>
+</section>
+</div>
 
-                <!-- MODEL -->
-                <div class="settings-panel" id="panel-model">
+                <!-- CORE: how Lucy thinks, behaves and what she is working on -->
+                <div class="settings-panel" id="panel-core">
+<section class="settings-section" data-section="model">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-model" aria-expanded="true" aria-controls="panel-model" data-click="toggleSection" data-arg="model">Model</button></h4>
+<div class="section-body" id="panel-model" role="region" aria-labelledby="secbtn-model">
                     <div class="setting-group">
                         <label for="providerSelect">Provider</label>
                         <select id="providerSelect">
@@ -443,9 +599,124 @@
                         </select>
                     </div>
                 </div>
+</section>
+<section class="settings-section" data-section="persona">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-persona" aria-expanded="false" aria-controls="panel-persona" data-click="toggleSection" data-arg="persona">Persona</button></h4>
+<div class="section-body" id="panel-persona" role="region" aria-labelledby="secbtn-persona" hidden>
+                    <div class="llm-status">Lucy keeps her own notes (SELF) next to her fixed persona (CORE, which only you can edit). Every change is logged here and you can undo any of them.</div>
+                    <div class="settings-toolbar">
+                        <button class="settings-action-btn" id="personaReflectBtn" data-click="runReflectionNow">Reflect now</button>
+                    </div>
+                    <div class="llm-status safety-status" id="personaStatus"></div>
+                    <div class="llm-status safety-status" id="personaSelf"></div>
+                    <div class="settings-table-wrap">
+                        <table class="settings-table" id="personaChangesTable">
+                            <thead>
+                                <tr>
+                                    <th>Recent SELF changes</th>
+                                    <th>By</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody id="personaChangesBody">
+                                <tr>
+                                    <td colspan="3" class="settings-table-empty">No changes yet</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="llm-status safety-status" id="personaNote"></div>
+                </div>
+</section>
+<section class="settings-section" data-section="awareness">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-awareness" aria-expanded="false" aria-controls="panel-awareness" data-click="toggleSection" data-arg="awareness">Awareness</button></h4>
+<div class="section-body" id="panel-awareness" role="region" aria-labelledby="secbtn-awareness" hidden>
+                    <div class="llm-status">Lucy can notice what you are doing on this PC (which app is in front, the biggest window beside it, how long, short pauses; never what you type; the screen itself only as set below) and speak at natural breaks: after a long focus block, when you switch projects, during a pause in a very long stretch. Never while you are in flow, gaming or away. All of it stays on this PC.</div>
+                    <div class="setting-group">
+                        <label for="lucyModeSelect">How she behaves</label>
+                        <select id="lucyModeSelect">
+                            <option value="lazy" selected>Lazy: the model sleeps when idle; she speaks only while it is awake</option>
+                            <option value="proactive">Proactive: the model stays awake; she speaks first whenever it fits</option>
+                        </select>
+                        <div class="llm-status">Proactive keeps the chat model in GPU memory all the time. Game mode still wins.</div>
+                    </div>
+                    <div class="setting-group">
+                        <label><input type="checkbox" id="awEnabled" data-change="saveAwareness"> Notice what I am doing (apps and idle time)</label>
+                    </div>
+                    <div class="setting-group">
+                        <label><input type="checkbox" id="awTitles" data-change="saveAwareness"> Read window titles (file and page names)</label>
+                    </div>
+                    <div class="setting-group">
+                        <label for="awScreen">Her eyes on your screen</label>
+                        <select id="awScreen" data-change="saveAwareness">
+                            <option value="ask" selected>Only when I ask ("what's on my screen?")</option>
+                            <option value="watch">Watch: a look about once a minute when the screen changed</option>
+                        </select>
+                        <div class="llm-status">Pictures are never kept, only her short description. Watching needs the model loaded, pauses during fullscreen games, and each look can make your next message a little slower.</div>
+                    </div>
+                    <div class="setting-group">
+                        <label for="awPrivate">Private: never read a title from these (one word per line)</label>
+                        <textarea id="awPrivate" rows="3" data-change="saveAwareness" placeholder="e.g. my-bank, diary"></textarea>
+                        <div class="llm-status" id="awPrivateDefault"></div>
+                    </div>
+                    <div class="settings-toolbar">
+                        <button class="settings-action-btn" id="awPauseBtn" data-click="toggleNoticing">Pause for 1 hour</button>
+                        <button class="settings-action-btn" data-click="forgetNoticed">Forget what you noticed</button>
+                    </div>
+                    <div class="llm-status" id="awNow"></div>
+                </div>
+</section>
+<section class="settings-section" data-section="thoughts">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-thoughts" aria-expanded="false" aria-controls="panel-thoughts" data-click="toggleSection" data-arg="thoughts">Thoughts</button></h4>
+<div class="section-body" id="panel-thoughts" role="region" aria-labelledby="secbtn-thoughts" hidden>
+                    <div class="llm-status">Lucy's private side-thoughts: short notes simple rules make while you chat (a topic you keep coming back to, a correction, a tool that keeps failing, something you declined). She sees the few that fit your next message as hints, never as facts. They are never spoken or exported, expire after a few days, and stay on this PC.</div>
+                    <div class="settings-toolbar">
+                        <label><input type="checkbox" id="thoughtsPaused" data-change="setThoughtsPaused" data-pass="checked"> Pause (no new thoughts, none in her prompt)</label>
+                        <button class="settings-action-btn" data-click="loadThoughts">Refresh</button>
+                        <button class="settings-action-btn" data-click="clearThoughts">Forget all</button>
+                    </div>
+                    <div class="llm-status" id="thoughtsLevel"></div>
+                    <div class="settings-toolbar">
+                        <label><input type="checkbox" id="moodOn" data-change="setMoodOn" data-pass="checked"> Guess my mood (changes her tone and length only, never facts)</label>
+                        <button class="settings-action-btn" data-click="resetMood">Reset</button>
+                    </div>
+                    <div class="llm-status" id="moodNow"></div>
+                    <div class="settings-table-wrap">
+                        <table class="settings-table">
+                            <thead><tr><th>When</th><th>Kind</th><th>Thought</th><th>Used</th><th></th></tr></thead>
+                            <tbody id="thoughtsBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+</section>
+<section class="settings-section" data-section="tasks">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-tasks" aria-expanded="false" aria-controls="panel-tasks" data-click="toggleSection" data-arg="tasks">Tasks</button></h4>
+<div class="section-body" id="panel-tasks" role="region" aria-labelledby="secbtn-tasks" hidden>
+                    <div class="llm-status">Tasks run in the background through the same agent as chat, one at a time, within a time / tool-call budget. A task that needs your OK for a risky step waits here until you answer. Lucy can create tasks herself ("keep an eye on...", "every morning..."); one that wants full tools never starts until you press OK.</div>
+                    <div class="llm-status safety-status" id="tasksStatus"></div>
+                    <div class="settings-toolbar">
+                        <input type="text" id="taskGoal" placeholder="New task: what should Lucy do? (be specific)" style="flex:1;min-width:200px">
+                        <input type="text" id="taskWhen" placeholder="when (blank = soon)" style="width:130px">
+                        <select id="taskRepeat"><option value="">once</option><option value="daily">daily</option><option value="weekdays">weekdays</option><option value="weekly">weekly</option></select>
+                        <label><input type="checkbox" id="taskFull"> full tools</label>
+                        <button class="settings-action-btn" data-click="addTask">Add</button>
+                        <button class="settings-action-btn" data-click="loadTasks">Refresh</button>
+                    </div>
+                    <div class="settings-table-wrap">
+                        <table class="settings-table">
+                            <thead><tr><th>Task</th><th>Status</th><th></th></tr></thead>
+                            <tbody id="tasksBody"><tr><td colspan="3" class="settings-table-empty">No tasks</td></tr></tbody>
+                        </table>
+                    </div>
+                </div>
+</section>
+</div>
 
-                <!-- SKILLS -->
-                <div class="settings-panel" id="panel-skills">
+                <!-- ABILITIES: what she can do and learn -->
+                <div class="settings-panel" id="panel-abilities">
+<section class="settings-section" data-section="skills">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-skills" aria-expanded="true" aria-controls="panel-skills" data-click="toggleSection" data-arg="skills">Skills</button></h4>
+<div class="section-body" id="panel-skills" role="region" aria-labelledby="secbtn-skills">
                     <div class="settings-toolbar">
                         <input type="text" id="skillSearchInput" name="skill_search" placeholder="Search skills..."
                             autocomplete="off" data-input="filterSkills">
@@ -468,6 +739,82 @@
                         </table>
                     </div>
                 </div>
+</section>
+<section class="settings-section" data-section="connectors">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-connectors" aria-expanded="false" aria-controls="panel-connectors" data-click="toggleSection" data-arg="connectors">Connectors</button></h4>
+<div class="section-body" id="panel-connectors" role="region" aria-labelledby="secbtn-connectors" hidden>
+                    <div class="settings-toolbar">
+                        <input type="text" id="connectorSearchInput" name="connector_search"
+                            placeholder="Search connectors..." autocomplete="off" data-input="filterConnectors">
+                        <button class="settings-action-btn" data-click="addConnector">+ Add Connector</button>
+                    </div>
+                    <div class="settings-table-wrap">
+                        <table class="settings-table" id="connectorsTable">
+                            <thead>
+                                <tr>
+                                    <th>Connector</th>
+                                    <th>Token</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody id="connectorsTableBody">
+                                <tr>
+                                    <td colspan="2" class="settings-table-empty">No connectors configured yet</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="llm-status" style="margin-top:18px">MCP servers (tools for the browser, GitHub, ...). Lucy finds their tools with tool_search. Servers are listed in .core/mcp.json (edit it yourself, then run seal.bat).</div>
+                    <div class="llm-status safety-status" id="mcpStatus"></div>
+                    <div class="settings-table-wrap">
+                        <table class="settings-table" id="mcpTable">
+                            <thead>
+                                <tr>
+                                    <th>MCP server</th>
+                                    <th>Status</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody id="mcpServersBody">
+                                <tr>
+                                    <td colspan="3" class="settings-table-empty">No MCP servers yet</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+</section>
+<section class="settings-section" data-section="evolve">
+<h4 class="section-head"><button type="button" class="section-toggle" id="secbtn-evolve" aria-expanded="false" aria-controls="panel-evolve" data-click="toggleSection" data-arg="evolve">Evolve</button></h4>
+<div class="section-body" id="panel-evolve" role="region" aria-labelledby="secbtn-evolve" hidden>
+                    <div class="llm-status">Lucy can write small tools for herself (tested and sandboxed; they ask before running until you promote them) and propose changes to her own code. A code change is tested, run as a trial copy, and only applied when you click Approve. You can always roll it back here or with rollback.bat.</div>
+                    <div class="settings-toolbar">
+                        <button class="settings-action-btn" data-click="loadEvolve">Refresh</button>
+                        <button class="settings-action-btn" id="evolveMineBtn" data-click="runTraceReview">Review traces now</button>
+                    </div>
+                    <div class="settings-table-wrap">
+                        <table class="settings-table">
+                            <thead><tr><th>Proposed changes to Lucy Core</th><th>Status</th><th></th></tr></thead>
+                            <tbody id="evolveProposalsBody"><tr><td colspan="3" class="settings-table-empty">None</td></tr></tbody>
+                        </table>
+                    </div>
+                    <div class="llm-status safety-status" id="evolveDiff"></div>
+                    <div class="settings-table-wrap">
+                        <table class="settings-table">
+                            <thead><tr><th>Applied changes</th><th>Status</th><th></th></tr></thead>
+                            <tbody id="evolveReleasesBody"><tr><td colspan="3" class="settings-table-empty">None</td></tr></tbody>
+                        </table>
+                    </div>
+                    <div class="settings-table-wrap">
+                        <table class="settings-table">
+                            <thead><tr><th>Lucy's own tools</th><th>Tier</th><th></th></tr></thead>
+                            <tbody id="evolveToolsBody"><tr><td colspan="3" class="settings-table-empty">None yet</td></tr></tbody>
+                        </table>
+                    </div>
+                    <div class="llm-status safety-status" id="evolveIdeas"></div>
+                </div>
+</section>
+</div>
 
                 <!-- SAFETY -->
                 <div class="settings-panel" id="panel-safety">
@@ -535,184 +882,12 @@
                     </div>
                 </div>
 
-                <!-- PERSONA (P6): what Lucy wrote about herself, changes with Revert, the daily note -->
-                <div class="settings-panel" id="panel-persona">
-                    <div class="llm-status">Lucy keeps her own notes (SELF) next to her fixed persona (CORE, which only you can edit). Every change is logged here and you can undo any of them.</div>
-                    <div class="settings-toolbar">
-                        <button class="settings-action-btn" id="personaReflectBtn" data-click="runReflectionNow">Reflect now</button>
-                    </div>
-                    <div class="llm-status safety-status" id="personaStatus"></div>
-                    <div class="llm-status safety-status" id="personaSelf"></div>
-                    <div class="settings-table-wrap">
-                        <table class="settings-table" id="personaChangesTable">
-                            <thead>
-                                <tr>
-                                    <th>Recent SELF changes</th>
-                                    <th>By</th>
-                                    <th></th>
-                                </tr>
-                            </thead>
-                            <tbody id="personaChangesBody">
-                                <tr>
-                                    <td colspan="3" class="settings-table-empty">No changes yet</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                    <div class="llm-status safety-status" id="personaNote"></div>
-                </div>
-
-                <!-- EVOLVE (P7): Lucy's own tools (Lane A) and changes to Lucy Core that wait for your approval (Lane B) -->
-                <div class="settings-panel" id="panel-evolve">
-                    <div class="llm-status">Lucy can write small tools for herself (tested and sandboxed; they ask before running until you promote them) and propose changes to her own code. A code change is tested, run as a trial copy, and only applied when you click Approve. You can always roll it back here or with rollback.bat.</div>
-                    <div class="settings-toolbar">
-                        <button class="settings-action-btn" data-click="loadEvolve">Refresh</button>
-                        <button class="settings-action-btn" id="evolveMineBtn" data-click="runTraceReview">Review traces now</button>
-                    </div>
-                    <div class="settings-table-wrap">
-                        <table class="settings-table">
-                            <thead><tr><th>Proposed changes to Lucy Core</th><th>Status</th><th></th></tr></thead>
-                            <tbody id="evolveProposalsBody"><tr><td colspan="3" class="settings-table-empty">None</td></tr></tbody>
-                        </table>
-                    </div>
-                    <div class="llm-status safety-status" id="evolveDiff"></div>
-                    <div class="settings-table-wrap">
-                        <table class="settings-table">
-                            <thead><tr><th>Applied changes</th><th>Status</th><th></th></tr></thead>
-                            <tbody id="evolveReleasesBody"><tr><td colspan="3" class="settings-table-empty">None</td></tr></tbody>
-                        </table>
-                    </div>
-                    <div class="settings-table-wrap">
-                        <table class="settings-table">
-                            <thead><tr><th>Lucy's own tools</th><th>Tier</th><th></th></tr></thead>
-                            <tbody id="evolveToolsBody"><tr><td colspan="3" class="settings-table-empty">None yet</td></tr></tbody>
-                        </table>
-                    </div>
-                    <div class="llm-status safety-status" id="evolveIdeas"></div>
-                </div>
-
-                <!-- TASKS (P8): long-running, repeating and idle-time jobs; approvals a job is waiting for -->
-                <div class="settings-panel" id="panel-awareness">
-                    <div class="llm-status">Lucy can notice what you are doing on this PC (which app is in front, the biggest window beside it, how long, short pauses; never what you type; the screen itself only as set below) and speak at natural breaks: after a long focus block, when you switch projects, during a pause in a very long stretch. Never while you are in flow, gaming or away. All of it stays on this PC.</div>
-                    <div class="setting-group">
-                        <label for="lucyModeSelect">How she behaves</label>
-                        <select id="lucyModeSelect">
-                            <option value="lazy" selected>Lazy: the model sleeps when idle; she speaks only while it is awake</option>
-                            <option value="proactive">Proactive: the model stays awake; she speaks first whenever it fits</option>
-                        </select>
-                        <div class="llm-status">Proactive keeps the chat model in GPU memory all the time. Game mode still wins.</div>
-                    </div>
-                    <div class="setting-group">
-                        <label><input type="checkbox" id="awEnabled" data-change="saveAwareness"> Notice what I am doing (apps and idle time)</label>
-                    </div>
-                    <div class="setting-group">
-                        <label><input type="checkbox" id="awTitles" data-change="saveAwareness"> Read window titles (file and page names)</label>
-                    </div>
-                    <div class="setting-group">
-                        <label for="awScreen">Her eyes on your screen</label>
-                        <select id="awScreen" data-change="saveAwareness">
-                            <option value="ask" selected>Only when I ask ("what's on my screen?")</option>
-                            <option value="watch">Watch: a look about once a minute when the screen changed</option>
-                        </select>
-                        <div class="llm-status">Pictures are never kept, only her short description. Watching needs the model loaded, pauses during fullscreen games, and each look can make your next message a little slower.</div>
-                    </div>
-                    <div class="setting-group">
-                        <label for="awPrivate">Private: never read a title from these (one word per line)</label>
-                        <textarea id="awPrivate" rows="3" data-change="saveAwareness" placeholder="e.g. my-bank, diary"></textarea>
-                        <div class="llm-status" id="awPrivateDefault"></div>
-                    </div>
-                    <div class="settings-toolbar">
-                        <button class="settings-action-btn" id="awPauseBtn" data-click="toggleNoticing">Pause for 1 hour</button>
-                        <button class="settings-action-btn" data-click="forgetNoticed">Forget what you noticed</button>
-                    </div>
-                    <div class="llm-status" id="awNow"></div>
-                </div>
-                <div class="settings-panel" id="panel-thoughts">
-                    <div class="llm-status">Lucy's private side-thoughts: short notes simple rules make while you chat (a topic you keep coming back to, a correction, a tool that keeps failing, something you declined). She sees the few that fit your next message as hints, never as facts. They are never spoken or exported, expire after a few days, and stay on this PC.</div>
-                    <div class="settings-toolbar">
-                        <label><input type="checkbox" id="thoughtsPaused" data-change="setThoughtsPaused" data-pass="checked"> Pause (no new thoughts, none in her prompt)</label>
-                        <button class="settings-action-btn" data-click="loadThoughts">Refresh</button>
-                        <button class="settings-action-btn" data-click="clearThoughts">Forget all</button>
-                    </div>
-                    <div class="llm-status" id="thoughtsLevel"></div>
-                    <div class="settings-toolbar">
-                        <label><input type="checkbox" id="moodOn" data-change="setMoodOn" data-pass="checked"> Guess my mood (changes her tone and length only, never facts)</label>
-                        <button class="settings-action-btn" data-click="resetMood">Reset</button>
-                    </div>
-                    <div class="llm-status" id="moodNow"></div>
-                    <div class="settings-table-wrap">
-                        <table class="settings-table">
-                            <thead><tr><th>When</th><th>Kind</th><th>Thought</th><th>Used</th><th></th></tr></thead>
-                            <tbody id="thoughtsBody"></tbody>
-                        </table>
-                    </div>
-                </div>
-                <div class="settings-panel" id="panel-tasks">
-                    <div class="llm-status">Tasks run in the background through the same agent as chat, one at a time, within a time / tool-call budget. A task that needs your OK for a risky step waits here until you answer. Lucy can create tasks herself ("keep an eye on...", "every morning..."); one that wants full tools never starts until you press OK.</div>
-                    <div class="llm-status safety-status" id="tasksStatus"></div>
-                    <div class="settings-toolbar">
-                        <input type="text" id="taskGoal" placeholder="New task: what should Lucy do? (be specific)" style="flex:1;min-width:200px">
-                        <input type="text" id="taskWhen" placeholder="when (blank = soon)" style="width:130px">
-                        <select id="taskRepeat"><option value="">once</option><option value="daily">daily</option><option value="weekdays">weekdays</option><option value="weekly">weekly</option></select>
-                        <label><input type="checkbox" id="taskFull"> full tools</label>
-                        <button class="settings-action-btn" data-click="addTask">Add</button>
-                        <button class="settings-action-btn" data-click="loadTasks">Refresh</button>
-                    </div>
-                    <div class="settings-table-wrap">
-                        <table class="settings-table">
-                            <thead><tr><th>Task</th><th>Status</th><th></th></tr></thead>
-                            <tbody id="tasksBody"><tr><td colspan="3" class="settings-table-empty">No tasks</td></tr></tbody>
-                        </table>
-                    </div>
-                </div>
-
-                <!-- CONNECTORS -->
+                <!-- OVERVIEW -->
                 <div class="settings-panel" id="panel-overview">
                     <div id="overviewBody" class="ov-grid"></div>
                 </div>
 
-                <div class="settings-panel" id="panel-connectors">
-                    <div class="settings-toolbar">
-                        <input type="text" id="connectorSearchInput" name="connector_search"
-                            placeholder="Search connectors..." autocomplete="off" data-input="filterConnectors">
-                        <button class="settings-action-btn" data-click="addConnector">+ Add Connector</button>
-                    </div>
-                    <div class="settings-table-wrap">
-                        <table class="settings-table" id="connectorsTable">
-                            <thead>
-                                <tr>
-                                    <th>Connector</th>
-                                    <th>Token</th>
-                                    <th></th>
-                                </tr>
-                            </thead>
-                            <tbody id="connectorsTableBody">
-                                <tr>
-                                    <td colspan="2" class="settings-table-empty">No connectors configured yet</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                    <div class="llm-status" style="margin-top:18px">MCP servers (tools for the browser, GitHub, ...). Lucy finds their tools with tool_search. Servers are listed in .core/mcp.json (edit it yourself, then run seal.bat).</div>
-                    <div class="llm-status safety-status" id="mcpStatus"></div>
-                    <div class="settings-table-wrap">
-                        <table class="settings-table" id="mcpTable">
-                            <thead>
-                                <tr>
-                                    <th>MCP server</th>
-                                    <th>Status</th>
-                                    <th></th>
-                                </tr>
-                            </thead>
-                            <tbody id="mcpServersBody">
-                                <tr>
-                                    <td colspan="3" class="settings-table-empty">No MCP servers yet</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            </div>
+                            </div>
         </div>
     </div>
 

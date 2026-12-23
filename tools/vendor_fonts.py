@@ -2,7 +2,8 @@
 
     python tools/vendor_fonts.py          (needs internet once; commit ui/vendor/fonts/ afterwards)
 
-Fonts: Orbitron 600/700 (the LUCY wordmark, headings) and Exo 2 400/500/600 (the interface), from the pinned
+Fonts: Orbitron (the LUCY wordmark, headings), Exo 2 (the interface) and the choices of Settings > General > Appearance > Font
+(VT323, JetBrains Mono, Space Mono, IBM Plex Sans, Courier Prime), from the pinned
 @fontsource packages on jsdelivr. Only the latin and latin-ext subsets, woff2 only. Writes ui/vendor/fonts/fonts.css,
 which chat.html loads from /vendor/fonts/fonts.css. Until this has run, the page uses system fonts.
 """
@@ -16,7 +17,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "ui" / "vendor" / "fonts"
 CDN = "https://cdn.jsdelivr.net/npm"
-PACKAGES = {"@fontsource/orbitron@5.3.0": ("600", "700"), "@fontsource/exo-2@5.3.0": ("400", "500", "600")}
+# V8 N2: the Font setting offers the fonts below (plus the theme's own), so each one is vendored. 5.3.0 is pinned on purpose
+# (5.3.1 was under two weeks old when this was written). Weights: regular + bold where the font has it.
+PACKAGES = {
+    "@fontsource/orbitron@5.3.0": ("400", "500", "600", "700"),
+    "@fontsource/exo-2@5.3.0": ("400", "500", "600"),
+    "@fontsource/vt323@5.3.0": ("400",),
+    "@fontsource/jetbrains-mono@5.3.0": ("400", "700"),
+    "@fontsource/space-mono@5.3.0": ("400", "700"),
+    "@fontsource/ibm-plex-sans@5.3.0": ("400", "600"),
+    "@fontsource/courier-prime@5.3.0": ("400", "700"),
+}
 SUBSETS = ("latin", "latin-ext")
 NAME_RE = re.compile(r"^[a-z0-9-]+\.woff2$")
 

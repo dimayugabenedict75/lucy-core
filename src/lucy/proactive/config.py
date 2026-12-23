@@ -91,7 +91,8 @@ DEFAULTS: dict[str, Any] = {
         "enabled": True,
         "read_tools": ["web_search", "web_extract", "read_local_file", "list_local_files", "find_file", "recall_memory",
                        "search_conversations"],      # what an `access: read` job may use
-        "blocked_tools": ["task", "core_change", "user_tool", "proactive_control"],   # no job spawns jobs or edits Lucy itself
+        "blocked_tools": ["task", "core_change", "user_tool", "proactive_control",
+                          "update_personality"],   # no job spawns jobs or edits Lucy itself
         "default_budget": {"seconds": 1200, "tool_calls": 60, "tokens": 80000},
         "max_budget": {"seconds": 14400, "tool_calls": 600, "tokens": 800000},
         "max_runs_per_day": 8,             # started goal-runs per day (the user's "Run now" / Continue ignore the caps)
