@@ -20,6 +20,7 @@
     avatar [status|build|model F|textures|timeline]  Lucy Avatar: status, build, model, phone textures, open times
     voice-bench [--quick|--attach] measure the voice: speed, first-sound time, stutters (voice mode off first; V5 A1)
     llama [status|fetch|bench|use TAG|rollback|speed]  newer llama.cpp side by side, measured (V5 A6)
+    moe [status|on|off|probe]     put the MoE model in the 12B slot, or back; probe = ask it in a few ways and say which Reasoning-off setup answers
     audio [build|status]          rebuild the voice server (lucy_audio, C++) after a code change (V5 A2)
     share-zip                     the code zip for Claude: source only, never runtime/ or secrets (V7 G6)
 """
@@ -102,6 +103,9 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "llama":
         from lucy import llama_update
         return llama_update.main(rest)
+    if cmd == "moe":
+        from lucy import moe_setup
+        return moe_setup.main(rest)
     if cmd == "voice-bench":
         from lucy import voice_bench
         return voice_bench.main(rest)

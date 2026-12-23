@@ -8,7 +8,7 @@
 :root:not([data-theme="circuit"]) .fx { display: none; }                 /* the circuitry layer */
 :root:not([data-theme="circuit"]) { --hex-img: none; --pod-img: none; }
 :root:not([data-theme="circuit"]):not([data-theme="oilslick"]) .input-area::before { display: none; }   /* neon sweep */
-.fx-oil, .fx-lux { display: none; }
+.fx-oil, .fx-lux, .fx-snow, .fx-fire, .fx-village, .fx-garland, .fx-rgb { display: none; }
 
 /* ---------------------------------------------------------------- OILSLICK (premium, animated) */
 /* Oil on black water: slow, drifting rainbow sheens (teal, violet, magenta, gold) that never sit still. */
@@ -55,6 +55,7 @@
     --user-bubble-border: rgba(150, 165, 225, 0.42);
     --user-bubble-shadow: 0 0 18px rgba(80, 140, 170, 0.12);
     --user-bubble-text: var(--text-strong);
+    --logo-frame: linear-gradient(115deg, #2f8f98 0%, #4f68b4 22%, #8a68b0 44%, #4f9a8a 66%, #2f8f98 100%);
     --log-bg: rgba(4, 4, 8, 0.7);
     --log-text: #e9e6f5;
     --checker-a: #0c0c12;
@@ -194,6 +195,7 @@
     --user-bubble-border: rgba(225, 232, 250, 0.5);
     --user-bubble-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0 14px rgba(205, 220, 255, 0.12);
     --user-bubble-text: var(--text-strong);
+    --logo-frame: linear-gradient(105deg, transparent 38%, rgba(255, 255, 255, 0.95) 50%, transparent 62%) 120% 0 / 260% 100% no-repeat, linear-gradient(135deg, #f6f8ff 0%, #98a3ba 28%, #eef2fb 50%, #66708a 76%, #dbe3f4 100%);
     --log-bg: rgba(6, 7, 10, 0.72);
     --log-text: #e8ebf2;
     --checker-a: #111319;
@@ -411,6 +413,7 @@
     --user-bubble-border: rgba(255, 255, 255, 0.9);
     --user-bubble-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 24px rgb(40 70 140 / 0.14);
     --user-bubble-text: var(--text-strong);
+    --logo-frame: linear-gradient(135deg, #ffffff 0%, #7aa5ff 48%, #eaf1ff 100%);
 }
 :root[data-theme="glass"] body { background-attachment: fixed; }
 /* every pane is clear glass: frosted, with a bright upper edge and a soft shadow underneath */
@@ -478,6 +481,7 @@
     --user-bubble-border: rgb(var(--line-rgb) / 0.65);
     --user-bubble-shadow: none;
     --user-bubble-text: var(--text-strong);
+    --logo-frame: linear-gradient(135deg, #d9895b 0%, #a94e25 55%, #c76b3d 100%);
     --log-bg: #f3ecdf;
     --log-text: #3b2f24;
     --checker-a: #f7f1e7;
@@ -546,6 +550,7 @@
     --user-bubble-border: rgb(var(--line-rgb) / 0.5);
     --user-bubble-shadow: none;
     --user-bubble-text: var(--text-strong);
+    --logo-frame: linear-gradient(135deg, #b4bccd 0%, #727a8e 55%, #a3abbd 100%);
     --log-bg: #0c0d0f;
     --log-text: #d9dadf;
     --checker-a: #15161a;
@@ -601,8 +606,387 @@
 .tt-minimal .tt-preview { background: #111214; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1); }
 .tt-minimal .tt-preview::before { background: #1b1c20; }
 .tt-minimal .tt-preview::after { background: #4b8bf5; }
+.tt-rgb .tt-preview { background: #0a0b10; box-shadow: inset 0 0 0 2px #6a5cff; }
+.tt-rgb .tt-preview::before { background: #171923; box-shadow: 0 0 0 2px #2ff0ff, 0 0 10px #b52fff; }
+.tt-rgb .tt-preview::after { background: linear-gradient(90deg, #ff2f2f, #ffb02f, #f4ff2f, #2fff6a, #2ff0ff, #2f6bff, #b52fff, #ff2fb8); }
+.tt-christmas .tt-preview { background: radial-gradient(1.5px 1.5px at 48% 18%, #fff, transparent), radial-gradient(1.5px 1.5px at 62% 52%, #fff, transparent),
+    radial-gradient(1px 1px at 44% 66%, #fff, transparent), radial-gradient(1.5px 1.5px at 92% 58%, #fff, transparent),
+    radial-gradient(1px 1px at 55% 86%, #fff, transparent), linear-gradient(180deg, #050a18, #0e1a31); }
+.tt-christmas .tt-preview::before { background: #131b30; box-shadow: inset 0 3px 0 #f2fbff, 0 0 0 1px rgba(232, 198, 119, 0.45); }
+.tt-christmas .tt-preview::after { background: linear-gradient(135deg, #e0483b, #aa2720); box-shadow: 0 -2px 0 #f2fbff; }
+.tt-newyear .tt-preview { background: radial-gradient(2px 2px at 54% 30%, #ffe9a8, transparent), radial-gradient(2px 2px at 47% 20%, #e4b450, transparent),
+    radial-gradient(2px 2px at 61% 20%, #e4b450, transparent), radial-gradient(2px 2px at 47% 42%, #e4b450, transparent),
+    radial-gradient(2px 2px at 61% 42%, #e4b450, transparent), radial-gradient(2px 2px at 90% 55%, #c4b0f5, transparent),
+    radial-gradient(ellipse at 50% -10%, #141c42, #05061a 80%); }
+.tt-newyear .tt-preview::before { background: #12152e; box-shadow: 0 0 0 1px rgba(228, 190, 110, 0.45); }
+.tt-newyear .tt-preview::after { background: linear-gradient(135deg, #f5d57f, #c8962f); }
+
+/* ---------------------------------------------------------------- CHRISTMAS (seasonal, animated) */
+:root[data-theme="christmas"] {
+    color-scheme: dark;
+    --bg-deep: #070c19;
+    --bg-card: rgba(14, 21, 38, 0.93);
+    --bg-sunken: #060a14;
+    --bg-raised: #131b30;
+    --bg-raised-rgb: 19 27 48;
+    --bg-input: #0b1222;
+    --bg-page: radial-gradient(1.2px 1.2px at 9% 14%, rgba(255,255,255,.8), transparent), radial-gradient(1px 1px at 23% 31%, rgba(255,255,255,.6), transparent), radial-gradient(1.4px 1.4px at 41% 9%, rgba(255,255,255,.7), transparent), radial-gradient(1px 1px at 58% 24%, rgba(255,255,255,.55), transparent), radial-gradient(1.3px 1.3px at 74% 12%, rgba(255,255,255,.75), transparent), radial-gradient(1px 1px at 88% 29%, rgba(255,255,255,.6), transparent), radial-gradient(1.2px 1.2px at 15% 46%, rgba(255,255,255,.5), transparent), radial-gradient(1px 1px at 93% 52%, rgba(255,255,255,.5), transparent), linear-gradient(180deg, #050a18 0%, #0a1428 55%, #0e1a31 100%);
+    --border-faint: rgba(190, 215, 255, 0.10);
+    --border: rgba(190, 215, 255, 0.18);
+    --border-strong: rgba(232, 198, 119, 0.45);
+    --text: #e6ebf5;
+    --text-strong: #fffaf0;
+    --text-soft: #cfd7e8;
+    --text-muted: #a9b4cc;
+    --text-dim: #9ba6c0;
+    --text-faint: #8f9ab4;
+    --accent: #e8c477;
+    --accent-rgb: 232 196 119;
+    --accent-strong: #f5dc9d;
+    --on-accent: #2a1606;
+    --accent2: #e0584c;
+    --accent2-rgb: 224 88 76;
+    --accent2-text: #f59a90;
+    --line: #e6c677;
+    --line-rgb: 230 198 119;
+    --glow: 0 0 14px rgb(230 198 119 / 0.22);
+    --ok: #6ee7a8;
+    --ok-rgb: 110 231 168;
+    --danger: #f87171;
+    --danger-bg: rgba(248, 113, 113, 0.12);
+    --danger-border: rgba(248, 113, 113, 0.4);
+    --warn: #fbbf24;
+    --overlay: rgba(0, 0, 0, 0.6);
+    --shadow-rgb: 0 0 0;
+    --tint-rgb: 180 180 200;
+    --send-bg: linear-gradient(135deg, #e0483b 0%, #aa2720 100%);
+    --active-bg: rgba(232, 196, 119, 0.14);
+    --user-bubble-bg: linear-gradient(135deg, rgba(200, 52, 46, 0.44), rgba(110, 26, 32, 0.34)), var(--bg-raised);
+    --user-bubble-border: rgba(238, 178, 126, 0.55);
+    --user-bubble-shadow: 0 0 14px rgba(224, 88, 76, 0.18);
+    --user-bubble-text: var(--text-strong);
+    --logo-frame: linear-gradient(135deg, #f2fbff 0%, #9ccbea 50%, #e8f6ff 100%);
+    --log-bg: #060a14;
+    --log-text: #e6ebf5;
+    --checker-a: #101829;
+    --checker-b: #18223a;
+    --code-inline: #f5dc9d;
+    --tok-plain: #d9dadf;
+    --tok-comment: #7b8190;
+    --tok-keyword: #f0a29a;
+    --tok-string: #9ee6b8;
+    --tok-number: #f5c27a;
+    --tok-title: #fffaf0;
+    --tok-builtin: #fde68a;
+    --tok-attr: #cdbcff;
+    --tok-name: #f59a90;
+    --tok-meta: #9ca3af;
+    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23e8c477' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --font-ui: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+    --font-display: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+}
+
+/* ---------------------------------------------------------------- NEW YEAR (seasonal, animated) */
+:root[data-theme="newyear"] {
+    color-scheme: dark;
+    --bg-deep: #06081a;
+    --bg-card: rgba(12, 15, 36, 0.94);
+    --bg-sunken: #05061a;
+    --bg-raised: #12152e;
+    --bg-raised-rgb: 18 21 46;
+    --bg-input: #0a0d24;
+    --bg-page: radial-gradient(ellipse at 50% -10%, #141c42 0%, #080b21 55%, #05061a 100%);
+    --border-faint: rgba(228, 190, 110, 0.10);
+    --border: rgba(228, 190, 110, 0.20);
+    --border-strong: rgba(228, 190, 110, 0.45);
+    --text: #eae7de;
+    --text-strong: #fff8e6;
+    --text-soft: #d6d2c6;
+    --text-muted: #aeaaa0;
+    --text-dim: #a09c96;
+    --text-faint: #94908c;
+    --accent: #e4b450;
+    --accent-rgb: 228 180 80;
+    --accent-strong: #f3cd7d;
+    --on-accent: #1a1204;
+    --accent2: #9b7bea;
+    --accent2-rgb: 155 123 234;
+    --accent2-text: #c4b0f5;
+    --line: #d8b25e;
+    --line-rgb: 216 178 94;
+    --glow: 0 0 14px rgb(228 180 80 / 0.20);
+    --ok: #4ade80;
+    --ok-rgb: 74 222 128;
+    --danger: #f87171;
+    --danger-bg: rgba(248, 113, 113, 0.12);
+    --danger-border: rgba(248, 113, 113, 0.4);
+    --warn: #fbbf24;
+    --overlay: rgba(0, 0, 0, 0.6);
+    --shadow-rgb: 0 0 0;
+    --tint-rgb: 180 180 200;
+    --send-bg: linear-gradient(135deg, #f5d57f 0%, #c8962f 100%);
+    --active-bg: rgba(228, 180, 80, 0.14);
+    --user-bubble-bg: linear-gradient(135deg, rgba(228, 180, 80, 0.24), rgba(228, 180, 80, 0.08)), var(--bg-raised);
+    --user-bubble-border: rgba(228, 180, 80, 0.5);
+    --user-bubble-shadow: 0 0 14px rgba(228, 180, 80, 0.12);
+    --user-bubble-text: var(--text-strong);
+    --logo-frame: linear-gradient(135deg, #fff1c2, #e4b450 45%, #a87a22 80%, #f3d27a);
+    --log-bg: #05061a;
+    --log-text: #eae7de;
+    --checker-a: #0f1230;
+    --checker-b: #171b3d;
+    --code-inline: #f3cd7d;
+    --tok-plain: #d9dadf;
+    --tok-comment: #7b8190;
+    --tok-keyword: #e4b450;
+    --tok-string: #9ee6b8;
+    --tok-number: #f2a46a;
+    --tok-title: #fff8e6;
+    --tok-builtin: #fde68a;
+    --tok-attr: #c4b0f5;
+    --tok-name: #f59aa0;
+    --tok-meta: #9ca3af;
+    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23e4b450' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --font-ui: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+    --font-display: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+}
+
+/* ---------------------------------------------------------------- RGB LIGHTS (animated) */
+:root[data-theme="rgb"] {
+    color-scheme: dark;
+    --bg-deep: #0a0b10;
+    --bg-card: rgba(18, 19, 27, 0.95);
+    --bg-sunken: #07080c;
+    --bg-raised: #171923;
+    --bg-raised-rgb: 23 25 35;
+    --bg-input: #0e1017;
+    --bg-page: #0a0b10;
+    --border-faint: rgba(255, 255, 255, 0.07);
+    --border: rgba(255, 255, 255, 0.13);
+    --border-strong: rgba(255, 255, 255, 0.24);
+    --text: #e4e6ef;
+    --text-strong: #ffffff;
+    --text-soft: #cfd2de;
+    --text-muted: #a2a6b8;
+    --text-dim: #979bb0;
+    --text-faint: #8b8fa4;
+    --accent: #7aa2ff;
+    --accent-rgb: 122 162 255;
+    --accent-strong: #a9c1ff;
+    --on-accent: #0a1020;
+    --accent2: #c77dff;
+    --accent2-rgb: 199 125 255;
+    --accent2-text: #dcb0ff;
+    --line: #8a7bff;
+    --line-rgb: 138 123 255;
+    --glow: 0 0 12px rgb(138 123 255 / 0.22);
+    --ok: #4ade80;
+    --ok-rgb: 74 222 128;
+    --danger: #f87171;
+    --danger-bg: rgba(248, 113, 113, 0.12);
+    --danger-border: rgba(248, 113, 113, 0.4);
+    --warn: #fbbf24;
+    --overlay: rgba(0, 0, 0, 0.6);
+    --shadow-rgb: 0 0 0;
+    --tint-rgb: 180 180 200;
+    --send-bg: linear-gradient(135deg, #3b82f6 0%, #6a5cff 100%);
+    --active-bg: rgba(122, 162, 255, 0.14);
+    --user-bubble-bg: linear-gradient(135deg, rgba(120, 100, 255, 0.24), rgba(40, 200, 255, 0.12)), var(--bg-raised);
+    --user-bubble-border: rgba(140, 150, 255, 0.5);
+    --user-bubble-shadow: 0 0 14px rgba(120, 100, 255, 0.14);
+    --user-bubble-text: var(--text-strong);
+    --logo-frame: conic-gradient(from var(--ra), #ff2f2f, #ffb02f, #f4ff2f, #2fff6a, #2ff0ff, #2f6bff, #b52fff, #ff2fb8, #ff2f2f);
+    --log-bg: #07080c;
+    --log-text: #e4e6ef;
+    --checker-a: #12141c;
+    --checker-b: #1a1d28;
+    --code-inline: #a9c1ff;
+    --tok-plain: #d9dadf;
+    --tok-comment: #7b8190;
+    --tok-keyword: #8ab4f8;
+    --tok-string: #86efac;
+    --tok-number: #fdba74;
+    --tok-title: #f2f2f5;
+    --tok-builtin: #fde68a;
+    --tok-attr: #c4b5fd;
+    --tok-name: #fca5a5;
+    --tok-meta: #9ca3af;
+    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%237aa2ff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --font-ui: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+    --font-display: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+}
+
+/* the logo frame moves a little in the two animated themes (small elements, background position only) */
+:root[data-theme="oilslick"] .hero-emblem::after,
+:root[data-theme="oilslick"] .brand-emblem::after {
+    background-size: 300% 100%;
+    animation: logoOil 16s linear infinite;
+}
+@keyframes logoOil { to { background-position-x: 150%; } }
+/* ---- the logo frames of Luxury and Oilslick ------------------------------------------------------------------------
+   Luxury: the bezel of a hexagon-cut gemstone (drawn by LogoFx in chat.js): 18 facets lit from the top left; one after another
+   they flash white (36 of them, a quarter second apart), each with a flash of its own fire colour just before, so the light seems to run round the stone. */
+:root[data-theme="luxury"] .logo-fx .lf-luxury { display: inline; }
+:root[data-theme="luxury"] .hero-emblem::after,
+:root[data-theme="luxury"] .brand-emblem::after { display: none; }
+.logo-fx .lf-facet { stroke: rgba(255, 255, 255, 0.5); stroke-width: 1.2; stroke-linejoin: round; }
+.logo-fx .lf-edge { fill: none; stroke: rgba(255, 255, 255, 0.55); stroke-linejoin: miter; }
+.logo-fx .lf-edge2 { stroke: rgba(255, 255, 255, 0.85); }
+.logo-fx .lf-fl { opacity: 0; mix-blend-mode: screen; animation: lfFlash 9s linear infinite; animation-delay: calc(var(--i) * -0.25s); }
+.logo-fx .lf-fc { animation-name: lfFlashFire; }
+.logo-fx .lf-gem { fill: #ffffff; transform-box: fill-box; transform-origin: center; animation: lfTwinkle 4.2s ease-in-out infinite; animation-delay: calc(var(--i) * -1.4s); }
+@keyframes lfFlash { 0%, 3% { opacity: 0; } 5% { opacity: 0.92; } 10%, 100% { opacity: 0; } }
+@keyframes lfFlashFire { 0% { opacity: 0; } 2.2% { opacity: 0.8; } 8% { opacity: 0; } 100% { opacity: 0; } }
+
+/* Oilslick: oil-spill rings around the logo frame (OilRings in chat.js): nested, uneven bands of thin-film colour, brighter on
+   one side of each so they read as crescents, moving outward from the hexagon. A small radius; the canvas is behind the logo. */
+:root[data-theme="oilslick"] .hero-emblem::before,
+:root[data-theme="oilslick"] .brand-emblem::before { display: none; }
+.oil-rings { position: absolute; left: -45%; top: -45%; width: 190%; height: 190%; pointer-events: none; }
+:root[data-theme="oilslick"] .hero-word,
+:root[data-theme="oilslick"] .hero-sub { position: relative; z-index: 1; }
+
+
+/* ---- CHRISTMAS: snow, a strip of trees and snowmen above the message box, garlands in the top corners, snow-capped buttons ---- */
+:root[data-theme="christmas"] {
+    --snow-cap: radial-gradient(ellipse 13px 7px at 13px 0, #f4f9ff 68%, transparent 71%) 0 0 / 26px 9px repeat-x, linear-gradient(#f4f9ff, #f4f9ff) 0 0 / 100% 3px no-repeat;
+}
+:root[data-theme="christmas"] .fx-snow,
+:root[data-theme="christmas"] .fx-village,
+:root[data-theme="christmas"] .fx-garland { display: block; position: absolute; pointer-events: none; z-index: 0; }
+:root[data-theme="christmas"] .fx-snow { inset: 0; }
+.fx-snow canvas, .fx-fire canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+:root[data-theme="christmas"] .fx-village { left: 0; right: 0; bottom: 0; height: clamp(100px, 20vh, 200px); }
+.v-svg { display: block; width: 100%; height: 100%; }
+:root[data-theme="christmas"] .fx-garland { top: 0; left: 0; right: 0; height: 150px; display: flex; justify-content: space-between; }
+.g-left, .g-right { width: min(400px, 36vw); }
+.g-right { transform: scaleX(-1); }
+.g-svg { display: block; width: 100%; height: auto; }
+:root[data-theme="christmas"] .chat-stage:not(.is-empty) .fx-village { opacity: 0.4; }
+:root[data-theme="christmas"] .chat-stage:not(.is-empty) .fx-garland { opacity: 0.55; }
+.v-lt { animation: vTwinkle 2.8s ease-in-out infinite; animation-delay: calc(var(--i) * -0.27s); }
+.v-star { transform-box: fill-box; transform-origin: center; animation: vStar 3.4s ease-in-out infinite; }
+.v-man { transform-box: fill-box; transform-origin: 50% 100%; animation: vSway 5.5s ease-in-out infinite alternate; animation-delay: calc(var(--i) * -1.4s); }
+@keyframes vTwinkle { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+@keyframes vStar { 0%, 100% { opacity: 0.7; transform: scale(0.92); } 50% { opacity: 1; transform: scale(1.1); } }
+@keyframes vSway { from { transform: rotate(-1.4deg); } to { transform: rotate(1.4deg); } }
+/* the name, in gold */
+:root[data-theme="christmas"] .brand-word,
+:root[data-theme="christmas"] .hero-word {
+    background: linear-gradient(180deg, #fff4cf 0%, #f0cf7a 48%, #b98a33 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent; text-shadow: none;
+}
+/* snow on the tops of the buttons and panels; the main button is red with a candy-cane edge, as is the message box */
+:root[data-theme="christmas"] .quick-chip {
+    background: var(--snow-cap), linear-gradient(180deg, rgba(122, 40, 46, 0.55), rgba(40, 24, 38, 0.88)), var(--bg-raised);
+    border: 1px solid rgba(232, 190, 110, 0.7);
+    box-shadow: 0 0 12px rgba(232, 190, 110, 0.14);
+}
+:root[data-theme="christmas"] .library-btn,
+:root[data-theme="christmas"] .settings-btn,
+:root[data-theme="christmas"] .mode-tabs {
+    background: var(--snow-cap), linear-gradient(180deg, rgba(62, 84, 116, 0.55), rgba(26, 38, 60, 0.92)), var(--bg-raised);
+    border: 1px solid rgba(190, 215, 255, 0.4);
+}
+:root[data-theme="christmas"] #newSessionBtn,
+:root[data-theme="christmas"] .new-session-btn {
+    border: 3px solid transparent;
+    background: var(--snow-cap) padding-box, linear-gradient(180deg, #d8453a, #a3251f) padding-box, repeating-linear-gradient(135deg, #e5372f 0 9px, #f8f1e8 9px 18px) border-box;
+    color: #fff;
+}
+:root[data-theme="christmas"] .input-area {
+    border: 5px solid transparent;
+    padding: 10px 12px;
+    background: linear-gradient(var(--bg-card), var(--bg-card)) padding-box, repeating-linear-gradient(135deg, #d8362f 0 11px, #f7f1ea 11px 22px) border-box;
+}
+:root[data-theme="christmas"] .logo-fx .lf-christmas { display: inline; }
+:root[data-theme="christmas"] .hero-emblem::after,
+:root[data-theme="christmas"] .brand-emblem::after { display: none; }
+.logo-fx .lf-christmas, .logo-fx .lf-newyear { display: none; }
+.logo-fx .lf-iceglow { fill: none; stroke: rgba(150, 205, 255, 0.22); stroke-linejoin: round; }
+.logo-fx .lf-ice { fill: none; stroke: #d6ecff; stroke-linejoin: miter; }
+.logo-fx .lf-icehair { fill: none; stroke: #ffffff; stroke-linejoin: miter; }
+.logo-fx .lf-arm { fill: none; stroke: #cfe8ff; stroke-linecap: round; }
+.logo-fx .lf-tip { fill: #ffffff; animation: lfBlink 3s ease-in-out infinite; animation-delay: calc(var(--i) * -0.6s); }
+
+/* ---- NEW YEAR: fireworks that launch and burst at random places, every second or two; gold ---- */
+:root[data-theme="newyear"] .fx-fire { display: block; position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+:root[data-theme="newyear"] .brand-word,
+:root[data-theme="newyear"] .hero-word {
+    background: linear-gradient(180deg, #fff6d6 0%, #f2cf7c 50%, #b58a2e 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent; text-shadow: none;
+}
+:root[data-theme="newyear"] .quick-chip,
+:root[data-theme="newyear"] .library-btn,
+:root[data-theme="newyear"] .settings-btn,
+:root[data-theme="newyear"] .mode-tabs {
+    background: linear-gradient(180deg, rgba(34, 38, 76, 0.7), rgba(14, 17, 40, 0.92)), var(--bg-raised);
+    border: 1px solid rgba(228, 190, 110, 0.4);
+}
+:root[data-theme="newyear"] .logo-fx .lf-newyear { display: inline; }
+:root[data-theme="newyear"] .hero-emblem::after,
+:root[data-theme="newyear"] .brand-emblem::after { display: none; }
+.logo-fx .lf-under2 { fill: none; stroke: #12142c; stroke-linejoin: miter; }
+.logo-fx .lf-gold { fill: none; stroke: #e6b857; stroke-linejoin: miter; }
+.logo-fx .lf-goldhair { fill: none; stroke: rgba(240, 200, 108, 0.9); stroke-linejoin: miter; }
+.logo-fx .lf-goldhair2 { stroke: rgba(240, 200, 108, 0.45); }
+.logo-fx .lf-grun { stroke: #fff6d6; stroke-dasharray: 5 95; animation-duration: 7s; }
+.logo-fx .lf-ny { fill: #fff2c4; }
+
+/* ---- RGB LIGHTS: colour that chases round every edge, like RGB light strips; the chat area is an infinity mirror ----
+   One angle (--ra) turns on the page root; every rainbow border below reads it, so they all run in step. */
+@property --ra { syntax: "<angle>"; inherits: true; initial-value: 0deg; }
+:root[data-theme="rgb"] { animation: rgbSpin 10s linear infinite; }
+@keyframes rgbSpin { to { --ra: 360deg; } }
+:root[data-theme="rgb"] .fx-rgb { display: block; position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+:root[data-theme="rgb"] .chat-stage:not(.is-empty) .fx-rgb { opacity: 0.45; }
+.fx-rgb span {
+    position: absolute;
+    inset: calc(var(--n) * 3.1%);                                       /* each ring is the chat area shrunk by the same share on every side */
+    border-radius: calc(18px - var(--n) * 1.6px);
+    padding: calc(3px - var(--n) * 0.18px);
+    background: conic-gradient(from calc(var(--ra) + var(--n) * 24deg), #ff2f2f, #ffb02f, #f4ff2f, #2fff6a, #2ff0ff, #2f6bff, #b52fff, #ff2fb8, #ff2f2f);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    opacity: calc(1 - var(--n) * 0.1);
+    box-shadow: 0 0 calc(14px - var(--n) * 1px) rgba(130, 150, 255, 0.28);
+}
+/* rainbow borders on the main controls */
+:root[data-theme="rgb"] .quick-chip,
+:root[data-theme="rgb"] .library-btn,
+:root[data-theme="rgb"] .settings-btn,
+:root[data-theme="rgb"] .mode-tabs,
+:root[data-theme="rgb"] #newSessionBtn,
+:root[data-theme="rgb"] .new-session-btn,
+:root[data-theme="rgb"] .input-area {
+    border: 2px solid transparent;
+    background: linear-gradient(var(--bg-raised), var(--bg-raised)) padding-box, conic-gradient(from var(--ra), #ff2f2f, #ffb02f, #f4ff2f, #2fff6a, #2ff0ff, #2f6bff, #b52fff, #ff2fb8, #ff2f2f) border-box;
+    color: var(--text-strong);
+}
+:root[data-theme="rgb"] .input-area { background: linear-gradient(var(--bg-card), var(--bg-card)) padding-box, conic-gradient(from var(--ra), #ff2f2f, #ffb02f, #f4ff2f, #2fff6a, #2ff0ff, #2f6bff, #b52fff, #ff2fb8, #ff2f2f) border-box; }
+/* a strip of colour along the sidebar's edge and under the header, sliding like an RGB strip */
+:root[data-theme="rgb"] .sidebar::after,
+:root[data-theme="rgb"] .header::after {
+    content: ""; position: absolute; pointer-events: none;
+    background: linear-gradient(90deg, #ff2f2f, #ffb02f, #f4ff2f, #2fff6a, #2ff0ff, #2f6bff, #b52fff, #ff2fb8, #ff2f2f);
+    animation: rgbSlide 7s linear infinite;
+}
+:root[data-theme="rgb"] .sidebar::after { top: 0; right: 0; bottom: 0; width: 3px; background-size: 100% 300%; background: linear-gradient(180deg, #ff2f2f, #ffb02f, #f4ff2f, #2fff6a, #2ff0ff, #2f6bff, #b52fff, #ff2fb8, #ff2f2f) 0 0 / 100% 300%; animation-name: rgbSlideY; }
+:root[data-theme="rgb"] .header { position: relative; }
+:root[data-theme="rgb"] .header::after { left: 0; right: 0; bottom: 0; height: 3px; background-size: 300% 100%; }
+@keyframes rgbSlide { to { background-position-x: 300%; } }
+@keyframes rgbSlideY { to { background-position-y: 300%; } }
+/* the logo's frame is the same rainbow (--logo-frame in the token block reads --ra), through the plain frame mask */
+:root[data-theme="rgb"] .brand-word,
+:root[data-theme="rgb"] .hero-word { color: #ffffff; text-shadow: 0 0 12px rgba(150, 150, 255, 0.55); }
 
 @media (prefers-reduced-motion: reduce) {
+    :root[data-theme="oilslick"] .hero-emblem::before,
+    :root[data-theme="oilslick"] .brand-emblem::before,
+    .logo-fx *,
+    :root[data-theme="oilslick"] .hero-emblem::after,
+    :root[data-theme="oilslick"] .brand-emblem::after,
     :root[data-theme="oilslick"] .fx-oil span,
     :root[data-theme="oilslick"] .brand-word,
     :root[data-theme="oilslick"] .hero-word,
@@ -624,3 +1008,36 @@
     :root[data-theme="luxury"] .input-area button#sendButton { animation: none !important; }
     :root[data-theme="luxury"] .fx-lux canvas { display: none; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+    :root[data-theme="rgb"] { animation: none; }
+    :root[data-theme="rgb"] .sidebar::after,
+    :root[data-theme="rgb"] .header::after,
+    .v-lt, .v-star, .v-man { animation: none !important; }
+}
+
+/* ===== V8 N2: the animated and seasonal theme tiles loop a small effect, only while the Settings window is open ===== */
+.theme-tile .tt-fx { position: absolute; inset: 0; pointer-events: none; opacity: 0; }
+:root.settings-open .theme-tile.tt-anim .tt-fx { opacity: 1; }
+.tt-circuit .tt-fx   { background: linear-gradient(100deg, transparent 40%, rgba(47, 200, 255, 0.38) 50%, transparent 60%); background-size: 250% 100%;
+                       animation: tt-sweep calc(2.8s * var(--anim-slow, 1)) linear infinite; }
+.tt-luxury .tt-fx    { background: linear-gradient(115deg, transparent 42%, rgba(255, 255, 255, 0.3) 50%, transparent 58%); background-size: 250% 100%;
+                       animation: tt-sweep calc(3.6s * var(--anim-slow, 1)) linear infinite; }
+.tt-oilslick .tt-fx  { background: conic-gradient(from 0deg at 60% 40%, rgba(31, 209, 178, 0.35), rgba(91, 60, 255, 0.35), rgba(224, 79, 196, 0.35), rgba(242, 184, 75, 0.35), rgba(31, 209, 178, 0.35));
+                       mix-blend-mode: screen; transform: scale(1.6); animation: tt-spin calc(8s * var(--anim-slow, 1)) linear infinite; }
+.tt-rgb .tt-fx       { top: auto; height: 5px; background: linear-gradient(90deg, #ff2f2f, #ffb02f, #f4ff2f, #2fff6a, #2ff0ff, #2f6bff, #b52fff, #ff2f2f); background-size: 200% 100%;
+                       animation: tt-bar calc(3s * var(--anim-slow, 1)) linear infinite; }
+.tt-christmas .tt-fx { background-image: radial-gradient(1.6px 1.6px at 12% 10%, #fff, transparent), radial-gradient(1.6px 1.6px at 38% 42%, #fff, transparent),
+                       radial-gradient(1.2px 1.2px at 62% 20%, #fff, transparent), radial-gradient(1.6px 1.6px at 85% 55%, #fff, transparent),
+                       radial-gradient(1.2px 1.2px at 25% 78%, #fff, transparent), radial-gradient(1.4px 1.4px at 72% 88%, #fff, transparent);
+                       background-size: 100% 62px; animation: tt-fall calc(4s * var(--anim-slow, 1)) linear infinite; }
+.tt-newyear .tt-fx   { background-image: radial-gradient(2px 2px at 20% 25%, #ffe9a8, transparent), radial-gradient(2px 2px at 55% 60%, #ffe9a8, transparent),
+                       radial-gradient(1.6px 1.6px at 80% 22%, #fff3c9, transparent), radial-gradient(1.6px 1.6px at 35% 80%, #fff3c9, transparent);
+                       animation: tt-twinkle calc(1.8s * var(--anim-slow, 1)) ease-in-out infinite alternate; }
+@keyframes tt-sweep   { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+@keyframes tt-spin    { to { transform: rotate(360deg) scale(1.6); } }
+@keyframes tt-bar     { to { background-position: -200% 0; } }
+@keyframes tt-fall    { from { background-position: 0 0; } to { background-position: 0 62px; } }
+@keyframes tt-twinkle { from { opacity: 0.25; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .theme-tile .tt-fx { animation: none; opacity: 0 !important; } }
+:root[data-anim="off"] .theme-tile .tt-fx { opacity: 0 !important; }

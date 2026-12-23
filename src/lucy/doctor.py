@@ -450,9 +450,26 @@ def check_awareness(ctx):
     return PASS, ", ".join(parts), ""
 
 
+@_check("Phone link (Tailscale)")
+def check_phone_link(ctx):
+    """V8 B: can the phone reach Lucy over https (the phone mic needs it)? Reads Tailscale, changes nothing."""
+    from lucy import tailscale_link as _tl
+    st = _tl.get_state()
+    hint = "Settings > General > Phone link, or docs/PHONE_HTTPS.md"
+    if st["funnel_on"]:
+        return FAIL, "Tailscale Funnel is on: Lucy's port may be reachable from the PUBLIC internet", \
+            "Turn it off in a terminal: tailscale funnel reset (Lucy never uses Funnel)"
+    if st["serve_ours"]:
+        return PASS, f"Serve is on: {st['address']}", ""
+    if not st["installed"]:
+        return WARN, "Tailscale not found on this PC (only needed for the phone)", hint
+    return WARN, st["next_step"], hint
+
+
 CHECKS = [check_python, check_packages, check_key, check_bind, check_core, check_models, check_permissions,
           check_seal, check_audit, check_skills, check_pin, check_secrets, check_backups, check_disk, check_logs, check_databases, check_extras,
-          check_sandbox, check_gpu, check_voice, check_avatar, check_message_ids, check_context, check_room, check_awareness]
+          check_sandbox, check_gpu, check_voice, check_avatar, check_message_ids, check_context, check_room, check_awareness,
+          check_phone_link]
 
 
 def run_all(checks=None) -> list[dict]:

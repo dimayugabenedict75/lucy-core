@@ -43,7 +43,7 @@ MIN_GAP_SECONDS = 3 * 3600
 RETRY_SECONDS = 10 * 60
 
 SYSTEM_PROMPT = (
-    "You are the reflection step of Lucy, an AI companion. Read the recent chats and decide what Lucy should learn.\n"
+    "You are the reflection step of Lucy, Benny's companion. Read the recent chats and decide what Lucy should learn.\n"
     "Reply with ONE JSON object and nothing else:\n"
     '{"self": [{"section": "traits", "op": "add", "text": "...", "old_text": "", "reason": "..."}],\n'
     ' "memories": [{"text": "...", "category": "fact", "importance": 3}],\n'

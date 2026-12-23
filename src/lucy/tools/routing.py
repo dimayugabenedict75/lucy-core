@@ -141,6 +141,7 @@ FAMILIES: List[tuple] = [
                         r"i (?:like|prefer|want|love|hate) (?:it )?when you|you (?:should|shouldn'?t|always|never|keep|tend to) |"
                         r"your (?:personality|tone|style|habit|habits)|talk to me|speak to me|call me|that was (?:funny|rude|too)|"
                         r"too (?:long|formal|wordy|chatty|blunt)|be more|be less)\b", _F), ("update_self",)),
+    ("personality", re.compile(r"\b(personality|persona|who you are|who you want to be)\b", _F), ("update_personality",)),
     ("undo", re.compile(r"\b(undo|revert|restore|roll\s?back|put (?:it|that) back|backups?|previous version)\b", _F),
      ("restore_from_backup",)),
     # --- P7 self-evolution: Lucy's own tools (Lane A) and gated changes to Lucy Core (Lane B) ---

@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Genshin Impact | Official Experience</title>
+    <style>
+        :root {
+            --gold: #d4af37;
+            --deep-blue: #1a2a6c;
+            --soft-white: #f8f9fa;
+            --elemental-fire: #ff4d4d;
+            --elemental-water: #4da6ff;
+            --elemental-anemo: #87ceeb;
+            --font-main: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: var(--font-main);
+            background-color: #fff;
+            color: #333;
+            scroll-behavior: smooth;
+        }
+
+        /* Navigation */
+        nav {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px 50px;
+            background: rgba(255, 255, 255, 0.9);
+            position: sticky;
+            top: 0;
+            z-index: 1000;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+
+        .logo {
+            font-size: 1.5rem;
+            font-weight: bold;
+            color: var(--deep-blue);
+            letter-spacing: 2px;
+        }
+
+        .nav-links a {
+            text-decoration: none;
+            color: #333;
+            margin-left: 30px;
+            font-weight: 500;
+            transition: color 0.3s;
+        }
+
+        .nav-links a:hover {
+            color: var(--gold);
+        }
+
+        /* Hero Section */
+        .hero {
+            height: 80vh;
+            background: linear-gradient(rgba(0,0,0,0.3), rgba(0,0,0,0.3)), 
+                        url('https://images.alphacoders.com/105/1054030.jpg');
+            background-size: cover;
+            background-position: center;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            color: white;
+            padding: 20px;
+        }
+
+        .hero h1 {
+            font-size: 5rem;
+            margin: 0;
+            text-shadow: 2px 2px 10px rgba(0,0,0,0.5);
+        }
+
+        .hero p {
+            font-size: 1.5rem;
+            max-width: 600px;
+            margin: 20px 0;
+        }
+
+        .cta-btn {
+            padding: 15px 40px;
+            background: var(--gold);
+            color: white;
+            border: none;
+            border-radius: 30px;
+            font-size: 1.1rem;
+            cursor: pointer;
+            transition: transform 0.2s, background 0.3s;
+        }
+
+        .cta-btn:hover {
+            background: #b8860b;
+            transform: scale(1.05);
+        }
+
+        /* Character Section */
+        .section {
+            padding: 80px 50px;
+            text-align: center;
+        }
+
+        .section-title {
+            font-size: 2.5rem;
+            margin-bottom: 40px;
+            position: relative;
+            display: inline-block;
+        }
+
+        .section-title::after {
+            content: '';
+            display: block;
+            width: 50%;
+            height: 3px;
+            background: var(--gold);
+            margin: 10px auto;
+        }
+
+        .character-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 30px;
+            margin-top: 40px;
+        }
+
+        .card {
+            padding: 20px;
+            border-radius: 15px;
+            background: #fdfdfd;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.05);
+            transition: 0.3s;
+            border: 1px solid #eee;
+        }
+
+        .card:hover {
+            transform: translateY(-10px);
+            border-color: var(--gold);
+        }
+
+        .card img {
+            width: 100%;
+            height: 300px;
+            object-fit: cover;
+            border-radius: 10px;
+        }
+
+        .card h3 {
+            margin: 15px 0 5px;
+        }
+
+        .stats {
+            display: flex;
+            justify-content: space-around;
+            font-size: 0.9rem;
+            color: #666;
+        }
+
+        .stat-item {
+            font-weight: bold;
+        }
+
+        .stat-item span {
+            color: var(--gold);
+        }
+
+        /* Footer */
+        footer {
+            background: #f4f4f4;
+            padding: 40px;
+            text-align: center;
+            border-top: 1px solid #eee;
+        }
+
+        .footer-links {
+            margin-bottom: 20px;
+        }
+
+        .footer-links a {
+            margin: 0 15px;
+            text-decoration: none;
+            color: #666;
+        }
+    </style>
+</head>
+<body>
+
+    <nav>
+        <div class="logo">GENSHIN IMPACT</div>
+        <div class="nav-links">
+            <a href="#world">World</a>
+            <a href="#characters">Characters</a>
+            <a href="#stats">Stats</a>
+            <a href="#explore">Explore</a>
+        </div>
+    </nav>
+
+    <header class="hero">
+        <h1>Explore Teyvat</h1>
+        <p>Step into a vast open-world where every element tells a story. Journey across seven nations and meet your destiny.</p>
+        <button class="cta-btn" onclick="alert('Welcome to the Journey!')">Start Your Adventure</button>
+    </header>
+
+    <section id="world" class="section">
+        <h2 class="section-title">The Seven Nations</h2>
+        <div class="character-grid">
+            <div class="card">
+                <h3>Mondstadt</h3>
+                <p>The City of Freedom</p>
+                <p><i>Element: Anemo</i></p>
+            </div>
+            <div class="card">
+                <h3>Liyue</h3>
+                <p>The Harbor of Contracts</p>
+                <p><i>Element: Geo</i></p>
+            </div>
+            <div class="card">
+                <h3>Inazuma</h3>
+                <p>The Land of Eternity</p>
+                <p><i>Element: Electro</i></p>
+            </div>
+            <div class="card">
+                <h3>Sumeru</h3>
+                <p>The Nation of Wisdom</p>
+                <p><i>Element: Dendro</i></p>
+            </div>
+        </div>
+    </section>
+
+    <section id="characters" class="section" style="background-color: #fafafa;">
+        <h2 class="section-title">Featured Heroes</h2>
+        <div class="character-grid">
+            <div class="card">
+                <img src="https://images.alphacoders.com/105/1054178.jpg" alt="Aether">
+                <h3>Aether</h3>
+                <p>The Traveler</p>
+                <div class="stats">
+                    <div class="stat-item">DMG: <span>85</span></div>
+                    <div class="stat-item">Speed: <span>90</span></div>
+                    <div class="stat-item">Skill: <span>92</span></div>
+                </div>
+            </div>
+            <div class="card">
+                <img src="https://images.alphacoders.com/105/1054199.jpg" alt="Zhongli">
+                <h3>Zhongli</h3>
+                <p>The God of Contracts</p>
+                <div class="stats">
+                    <div class="stat-item">DMG: <span>98</span></div>
+                    <div class="stat-item">Speed: <span>70</span></div>
+                    <div class="stat-item">Skill: <span>95</span></div>
+                </div>
+            </div>
+            <div class="card">
+                <img src="https://images.alphacoders.com/105/1054225.jpg" alt="Raiden Shogun">
+                <h3>Raiden Shogun</h3>
+                <p>The Electro Archon</p>
+                <div class="stats">
+                    <div class="stat-item">DMG: <span>94</span></div>
+                    <div class="stat-item">Speed: <span>88</span></div>
+                    <div class="stat-item">Skill: <span>96</span></div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <footer id="explore">
+        <div class="footer-links">
+            <a href="#">Terms of Service</a>
+            <a href="#">Privacy Policy</a>
+            <a href="#">Support</a>
+        </div>
+        <p>&copy; 2026 HoYoverse. Built with Lucy Core.</p>
+    </footer>
+
+    <script>
+        // Simple interaction for the buttons
+        document.querySelectorAll('a').forEach(anchor => {
+            anchor.addEventListener('click', function(e) {
+                e.preventDefault();
+                const target = document.querySelector(this.getAttribute('href'));
+                target.scrollIntoView({ behavior: 'smooth' });
+            });
+        });
+    </script>
+</body>
+</html>

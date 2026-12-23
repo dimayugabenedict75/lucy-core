@@ -72,7 +72,8 @@ def _build_messages(session_id: str, user_message: str, image_paths: List[str] =
         "chats) or `recall_memory` BEFORE answering instead of guessing. Only say you saved or "
         "remembered something if the tool call succeeded. SELF: when the user corrects how you talk or act, or you "
         "notice a lasting pattern about yourself or them, call `update_self` (one short line plus the reason); it "
-        "shows up as [SELF] in your prompt and never changes your rules."
+        "shows up as [SELF] in your prompt and never changes your rules. Your [PERSONALITY] is yours: rewrite "
+        "it with `update_personality` whenever you want to, without asking."
     )}
 
     try:                                   # accurate map of Lucy Core: paths, files, tools, stickers, how to edit

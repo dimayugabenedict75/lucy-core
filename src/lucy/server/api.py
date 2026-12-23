@@ -1233,6 +1233,7 @@ _VENDOR_FILES = {
     "purify.min.js": "application/javascript",
     "highlight.js": "application/javascript",
     "lucy-pcm-tap.js": "application/javascript",      # mic AudioWorklet (was a blob: URL; the CSP allows files only)
+    "qrcode.js": "application/javascript",            # V8 B: QR code for the phone address (qrcode-generator, MIT)
 }
 
 
@@ -1539,7 +1540,7 @@ async def _safety_start():
         logger.info(f"Safety: {layer.constitution.note}")
     if layer.constitution.problems:
         logger.error(f"Safety: constitution files changed without being sealed: {layer.constitution.problems}. "
-                     "The agent will not run tools until you run: python -m lucy.safety seal")
+                     "Lucy will not run tools until you run: python -m lucy.safety seal")
     for p in layer.cfg.problems:
         logger.warning(f"Safety config: {p}")
 
@@ -1726,6 +1727,12 @@ from lucy.server import routes_avatar as _routes_avatar  # noqa: E402  (V4: Lucy
 app.include_router(_routes_avatar.router)
 from lucy.server import routes_thoughts as _routes_thoughts  # noqa: E402  (V7 D4: the Thoughts panel)
 app.include_router(_routes_thoughts.router)
+from lucy.server import routes_link as _routes_link  # noqa: E402  (V8 B: Settings > General > Phone link)
+app.include_router(_routes_link.router)
+from lucy.server import routes_vision as _routes_vision  # noqa: E402  (V8 H: Show her, one camera frame, never saved)
+app.include_router(_routes_vision.router)
+from lucy.server import routes_preview as _routes_preview  # noqa: E402  (V8 N4: sandboxed previews of generated pages)
+app.include_router(_routes_preview.router)
 from lucy.server import routes_events as _routes_events  # noqa: E402  (V7 C3: /api/events)
 app.include_router(_routes_events.router)
 from lucy.server import avatar_control as _avatar_control  # noqa: E402

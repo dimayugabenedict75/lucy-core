@@ -89,7 +89,7 @@ llm:
 jobs:                        # P8 task queue: long, repeating and idle-time work (tool `task`, Settings > Tasks)
   enabled: true
   read_tools: [web_search, web_extract, read_local_file, list_local_files, find_file, recall_memory, search_conversations]
-  blocked_tools: [task, core_change, user_tool, proactive_control]   # never available inside a job
+  blocked_tools: [task, core_change, user_tool, proactive_control, update_personality]   # never available inside a job
   default_budget: {seconds: 1200, tool_calls: 60, tokens: 80000}    # per task; "Continue" adds another round
   max_budget: {seconds: 14400, tool_calls: 600, tokens: 800000}     # the most a task can ask for
   max_runs_per_day: 8          # started runs per day (Run now / Continue ignore the daily caps)

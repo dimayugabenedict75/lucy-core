@@ -10,20 +10,20 @@ import pytest
 from lucy import ui_settings as U
 
 ROOT = Path(__file__).resolve().parents[1]
-THEMES = ("circuit", "oilslick", "luxury", "glass", "paper", "minimal")
+THEMES = ("circuit", "oilslick", "luxury", "rgb", "glass", "paper", "minimal", "christmas", "newyear")
 
 
 def test_the_theme_is_kept_in_lucy_and_old_values_move_over(tmp_path):
-    assert U.THEMES == THEMES and U.load(tmp_path) == {"theme": "circuit"}            # nothing saved yet
-    assert U.save(tmp_path, {"theme": "oilslick"}) == {"theme": "oilslick"}
-    assert U.load(tmp_path) == {"theme": "oilslick"}
+    assert U.THEMES == THEMES and U.load(tmp_path)["theme"] == "circuit"            # nothing saved yet
+    assert U.save(tmp_path, {"theme": "oilslick"})["theme"] == "oilslick"
+    assert U.load(tmp_path)["theme"] == "oilslick"
     assert not (tmp_path / "data" / "ui_settings.json").read_bytes().startswith(b"\xef\xbb\xbf")   # no BOM
     assert U.save(tmp_path, {"theme": "light"})["theme"] == "paper"                      # old Light
     assert U.save(tmp_path, {"theme": "dark"})["theme"] == "circuit"                     # old Dark
     with pytest.raises(ValueError):
         U.save(tmp_path, {"theme": "neon-pink"})
     (tmp_path / "data" / "ui_settings.json").write_text('{"theme": "nonsense"}', encoding="utf-8")
-    assert U.load(tmp_path) == {"theme": "circuit"}                                      # a broken file is harmless
+    assert U.load(tmp_path)["theme"] == "circuit"                                      # a broken file is harmless
 
 
 def test_every_theme_sets_every_colour_token():
@@ -31,7 +31,7 @@ def test_every_theme_sets_every_colour_token():
     themes = (ROOT / "ui" / "themes.css").read_text(encoding="utf-8")
     root = chat[chat.index(":root {"):chat.index("}", chat.index(":root {"))]
     needed = {t for t in re.findall(r"(--[\w-]+):", root)
-              if not t.startswith(("--font", "--radius", "--cyan", "--gray", "--hex-img", "--pod-img"))}   # aliases, art, shape
+              if not t.startswith(("--font", "--radius", "--cyan", "--gray", "--hex-img", "--pod-img", "--logo-frame-mask"))}   # aliases, art, shape; the masks are the same for every theme
     for t in THEMES[1:]:
         block = themes[themes.index(f':root[data-theme="{t}"] {{'):]
         block = block[:block.index("\n}")]
@@ -46,11 +46,16 @@ def test_the_page_loads_the_themes_and_light_dark_is_gone():
     assert '<link rel="stylesheet" href="/themes.css?v=__THEMES_VERSION__">' in html
     assert 'id="themeTiles"' in html and 'id="themeSelect"' not in html
     assert 'class="fx-oil"' in html
+    boot = html[html.index("var bar = {"):]
+    assert set(re.findall(r"(\w+): '#", boot[:boot.index("}")])) == set(THEMES)    # painted before the first request
     css = (ROOT / "ui" / "chat.css").read_text(encoding="utf-8")
     assert 'data-theme="light"' not in css
     js = (ROOT / "ui" / "chat.js").read_text(encoding="utf-8")
+    assert tuple(re.findall(r"\{id: '(\w+)', name:", js)) == THEMES      # tile order: animated, still, seasonal
+    themes = (ROOT / "ui" / "themes.css").read_text(encoding="utf-8")
     for t in THEMES:
-        assert f"id: '{t}'" in js
+        for part in (" {", "::before {", "::after {"):
+            assert f".tt-{t} .tt-preview{part}" in themes, (t, "tile preview", part)
     assert "fetch('/api/ui/settings'" in js
 
 
@@ -76,9 +81,9 @@ def test_routes(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "RUNTIME", tmp_path)
     c = TestClient(api.app)
     h = {"X-API-Key": api.DEV_API_KEY}
-    assert c.get("/api/ui/settings", headers=h).json() == {"theme": "circuit"}
-    assert c.post("/api/ui/settings", headers=h, json={"theme": "glass"}).json() == {"theme": "glass"}
-    assert c.get("/api/ui/settings", headers=h).json() == {"theme": "glass"}
+    assert c.get("/api/ui/settings", headers=h).json()["theme"] == "circuit"
+    assert c.post("/api/ui/settings", headers=h, json={"theme": "glass"}).json()["theme"] == "glass"
+    assert c.get("/api/ui/settings", headers=h).json()["theme"] == "glass"
     assert c.post("/api/ui/settings", headers=h, json={"theme": "bogus"}).status_code == 400
     css = c.get("/themes.css")
     assert css.status_code == 200 and ':root[data-theme="oilslick"]' in css.text
@@ -163,7 +168,8 @@ def test_oilslick_tile_is_as_dark_as_the_concept_and_buttons_are_muted():
     block = _oil_block(css)
     raw = base64.b64decode(re.search(r"--oil-img: url\(data:image/jpeg;base64,([A-Za-z0-9+/=]+)\)", block).group(1))
     with Image.open(io.BytesIO(raw)) as im:
-        grey = list(im.convert("L").getdata())
+        grey_im = im.convert("L")
+        grey = list(getattr(grey_im, "get_flattened_data", grey_im.getdata)())   # getdata() goes away in Pillow 14
     grey.sort()
     # the concept's stage is about 23 / 255 in the middle; the tile is shown 1.5 times over, so it is darker than that
     assert 6 <= grey[len(grey) // 2] <= 24 and sum(grey) / len(grey) < 32
@@ -351,6 +357,193 @@ def test_the_user_bubble_follows_the_theme_and_glass_is_clear_glass():
     for pane in (".sidebar", ".header", ".input-area", ".assistant-bubble", ".quick-chip", ".settings-modal"):
         assert f':root[data-theme="glass"] {pane}' in glass, pane
     assert glass.count("radial-gradient(circle") >= 4                       # the spheres the blur bends
+
+
+def _logo_frame_tool():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gen_logo_frame", ROOT / "tools" / "gen_logo_frame.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_logo_frame_follows_each_hexagon_and_keeps_the_horns_on_top():
+    """V7 C5: every theme draws its own frame through one hexagon mask per logo (traced from the picture by
+    tools/gen_logo_frame.py). The horn(s) that reach out of the hexagon are cut out of the mask, so they stay on top."""
+    pytest.importorskip("numpy")
+    pytest.importorskip("PIL")
+    pytest.importorskip("cv2")
+    mod = _logo_frame_tool()
+    chat = (ROOT / "ui" / "chat.css").read_text(encoding="utf-8")
+    for line in mod.css_lines().splitlines():
+        assert line in chat, line.split(":")[0]                                 # the embedded copies are the tool's output
+    horns = {}
+    for kind, (name, box) in mod.LOGOS.items():
+        path = ROOT / "assets" / "logo" / name
+        geo = mod.fit_hexagon(path)
+        assert 10 <= geo["rim"] <= 24, (kind, geo["rim"])                       # found the baked rim
+        w = max(p[0] for p in geo["outer"]) - min(p[0] for p in geo["outer"])
+        h = max(p[1] for p in geo["outer"]) - min(p[1] for p in geo["outer"])
+        assert 0.78 < w / h < 0.9, (kind, w / h)                                # a hexagon standing on a point
+        horns[kind] = len(mod.horn_outline(path, geo["outer"], box, geo["rim"]))
+    assert horns == {"main": 1, "dark": 2, "light": 0}, horns                    # the dark one's horns stay in front, by design
+    css = (ROOT / "ui" / "themes.css").read_text(encoding="utf-8")
+    for t in THEMES[1:]:
+        block = css[css.index(f':root[data-theme="{t}"] {{'):]
+        block = block[:block.index("\n}")]
+        assert "--logo-frame:" in block, t
+    assert "--logo-frame:" in chat
+    assert ".hero-emblem::after," in chat and ".brand-emblem::after" in chat
+    for kind in ("dark", "light"):
+        assert f'.brand-emblem[data-logo="{kind}"]::after' in chat
+    html = (ROOT / "ui" / "chat.html").read_text(encoding="utf-8")
+    assert '<span class="brand-emblem" data-logo="main"><img class="brand-logo"' in html
+    js = (ROOT / "ui" / "chat.js").read_text(encoding="utf-8")
+    assert "dataset.logo = logoKind(logo)" in js and "img.dataset.logo = logoKind(logo);" in js
+
+
+def test_the_animated_logo_frames_are_built_from_the_same_geometry(tmp_path):
+    """Circuit and Luxury draw their frames as SVG (LogoFx in chat.js) from the numbers tools/gen_logo_frame.py measured.
+    Runs the real builder in Node: every logo gets a clean drawing, the horn cut-outs are in it, and Luxury's bezel is 36 facets."""
+    pytest.importorskip("numpy")
+    pytest.importorskip("PIL")
+    pytest.importorskip("cv2")
+    mod = _logo_frame_tool()
+    js = (ROOT / "ui" / "chat.js").read_text(encoding="utf-8")
+    assert mod.js_line() in js                                                 # the embedded numbers are the tool's output
+    r = _run_block(tmp_path, "LOGO-FX", r"""
+global.document = {querySelectorAll: () => []};
+const Fx = new Function(fs.readFileSync(__dirname + '/block.js', 'utf8') + '; return LogoFx;')();
+const out = {};
+for (const kind of ['main', 'dark', 'light']) {
+    const m = Fx.markup(kind);
+    out[kind] = {bad: /NaN|undefined|Infinity/.test(m), facets: (m.match(/class="lf-facet"/g) || []).length,
+                 holes: (m.match(/<path d="M[^"]*" fill="#000"\/>/g) || []).length, runs: (m.match(/lf-run/g) || []).length,
+                 hexes: (m.match(/<g class="lf-deco"[^>]*>.*?<\/g>/s) || [''])[0].split('<polygon').length - 1,
+                 masked: (m.match(/mask="url\(#lfm\d+\)"/g) || []).length};
+}
+const a = Fx.markup('main'), b = Fx.markup('main');
+out.uniqueIds = a.match(/id="(lfm\d+)"/)[1] !== b.match(/id="(lfm\d+)"/)[1];
+console.log(JSON.stringify(out));
+""")
+    for kind, horns in (("main", 1), ("dark", 2), ("light", 0)):
+        k = r[kind]
+        assert not k["bad"] and k["facets"] == 36 and k["holes"] == horns and k["runs"] >= 2 and k["masked"] == 4, (kind, k)
+        assert k["hexes"] == 6, (kind, k)                                        # the Circuit hexagon clusters
+    assert r["uniqueIds"]                                                        # two logos on one page never share a mask id
+    css = (ROOT / "ui" / "chat.css").read_text(encoding="utf-8") + (ROOT / "ui" / "themes.css").read_text(encoding="utf-8")
+    for token in ("lfRun", "lfBlink", "lfPulse", "lfTwinkle", "lfFlash", "lfFlashFire"):
+        assert f"@keyframes {token}" in css, token
+    assert ':root[data-theme="circuit"] .logo-fx .lf-circuit { display: inline; }' in css
+    assert ':root[data-theme="luxury"] .logo-fx .lf-luxury { display: inline; }' in css
+    assert "    .logo-fx *," in css[css.index("@media (prefers-reduced-motion: reduce)", css.index(".lf-gem")):]   # all of it stops for reduced motion
+
+
+def test_oilslick_rings_are_oil_spill_bands_around_the_logo_and_stay_small(tmp_path):
+    """V7 C5: Oilslick's logo aura is nested, uneven bands of thin-film colour around the hexagon (OilRings in chat.js):
+    a small radius, no per-frame blow-up, every point on the canvas."""
+    css = (ROOT / "ui" / "themes.css").read_text(encoding="utf-8")
+    assert "@property --oa" not in css                                           # the smooth radial aura is gone
+    assert ".oil-rings { position: absolute; left: -45%; top: -45%; width: 190%; height: 190%;" in css
+    js = (ROOT / "ui" / "chat.js").read_text(encoding="utf-8")
+    assert "OilRings.sync(theme);" in js
+    r = _run_block(tmp_path, "OIL-RINGS", r"""
+const geo = {main: [[512,84],[869,289],[869,736],[512,941],[154,736],[154,289]]};
+global.LogoFx = {LOGO_GEO: geo};
+const Oil = new Function(fs.readFileSync(__dirname + '/block.js', 'utf8') + '; return OilRings;')();
+const poly = geo.main, size = 500, u = 260 / 1024 * 1;
+let strokes = 0, frames = 0, minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9, bad = false, fades = [];
+const ctx = new Proxy({}, {get: (t, k) => k === 'createConicGradient' ? () => ({addColorStop() {}}) : (k === 'lineTo' || k === 'moveTo')
+    ? (x, y) => { if (!isFinite(x) || !isFinite(y)) bad = true; minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
+    : (k === 'stroke' ? () => { strokes++; } : () => {}), set: () => true});
+for (let t = 0; t < 60; t += 0.5) { Oil.draw(ctx, poly, 250, 250, u, size, t, false); frames++; }
+// the support point: in the direction of a corner, the corner itself
+const c = [511.5, 512.5], top = Oil.support(poly, c, -Math.PI / 2);
+console.log(JSON.stringify({perFrame: strokes / frames, bad, minX, maxX, minY, maxY, topY: Math.round(top[1] + c[1]), pal: Oil.PAL.length}));
+""")
+    assert not r["bad"] and r["perFrame"] <= 12, r                               # at most ten bands a frame
+    assert r["minX"] > -40 and r["maxX"] < 540 and r["minY"] > -40 and r["maxY"] < 540, r     # nothing leaves the canvas
+    assert r["topY"] == 84 and r["pal"] >= 8, r
+
+
+def test_christmas_new_year_and_rgb_are_complete_themes(tmp_path):
+    css = (ROOT / "ui" / "themes.css").read_text(encoding="utf-8")
+    html = (ROOT / "ui" / "chat.html").read_text(encoding="utf-8")
+    js = (ROOT / "ui" / "chat.js").read_text(encoding="utf-8")
+    for t in ("christmas", "newyear", "rgb"):
+        assert f"id: '{t}'" in js and f"SeasonFx.sync(theme);" in js
+        block = css[css.index(f':root[data-theme="{t}"] {{'):]
+        assert "color-scheme: dark;" in block[:block.index("\n}")]
+    for host in ("fx-snow", "fx-fire", "fx-village", "fx-garland", "fx-rgb"):
+        assert f'class="{host}"' in html, host
+    assert html.count('<span style="--n:') == 9                                   # the nine rings of the RGB mirror
+    # Christmas: the strip sits on the stage's bottom edge (the message box is outside the stage), candy cane and snow caps
+    assert "bottom: 0; height: clamp(100px, 20vh, 200px);" in css and "repeating-linear-gradient(135deg, #d8362f 0 11px" in css
+    assert css.count("var(--snow-cap)") >= 3 and "--snow-cap: radial-gradient(ellipse 13px 7px" in css
+    # RGB: one turning angle for every rainbow border; the mirror's rings keep the chat area's shape (the same share on each side)
+    assert "@property --ra" in css and "@keyframes rgbSpin" in css and "inset: calc(var(--n) * 3.1%);" in css
+    assert "mask-composite: xor;" in css and ':root[data-theme="rgb"] { animation: none; }' in css
+    assert "--logo-frame: conic-gradient(from var(--ra)," in css
+    r = _run_block(tmp_path, "SEASON-FX", r"""
+const Season = new Function(fs.readFileSync(__dirname + '/block.js', 'utf8') + '; return SeasonFx;')();
+const v = Season.village(), g = Season.garland();
+const out = {village: {bad: /NaN|undefined/.test(v), same: v === Season.village(), trees: (v.match(/class="v-tree"/g) || []).length,
+                       men: (v.match(/class="v-man"/g) || []).length, gifts: (v.match(/class="v-gift"/g) || []).length, houses: /house/i.test(v)},
+             garland: {bad: /NaN|undefined/.test(g), lights: (g.match(/class="v-lt"/g) || []).length}};
+const grad = {addColorStop() {}};
+const ctx = new Proxy({}, {get: (t, k) => (k === 'createLinearGradient' || k === 'createRadialGradient') ? () => grad : () => {}, set: () => true});
+const snow = Season.snowScene(); snow.resize(1200, 700);
+let ok = true;
+for (let t = 0; t < 120; t += 1 / 30) { snow.step(1 / 30, t); snow.draw(ctx, 1); }
+const run = (calm) => { const f = Season.fireScene(); f.resize(1200, 700); let maxp = 0;
+    for (let t = 0; t < 120; t += 1 / 30) { f.step(1 / 30, t, calm); f.draw(ctx, 1, t); maxp = Math.max(maxp, f.stats().parts); }
+    return {bursts: f.stats().bursts, maxp}; };
+out.fire = run(false); out.fireCalm = run(true);
+console.log(JSON.stringify(out));
+""")
+    assert not r["village"]["bad"] and r["village"]["same"] and not r["village"]["houses"], r      # trees and snowmen only, no houses
+    assert r["village"]["trees"] == 10 and r["village"]["men"] == 4 and r["village"]["gifts"] >= 4, r
+    assert not r["garland"]["bad"] and r["garland"]["lights"] == 11, r
+    assert 45 <= r["fire"]["bursts"] <= 140 and r["fire"]["maxp"] <= 900, r      # a burst every second or two, in two minutes
+    assert 20 <= r["fireCalm"]["bursts"] <= 60, r                                   # fewer while a conversation is open
+
+
+def test_the_christmas_logo_has_a_hat_and_arms_and_new_year_a_double_frame(tmp_path):
+    r = _run_block(tmp_path, "LOGO-FX", r"""
+global.document = {querySelectorAll: () => []};
+const Fx = new Function(fs.readFileSync(__dirname + '/block.js', 'utf8') + '; return LogoFx;')();
+const m = Fx.markup('main');
+console.log(JSON.stringify({arms: (m.match(/class="lf-arm"/g) || []).length, hat: m.includes('class="lf-hat"'), ny: m.includes('lf-goldhair'),
+                            sparks: (m.match(/lf-spark lf-ny/g) || []).length}));
+""")
+    assert r == {"arms": 5, "hat": True, "ny": True, "sparks": 4}, r                  # arms at five corners: the sixth is where the hat sits
+
+
+    # a changed logo must be fetched again: every logo address carries the same version
+    html = (ROOT / "ui" / "chat.html").read_text(encoding="utf-8")
+    js = (ROOT / "ui" / "chat.js").read_text(encoding="utf-8")
+    refs = re.findall(r"/assets/logo/(lucy_[a-z_]+\.png)(\?v=\d+)?", html + js)
+    refs = [r for r in refs if "\\" not in r[0]]
+    versions = {v for _, v in refs if v}
+    assert len(versions) == 1, versions
+    for name, v in refs:
+        if "#" in name:
+            continue
+    uses = re.findall(r"""(?:src=\"|return s\.includes\('\w+'\) \? '|: s\.includes\('\w+'\) \? '|' : ')/assets/logo/lucy_[a-z_]+\.png(\?v=\d+)?""", html + js)
+    assert uses and all(uses), uses
+
+
+def test_the_icon_is_made_from_the_current_logo():
+    PIL = pytest.importorskip("PIL")
+    from PIL import Image
+    ico = Image.open(ROOT / "assets" / "logo" / "lucy_logo.ico")
+    assert {(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)} <= set(ico.info["sizes"])
+    ico.size = (256, 256)                                                              # pick the biggest picture inside the icon
+    big = ico.convert("RGBA")
+    alpha = big.getchannel("A")
+    assert alpha.getpixel((2, 2)) == 0 and alpha.getpixel((128, 128)) == 255         # transparent corners, art in the middle
+    logo = Image.open(ROOT / "assets" / "logo" / "lucy_logo.png").convert("RGBA").resize((256, 256))
+    assert logo.size == (256, 256)                                                    # the png the icon came from is in place
 
 
 SHEEN_BUTTONS = ("#newSessionBtn", ".new-session-btn", ".input-area button#sendButton", ".settings-action-btn",

@@ -120,7 +120,7 @@ class SafetyLayer:
         if self.enforce and not self.constitution.recheck():
             return ("Lucy's safety files were changed without being sealed by you: "
                     + "; ".join(self.constitution.problems[:6])
-                    + ". The agent will not run tools until you check the change and seal it: open a terminal in the "
+                    + ". Lucy will not run tools until you check the change and seal it: open a terminal in the "
                       "Lucy Core folder and run  python -m lucy.safety seal  (or restore the files from git/backup).")
         return None
 

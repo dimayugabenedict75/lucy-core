@@ -255,6 +255,7 @@ function _getAudioContext() {
     if (!_audioCtx) {
         // Explicitly lock to 24000 to match Cielvox 2.6 output exactly
         _audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+        if (window.Devices) window.Devices.applySpeaker(_audioCtx);          // V8 H: the speaker chosen in Settings > Devices
     }
     if (_audioCtx.state === 'suspended') {
         _audioCtx.resume();
@@ -1288,32 +1289,49 @@ function dropNote(text) {
     }
 })();
 
+// V8 N3: one card per attachment in the tray above the message box: image thumbnail or a file-type badge, name, size, remove.
 function addFilePreview(file, dataUrl) {
     const preview = document.createElement('div');
     preview.className = 'file-preview';
     preview.dataset.filename = file.name;
 
+    const thumb = document.createElement('span');
+    thumb.className = 'fp-thumb';
+    if (dataUrl && String(file.type || '').startsWith('image/')) {
+        const img = document.createElement('img');
+        img.src = dataUrl;
+        img.alt = '';
+        img.draggable = false;
+        thumb.appendChild(img);
+    } else {
+        const dot = file.name.lastIndexOf('.');
+        thumb.classList.add('fp-badge');
+        thumb.textContent = (dot > 0 && dot < file.name.length - 1 ? file.name.slice(dot + 1, dot + 5) : 'FILE').toUpperCase();
+    }
+
+    const text = document.createElement('span');
+    text.className = 'fp-text';
     const nameSpan = document.createElement('span');
     nameSpan.className = 'file-name';
     nameSpan.textContent = file.name;
     nameSpan.title = file.name;
-
     const sizeSpan = document.createElement('span');
     sizeSpan.className = 'file-size';
     sizeSpan.textContent = formatFileSize(file.size);
+    text.append(nameSpan, sizeSpan);
 
-    const removeBtn = document.createElement('span');
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
     removeBtn.className = 'remove-file';
     removeBtn.textContent = '\u00d7';
+    removeBtn.setAttribute('aria-label', `Remove ${file.name}`);
     removeBtn.onclick = () => {
         selectedFiles = selectedFiles.filter(f => f.name !== file.name);
         preview.remove();
         updateSendButtonState();
     };
 
-    preview.appendChild(nameSpan);
-    preview.appendChild(sizeSpan);
-    preview.appendChild(removeBtn);
+    preview.append(thumb, text, removeBtn);
     filePreviewContainer.appendChild(preview);
 }
 
@@ -1716,6 +1734,7 @@ filesToSend.forEach(f => formData.append('files', f));
                             // Auto-play WAV audio — do NOT render a download link in the bubble
                             if (fileName.toLowerCase().endsWith('.wav')) {
                                 const audio = new Audio(fileUrl);
+                                if (window.Devices) window.Devices.applySpeaker(audio);
                                 _voiceAudios.add(audio);
                                 audio.onended = () => _voiceAudios.delete(audio);
                                 audio.play().catch(e => console.warn('Voice autoplay failed:', e));
@@ -1857,6 +1876,10 @@ async function readFileAsDataURL(file) {
 const AUTOSAVE_FIELDS = [
     {id: 'fontSelect', key: 'font'},
     {id: 'fontSizeSelect', key: 'font_size'},
+    {id: 'zoomSelect', key: 'zoom'},                              // V8 N2
+    {id: 'densitySelect', key: 'density'},
+    {id: 'chatWidthSelect', key: 'chat_width'},
+    {id: 'animationsSelect', key: 'animations'},
     {id: 'languageSelect', key: 'language'},
     {id: 'providerSelect', key: 'provider'},
     {id: 'modelSelect', key: 'model'},
@@ -1877,17 +1900,20 @@ function bindAutosave() {
 }
 
 // ---- Theme (V5 D) ----
-// Five looks over the same layout: Circuit (the old dark look) and Oilslick are the animated "premium" ones, then Glass,
-// Soft light and Clean minimal dark. The choice is kept in Lucy (/api/ui/settings), so phone and PC show the same;
+// Looks over the same layout, in tile order: animated (Circuit is the old dark look), then still, then seasonal.
+// The choice is kept in Lucy (/api/ui/settings), so phone and PC show the same;
 // the browser keeps a copy only so the inline script in chat.html can paint the right colours before the first request.
 const THEME_KEY = 'lucy.theme';
 const THEMES = [
     {id: 'circuit', name: 'Circuit', badge: 'Animated', bar: '#020a18'},
     {id: 'oilslick', name: 'Oilslick', badge: 'Animated', bar: '#050507'},
     {id: 'luxury', name: 'Luxury', badge: 'Animated', bar: '#0c0e13'},
+    {id: 'rgb', name: 'RGB lights', badge: 'Animated', bar: '#0b0c11'},
     {id: 'glass', name: 'Glass', bar: '#0b1022'},
     {id: 'paper', name: 'Soft light', bar: '#f5efe4'},
     {id: 'minimal', name: 'Clean minimal dark', bar: '#111214'},
+    {id: 'christmas', name: 'Christmas', badge: 'Seasonal', bar: '#0a1428'},
+    {id: 'newyear', name: 'New Year', badge: 'Seasonal', bar: '#07091c'},
 ];
 const THEME_OLD = {dark: 'circuit', light: 'paper'};
 
@@ -1897,8 +1923,664 @@ function normalizeTheme(t) {
 }
 
 function getSavedTheme() {
+    if (window.__LUCY_PREVIEW__) return normalizeTheme(window.__LUCY_PREVIEW__);       // the hover preview shows the tile's theme
     try { return normalizeTheme(localStorage.getItem(THEME_KEY)); } catch (e) { return 'circuit'; }
 }
+
+// ---- Motion preference (V8 N2): "reduce motion" of the system OR Settings > Appearance > Animations = Off ----
+// The canvas themes (Oilslick, Luxury, RGB, Circuit gems...) ask this object instead of matchMedia, so one switch stops them all.
+// Calm draws them at about 12 frames a second. Off also stops CSS animations (see chat.css, data-anim="off").
+const MotionPref = (() => {
+    const mq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    const fns = [], last = {};
+    const fire = () => fns.slice().forEach(f => { try { f(); } catch (e) { /* one module failing must not stop the rest */ } });
+    if (mq && mq.addEventListener) mq.addEventListener('change', fire);
+    return {
+        get matches() { return !!(mq && mq.matches) || document.documentElement.getAttribute('data-anim') === 'off'; },
+        addEventListener(type, fn) { if (type === 'change') fns.push(fn); },
+        skip(now, key) {                               // Calm: true = leave this frame out
+            if (document.documentElement.getAttribute('data-anim') !== 'calm') return false;
+            if (now - (last[key] || 0) < 83) return true;
+            last[key] = now;
+            return false;
+        },
+        fire,
+    };
+})();
+
+// ---- Appearance (V8 N2): font, text size in chats, zoom, density, chat width, animations ----
+// Kept in Lucy with the theme (/api/ui/settings), so phone and PC match; this browser keeps a copy so the early script in
+// chat.html can paint it before the first request. A value equal to the default sets no attribute at all.
+const APPEARANCE_KEY = 'lucy.appearance';
+const APPEARANCE = {
+    font:       {attr: 'data-font',      select: 'fontSelect',       def: 'theme',       all: ['theme', 'vt323', 'jetbrains-mono', 'space-mono', 'orbitron', 'ibm-plex-sans', 'courier-prime']},
+    font_size:  {attr: 'data-font-size', select: 'fontSizeSelect',   def: 'medium',      all: ['small', 'medium', 'large', 'xlarge']},
+    zoom:       {attr: 'data-zoom',      select: 'zoomSelect',       def: '100',         all: ['80', '90', '100', '110', '125', '150']},
+    density:    {attr: 'data-density',   select: 'densitySelect',    def: 'comfortable', all: ['comfortable', 'compact']},
+    chat_width: {attr: 'data-width',     select: 'chatWidthSelect',  def: 'normal',      all: ['narrow', 'normal', 'wide']},
+    animations: {attr: 'data-anim',      select: 'animationsSelect', def: 'full',        all: ['full', 'calm', 'off']},
+};
+let appearanceNow = {};
+
+function normalizeAppearance(key, value) {
+    const a = APPEARANCE[key];
+    if (!a) return null;
+    const v = String(value == null ? '' : value).trim().toLowerCase().replace(/%$/, '');
+    return a.all.includes(v) ? v : a.def;
+}
+
+function applyAppearance(settings) {
+    const root = document.documentElement;
+    for (const key of Object.keys(APPEARANCE)) {
+        if (!settings || !(key in settings)) continue;
+        const a = APPEARANCE[key], v = normalizeAppearance(key, settings[key]);
+        appearanceNow[key] = v;
+        if (v === a.def) root.removeAttribute(a.attr); else root.setAttribute(a.attr, v);
+        const sel = document.getElementById(a.select);
+        if (sel && sel.value !== v) sel.value = v;
+    }
+    MotionPref.fire();                                   // the canvas themes re-check Animations
+}
+
+function _rememberAppearance() {
+    try { localStorage.setItem(APPEARANCE_KEY, JSON.stringify(appearanceNow)); } catch (e) { /* private mode: this session only */ }
+}
+
+function restoreAppearance() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || '{}') || {}; } catch (e) { saved = {}; }
+    applyAppearance(saved);
+}
+
+async function chooseAppearance(key, value) {
+    const v = normalizeAppearance(key, value);
+    if (v === null) return;
+    applyAppearance({[key]: v});
+    _rememberAppearance();
+    try {
+        const r = await fetch('/api/ui/settings', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+                                                   body: JSON.stringify({[key]: key === 'zoom' ? Number(v) : v})});
+        if (r.ok) flashSaved();
+    } catch (e) { /* offline: this device keeps it until the next save */ }
+}
+restoreAppearance();
+
+// ---- LOGO-FX-BEGIN: the animated logo frames of Circuit and Luxury (plan V7 C5) -------------------------------------------
+// The logo has a metal hexagon painted into it, and the dark Lucy's horns reach out over it. Each theme draws its own frame
+// in front of the picture, covering the painted rim, with a hole where a horn crosses so the horn stays on top.
+// Christmas: an ice-crystal hexagon with snowflake arms and a Santa hat on the top corner. New Year: a double gold hexagon with
+// sparkles. Circuit: a neon double hexagon with bracketed corners, circuit traces ending in nodes, clusters of small hexagons and
+// sparkles, with light running round the outline. Luxury: a bezel of a hexagon-cut gemstone, its facets flashing one after
+// another with spectral fire. The page's CSS (chat.css, themes.css) shows the right one for the theme and animates it; the
+// other themes use the plain frame mask in chat.css. The numbers come from tools/gen_logo_frame.py (`... js`).
+const LogoFx = (() => {
+    const LOGO_GEO = {"main":{"outer":[[512,84],[869,289],[869,736],[512,941],[154,736],[154,289]],"rim":18,"horns":[[[698,181],[689,216],[741,246],[742,231],[736,203],[731,199],[727,199],[724,202],[723,196],[720,193]]]},"dark":{"outer":[[501,193],[735,323],[735,630],[501,760],[267,630],[267,323]],"rim":13,"horns":[[[623,247],[622,262],[615,283],[651,304],[651,281],[645,277],[639,279],[640,265],[638,256]],[[381,246],[366,255],[363,264],[365,281],[359,279],[353,283],[351,303],[388,282],[381,257]]]},"light":{"outer":[[516,190],[750,326],[750,621],[516,757],[282,621],[282,326]],"rim":12,"horns":[]}};
+    let uid = 0;
+    const f1 = n => Math.round(n * 10) / 10;
+    const pts = p => p.map(q => f1(q[0]) + ',' + f1(q[1])).join(' ');
+    const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+
+    // a convex polygon moved inward by d (negative: outward); each edge shifted, neighbours intersected
+    function inset(poly, d) {
+        const n = poly.length;
+        let cx = 0, cy = 0;
+        for (const p of poly) { cx += p[0]; cy += p[1]; }
+        cx /= n; cy /= n;
+        const L = [];
+        for (let i = 0; i < n; i++) {
+            const [x1, y1] = poly[i], [x2, y2] = poly[(i + 1) % n];
+            const dx = x2 - x1, dy = y2 - y1, ln = Math.hypot(dx, dy);
+            let nx = -dy / ln, ny = dx / ln;
+            if (nx * (cx - x1) + ny * (cy - y1) < 0) { nx = -nx; ny = -ny; }
+            L.push([x1 + nx * d, y1 + ny * d, dx, dy]);
+        }
+        return poly.map((_, i) => {
+            const [px, py, dx, dy] = L[(i + n - 1) % n], [qx, qy, ex, ey] = L[i];
+            const t = ((qx - px) * ey - (qy - py) * ex) / (dx * ey - dy * ex);
+            return [px + dx * t, py + dy * t];
+        });
+    }
+
+    function shape(kind) {
+        const g = LOGO_GEO[kind] || LOGO_GEO.main;
+        const xs = g.outer.map(p => p[0]), ys = g.outer.map(p => p[1]);
+        const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys);
+        return {g, C: inset(g.outer, g.rim / 2), cx: (minx + maxx) / 2, cy: (miny + maxy) / 2, k: (maxx - minx) / 716, minx, maxx, miny, maxy};
+    }
+
+    // a four-point sparkle with concave sides, centred on (x, y), reaching s from the centre
+    function spark(x, y, s, i, cls) {
+        const c = s * 0.13;
+        return `<path class="${cls || 'lf-spark'}" style="--i:${i}" d="M${f1(x)},${f1(y - s)} Q${f1(x + c)},${f1(y - c)} ${f1(x + s)},${f1(y)} Q${f1(x + c)},${f1(y + c)} ${f1(x)},${f1(y + s)} Q${f1(x - c)},${f1(y + c)} ${f1(x - s)},${f1(y)} Q${f1(x - c)},${f1(y - c)} ${f1(x)},${f1(y - s)}Z"/>`;
+    }
+    function hexagon(x, y, r, i) {
+        const p = [];
+        for (let j = 0; j < 6; j++) { const a = (-90 + 60 * j) * Math.PI / 180; p.push([x + r * Math.cos(a), y + r * Math.sin(a)]); }
+        return `<polygon points="${pts(p)}" style="--i:${i}"/>`;
+    }
+
+    function circuit(F) {
+        const {C, cx, cy, k, maxy, minx, miny} = F, P = pts(C);
+        let bars = '', traces = '';
+        for (let i = 0; i < 6; i++) {                                  // bright bars along each side, the corners left as brackets
+            const a = lerp(C[i], C[(i + 1) % 6], 0.2), b = lerp(C[i], C[(i + 1) % 6], 0.8);
+            const l = `x1="${f1(a[0])}" y1="${f1(a[1])}" x2="${f1(b[0])}" y2="${f1(b[1])}"`;
+            bars += `<line class="lf-b0" ${l} stroke-width="${f1(64 * k)}"/><line class="lf-b1" ${l} stroke-width="${f1(42 * k)}"/><line class="lf-b2" ${l} stroke-width="${f1(24 * k)}"/><line class="lf-b3" ${l} stroke-width="${f1(9 * k)}"/>`;
+        }
+        for (const i of [1, 2, 4, 5]) {                                // a trace leaving each side corner, ending in a node
+            const v = C[i], dx = v[0] - cx, dy = v[1] - cy, ln = Math.hypot(dx, dy);
+            const a = [v[0] + dx / ln * 10 * k, v[1] + dy / ln * 10 * k], b = [v[0] + dx / ln * 64 * k, v[1] + dy / ln * 64 * k];
+            traces += `<line class="lf-trace" x1="${f1(a[0])}" y1="${f1(a[1])}" x2="${f1(b[0])}" y2="${f1(b[1])}" stroke-width="${f1(2.4 * k)}"/><circle class="lf-node" cx="${f1(b[0])}" cy="${f1(b[1])}" r="${f1(5.5 * k)}" style="--i:${i}"/>`;
+        }
+        const H = [[-405, -14, 34], [-448, 78, 47], [-402, 160, 29], [402, -78, 34], [398, 62, 47], [380, 150, 22]]
+            .map(([dx, dy, r]) => [cx + dx * k, cy + dy * k, r * k]);
+        let deco = '';
+        for (const [a, b] of [[0, 1], [1, 2], [3, 4], [4, 5]]) {
+            deco += `<line class="lf-link" x1="${f1(H[a][0])}" y1="${f1(H[a][1] + H[a][2])}" x2="${f1(H[b][0])}" y2="${f1(H[b][1] - H[b][2])}" stroke-width="${f1(2 * k)}"/>`;
+        }
+        H.forEach((h, i) => { deco += hexagon(h[0], h[1], h[2], i); });
+        return `<g class="lf-ring"><polygon class="lf-under" points="${P}" stroke-width="${f1(27 * k)}"/>${bars}`
+            + `<polygon class="lf-hair" points="${P}" stroke-width="${f1(2.6 * k)}"/>`
+            + `<polygon class="lf-inner" points="${pts(inset(C, 20 * k))}" stroke-width="${f1(1.6 * k)}"/>`
+            + `<polygon class="lf-run" pathLength="100" points="${P}" stroke-width="${f1(7 * k)}"/>`
+            + `<polygon class="lf-run lf-run2" pathLength="100" points="${P}" stroke-width="${f1(5 * k)}"/></g>`
+            + `<g class="lf-deco" stroke-width="${f1(2 * k)}">${traces}${deco}</g>`
+            + `<g class="lf-sparks">${spark(cx, miny - 10 * k, 46 * k, 0)}${spark(cx, maxy + 12 * k, 46 * k, 1)}</g>`;
+    }
+
+    // the bezel of a hexagon-cut gemstone: two rows of facets (a corner facet at each corner, two along each side, in each
+    // row), lit from the top left, so the light and dark alternate like the crown of a cut stone
+    function luxury(F) {
+        const {C, k} = F;
+        const rings = [inset(C, 11 * k), inset(C, -17 * k), inset(C, -46 * k)], a = 0.17, LIGHT = -2.35;
+        const shade = b => {
+            const t = Math.pow(Math.max(0, Math.min(1, b)), 1.25), lo = [30, 36, 52], hi = [255, 255, 255];
+            return `rgb(${lo.map((v, j) => Math.round(v + (hi[j] - v) * t)).join(',')})`;
+        };
+        const facets = [];
+        for (let row = 0; row < 2; row++) {
+            const A = rings[row], B = rings[row + 1];
+            const pa = (i, t) => lerp(A[i], A[(i + 1) % 6], t), pb = (i, t) => lerp(B[i], B[(i + 1) % 6], t);
+            const bright = i => {                                      // how much side i faces the light
+                const m1 = lerp(A[i], A[(i + 1) % 6], 0.5), m2 = lerp(B[i], B[(i + 1) % 6], 0.5);
+                return 0.5 + 0.5 * Math.cos(Math.atan2(m2[1] - m1[1], m2[0] - m1[0]) - LIGHT);
+            };
+            const lift = row ? 0.16 : -0.1;                            // the outer row catches more light than the inner
+            for (let i = 0; i < 6; i++) {
+                const j = (i + 1) % 6, bi = bright(i), bj = bright(j);
+                facets.push([[pa(i, a), pa(i, 0.5), pb(i, 0.5), pb(i, a)], bi + lift]);
+                facets.push([[pa(i, 0.5), pa(i, 1 - a), pb(i, 1 - a), pb(i, 0.5)], bi * 0.62 + lift - 0.04]);
+                facets.push([[pa(i, 1 - a), pb(i, 1 - a), B[j], pb(j, a), pa(j, a), A[j]], (bi + bj) / 2 * 0.8 + lift + (row ? 0.08 : -0.06)]);
+            }
+        }
+        const HUES = [210, 28, 310, 160, 50, 265];
+        let body = '', flash = '';
+        facets.forEach(([p, b], n) => {
+            body += `<polygon class="lf-facet" points="${pts(p)}" fill="${shade(b)}"/>`;
+            flash += `<polygon class="lf-fl lf-fc" points="${pts(p)}" fill="hsl(${HUES[n % 6]},100%,62%)" style="--i:${n}"/>`
+                  + `<polygon class="lf-fl" points="${pts(p)}" fill="#fff" style="--i:${n}"/>`;
+        });
+        const Out = rings[2];
+        return `<g class="lf-bezel">${body}<polygon class="lf-edge" points="${pts(rings[0])}" stroke-width="${f1(1.8 * k)}"/>`
+            + `<polygon class="lf-edge lf-edge2" points="${pts(Out)}" stroke-width="${f1(2.4 * k)}"/>${flash}</g>`
+            + `<g class="lf-sparks">${spark(Out[0][0], Out[0][1], 44 * k, 0, 'lf-spark lf-gem')}${spark(Out[3][0], Out[3][1], 36 * k, 1, 'lf-spark lf-gem')}`
+            + `${spark(Out[1][0], Out[1][1], 28 * k, 2, 'lf-spark lf-gem')}${spark(Out[5][0], Out[5][1], 24 * k, 3, 'lf-spark lf-gem')}</g>`;
+    }
+
+    // Christmas: an ice-crystal hexagon with snowflake arms at five corners, and a Santa hat sitting on the top corner
+    function christmas(F) {
+        const {C, cx, cy, k} = F, P = pts(C);
+        let arms = '';
+        for (const i of [1, 2, 3, 4, 5]) {
+            const v = C[i], dx = v[0] - cx, dy = v[1] - cy, ln = Math.hypot(dx, dy), ux = dx / ln, uy = dy / ln, nx = -uy, ny = ux;
+            const at = d => [v[0] + ux * d * k, v[1] + uy * d * k];
+            const a = at(12), e = at(86);
+            let d = `M${f1(a[0])},${f1(a[1])} L${f1(e[0])},${f1(e[1])}`;
+            for (const [t, L] of [[44, 22], [66, 15]]) {                                  // two pairs of side branches
+                const m = at(t);
+                for (const s of [-1, 1]) d += ` M${f1(m[0])},${f1(m[1])} L${f1(m[0] + (ux * 0.55 + nx * s * 0.83) * L * k)},${f1(m[1] + (uy * 0.55 + ny * s * 0.83) * L * k)}`;
+            }
+            arms += `<path class="lf-arm" d="${d}" stroke-width="${f1(3.4 * k)}"/><circle class="lf-tip" cx="${f1(e[0])}" cy="${f1(e[1])}" r="${f1(5.5 * k)}" style="--i:${i}"/>`;
+        }
+        const hx = cx - 4 * k, hy = F.miny + 34 * k;
+        const hat = `<g transform="translate(${f1(hx)} ${f1(hy)}) rotate(-9) scale(${f1(k * 1.02 * 100) / 100})">`
+            + `<path d="M-112,2 C-108,-62 -70,-132 -8,-170 C32,-194 76,-184 90,-150 C44,-130 44,-90 112,2Z" fill="#d93a35"/>`
+            + `<path d="M-112,2 C-108,-62 -70,-132 -8,-170 C-40,-110 -70,-50 -76,2Z" fill="#ef5a52" opacity="0.55"/>`
+            + `<path d="M112,2 C44,-90 44,-130 90,-150 C108,-100 112,-40 112,2Z" fill="#a82420" opacity="0.7"/>`
+            + `<rect x="-128" y="-20" width="256" height="44" rx="22" fill="#f7fbff"/><rect x="-128" y="6" width="256" height="18" rx="9" fill="#d5e3f2" opacity="0.8"/>`
+            + `<circle cx="94" cy="-148" r="27" fill="#f7fbff"/><circle cx="98" cy="-142" r="19" fill="#d5e3f2" opacity="0.7"/></g>`;
+        return `<g class="lf-ring"><polygon class="lf-iceglow" points="${P}" stroke-width="${f1(46 * k)}"/><polygon class="lf-ice" points="${P}" stroke-width="${f1(27 * k)}"/>`
+            + `<polygon class="lf-icehair" points="${P}" stroke-width="${f1(3 * k)}"/></g>`
+            + `<g class="lf-deco">${arms}</g><g class="lf-hat">${hat}</g>`;
+    }
+
+    // New Year: a double gold hexagon (a bold band over the painted rim, a thin line outside it), sparkles at the corners
+    function newyear(F) {
+        const {C, k} = F, P = pts(C), Out = inset(C, -30 * k);
+        return `<g class="lf-ring"><polygon class="lf-under2" points="${P}" stroke-width="${f1(27 * k)}"/><polygon class="lf-gold" points="${P}" stroke-width="${f1(17 * k)}"/>`
+            + `<polygon class="lf-goldhair" points="${pts(Out)}" stroke-width="${f1(3 * k)}"/><polygon class="lf-goldhair lf-goldhair2" points="${pts(inset(C, 22 * k))}" stroke-width="${f1(2 * k)}"/>`
+            + `<polygon class="lf-run lf-grun" pathLength="100" points="${P}" stroke-width="${f1(8 * k)}"/></g>`
+            + `<g class="lf-sparks">${spark(Out[0][0], Out[0][1], 40 * k, 0, 'lf-spark lf-ny')}${spark(Out[1][0], Out[1][1], 30 * k, 1, 'lf-spark lf-ny')}${spark(Out[3][0], Out[3][1], 36 * k, 2, 'lf-spark lf-ny')}${spark(Out[5][0], Out[5][1], 28 * k, 3, 'lf-spark lf-ny')}</g>`;
+    }
+
+    // the whole overlay for one logo: both themes' drawings (the CSS shows the one that matches the theme), the horn(s) cut out
+    function markup(kind) {
+        const F = shape(kind), id = 'lfm' + (++uid);
+        const holes = F.g.horns.map(h => `<path d="M${h.map(q => q.join(',')).join(' L')} Z" fill="#000"/>`).join('');
+        const mask = `<mask id="${id}" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><rect width="1024" height="1024" fill="#fff"/>${holes}</mask>`;
+        const wrap = (cls, inner) => {                                 // the ring is masked; decorations and sparkles are not
+            const split = inner.indexOf('<g class="lf-deco"') >= 0 ? inner.indexOf('<g class="lf-deco"') : (inner.indexOf('<g class="lf-sparks"'));
+            return `<g class="${cls}"><g mask="url(#${id})">${inner.slice(0, split)}</g>${inner.slice(split)}</g>`;
+        };
+        return `<svg class="logo-fx" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false"><defs>${mask}</defs>`
+            + wrap('lf-circuit', circuit(F)) + wrap('lf-luxury', luxury(F)) + wrap('lf-christmas', christmas(F)) + wrap('lf-newyear', newyear(F)) + '</svg>';
+    }
+
+    function apply(el, kind) {
+        if (!el) return;
+        const old = el.querySelector(':scope > .logo-fx');
+        if (old) old.remove();
+        el.insertAdjacentHTML('beforeend', markup(kind));
+    }
+    function init() {
+        document.querySelectorAll('.hero-emblem, .brand-emblem').forEach(el => apply(el, el.dataset.logo || 'main'));
+    }
+    return {markup, apply, init, shape, inset, LOGO_GEO};
+})();
+// ---- LOGO-FX-END ---------------------------------------------------------------------------------------------------
+
+// ---- SEASON-FX-BEGIN: the seasonal themes' moving scenery (plan V7 C5) --------------------------------------------------
+// Christmas: snow falling in front of a night sky (two sizes of flakes and a few big crystals), a strip of decorated trees,
+// snowmen and gifts above the message box, pine garlands with lights in the top corners. New Year: fireworks that launch from
+// the bottom and burst at random places in the chat area, every second or two, then fade. The scenery is drawn here (the
+// strip and garlands as SVG, the snow and fireworks on a canvas); the page's CSS (themes.css) shows it for the right theme.
+// Nothing runs for other themes, hidden tabs or when the system asks for reduced motion (the strip and garlands then stay
+// still, and snow and fireworks do not draw).
+const SeasonFx = (() => {
+    const TAU = Math.PI * 2;
+    const reduce = typeof MotionPref !== 'undefined' ? MotionPref : (window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null);
+    const rng = seed => { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); };
+    const f1 = n => Math.round(n * 10) / 10;
+    const LIGHTS = ['#ff4a3d', '#ffd25a', '#5ab8ff', '#ff8fd0', '#fff4c8', '#7dffb0'];
+
+    // ---- Christmas scenery as SVG -------------------------------------------------------------------------------------
+    function star(x, y, R, r) {
+        let d = '';
+        for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, q = i % 2 ? r : R; d += (i ? 'L' : 'M') + f1(x + q * Math.cos(a)) + ',' + f1(y + q * Math.sin(a)); }
+        return d + 'Z';
+    }
+    function tree(x, base, h, id, rnd) {
+        const w = h * 0.62, tiers = [[0, 0.46, 0.26], [0.2, 0.7, 0.38], [0.42, 0.9, 0.5]];       // top, bottom (as a share of h), half-width (share of w)
+        const greens = ['#143f31', '#1a5340', '#216149'];
+        let g = `<g class="v-tree">`, lights = '';
+        g += `<rect x="${f1(x - w * 0.06)}" y="${f1(base - h * 0.12)}" width="${f1(w * 0.12)}" height="${f1(h * 0.12)}" fill="#4a2f1f"/>`;
+        tiers.forEach(([t0, t1, hw], i) => {
+            const ya = base - h * (1 - t0), yb = base - h * (1 - t1 - 0.0) - 0, half = w * hw, yBase = base - h * 0.1 - h * (0.9 - t1 * 0.9) * 0;
+            const top = base - h + h * 0.9 * t0, bot = base - h + h * 0.9 * t1 + h * 0.1 * (i / 2);
+            g += `<polygon points="${f1(x)},${f1(top)} ${f1(x - half)},${f1(bot)} ${f1(x + half)},${f1(bot)}" fill="${greens[i]}"/>`;
+            const y35 = top + (bot - top) * 0.34, hx = half * 0.34;                         // snow on the shoulders of each tier
+            g += `<polygon points="${f1(x)},${f1(top - 1)} ${f1(x - hx)},${f1(y35)} ${f1(x - hx * 0.5)},${f1(y35 - h * 0.018)} ${f1(x)},${f1(y35 + h * 0.012)} ${f1(x + hx * 0.5)},${f1(y35 - h * 0.018)} ${f1(x + hx)},${f1(y35)}" fill="#f3f8ff"/>`;
+            const n = 3 + i * 2;                                                              // lights along a garland across the tier
+            for (let k = 0; k < n; k++) {
+                const t = (k + 0.5) / n, lx = x - half * 0.78 + half * 1.56 * t, ly = bot - (bot - top) * 0.2 - Math.abs(t - 0.5) * 0 + Math.sin(t * Math.PI) * (bot - top) * 0.1;
+                lights += `<circle class="v-lt" cx="${f1(lx)}" cy="${f1(ly)}" r="${f1(3 + h * 0.012)}" fill="${LIGHTS[(k + i + id) % LIGHTS.length]}" style="--i:${(id * 5 + i * 3 + k) % 11}"/>`;
+            }
+        });
+        return g + lights + `<path class="v-star" d="${star(x, base - h - 4, h * 0.075, h * 0.032)}" fill="#ffd86a"/></g>`;
+    }
+    function snowman(x, base, r, i, hat) {
+        const y1 = base - r, y2 = base - r * 1.9 - r * 0.7 * 0.55, r2 = r * 0.72, y3 = y2 - r2 - r * 0.52 * 0.6, r3 = r * 0.52;
+        const ball = (cx, cy, rr) => `<circle cx="${f1(cx)}" cy="${f1(cy)}" r="${f1(rr)}" fill="#f4f8ff"/><circle cx="${f1(cx + rr * 0.14)}" cy="${f1(cy + rr * 0.12)}" r="${f1(rr * 0.86)}" fill="rgba(150,175,215,0.28)"/>`;
+        let s = `<g class="v-man" style="--i:${i}">`;
+        s += `<path d="M${f1(x - r2 * 0.9)},${f1(y2)} L${f1(x - r * 1.5)},${f1(y2 - r * 0.55)} M${f1(x + r2 * 0.9)},${f1(y2)} L${f1(x + r * 1.5)},${f1(y2 - r * 0.7)}" stroke="#5b3a24" stroke-width="${f1(r * 0.07)}" stroke-linecap="round" fill="none"/>`;
+        s += ball(x, y1, r) + ball(x, y2, r2) + ball(x, y3, r3);
+        s += `<circle cx="${f1(x - r3 * 0.35)}" cy="${f1(y3 - r3 * 0.12)}" r="${f1(r3 * 0.09)}" fill="#1b2230"/><circle cx="${f1(x + r3 * 0.35)}" cy="${f1(y3 - r3 * 0.12)}" r="${f1(r3 * 0.09)}" fill="#1b2230"/>`;
+        s += `<polygon points="${f1(x)},${f1(y3 + r3 * 0.05)} ${f1(x + r3 * 0.85)},${f1(y3 + r3 * 0.2)} ${f1(x)},${f1(y3 + r3 * 0.3)}" fill="#ff8a2a"/>`;
+        for (let k = 0; k < 3; k++) s += `<circle cx="${f1(x)}" cy="${f1(y2 - r2 * 0.1 + k * r2 * 0.42)}" r="${f1(r * 0.07)}" fill="#1b2230"/>`;
+        s += `<rect x="${f1(x - r3 * 1.05)}" y="${f1(y3 + r3 * 0.78)}" width="${f1(r3 * 2.1)}" height="${f1(r3 * 0.34)}" rx="${f1(r3 * 0.15)}" fill="#d8352f"/><rect x="${f1(x + r3 * 0.3)}" y="${f1(y3 + r3 * 0.9)}" width="${f1(r3 * 0.34)}" height="${f1(r3 * 0.9)}" rx="${f1(r3 * 0.12)}" fill="#c12a26"/>`;
+        if (hat) s += `<rect x="${f1(x - r3 * 0.62)}" y="${f1(y3 - r3 * 1.55)}" width="${f1(r3 * 1.24)}" height="${f1(r3 * 1.05)}" fill="#1b2230"/><rect x="${f1(x - r3 * 0.95)}" y="${f1(y3 - r3 * 0.55)}" width="${f1(r3 * 1.9)}" height="${f1(r3 * 0.2)}" rx="${f1(r3 * 0.08)}" fill="#1b2230"/><rect x="${f1(x - r3 * 0.62)}" y="${f1(y3 - r3 * 0.85)}" width="${f1(r3 * 1.24)}" height="${f1(r3 * 0.2)}" fill="#d8352f"/>`;
+        else s += `<path d="M${f1(x - r3 * 0.95)},${f1(y3 - r3 * 0.3)} Q${f1(x)},${f1(y3 - r3 * 2.1)} ${f1(x + r3 * 0.95)},${f1(y3 - r3 * 0.3)} Z" fill="#d8352f"/><rect x="${f1(x - r3 * 1.0)}" y="${f1(y3 - r3 * 0.45)}" width="${f1(r3 * 2.0)}" height="${f1(r3 * 0.3)}" rx="${f1(r3 * 0.14)}" fill="#f7fbff"/><circle cx="${f1(x)}" cy="${f1(y3 - r3 * 1.45)}" r="${f1(r3 * 0.2)}" fill="#f7fbff"/>`;
+        return s + '</g>';
+    }
+    function gift(x, base, s, c1, c2) {
+        return `<g class="v-gift"><rect x="${f1(x)}" y="${f1(base - s)}" width="${f1(s)}" height="${f1(s)}" rx="2" fill="${c1}"/><rect x="${f1(x + s * 0.42)}" y="${f1(base - s)}" width="${f1(s * 0.16)}" height="${f1(s)}" fill="${c2}"/><rect x="${f1(x)}" y="${f1(base - s * 0.58)}" width="${f1(s)}" height="${f1(s * 0.16)}" fill="${c2}"/><path d="M${f1(x + s * 0.5)},${f1(base - s)} q${f1(-s * 0.3)},${f1(-s * 0.34)} ${f1(-s * 0.32)},${f1(-s * 0.08)} q${f1(s * 0.3)},${f1(s * 0.08)} ${f1(s * 0.32)},${f1(s * 0.08)} q${f1(s * 0.02)},${f1(-s * 0.4)} ${f1(s * 0.32)},${f1(-s * 0.08)} q${f1(-s * 0.04)},${f1(s * 0.1)} ${f1(-s * 0.32)},${f1(s * 0.08)} z" fill="${c2}"/></g>`;
+    }
+    function village() {
+        const rnd = rng(7), G = 236;
+        let back = '', fore = '';
+        for (let x = 20; x < 1600; x += 34 + rnd() * 40) {                                    // far pines, dark blue, no lights
+            const h = 40 + rnd() * 52;
+            back += `<polygon points="${f1(x)},${f1(G - h - 8)} ${f1(x - h * 0.22)},${f1(G - 8)} ${f1(x + h * 0.22)},${f1(G - 8)}" fill="#0b1f35"/>`;
+        }
+        fore += tree(70, G, 214, 1, rnd) + snowman(168, G, 31, 0, true) + tree(262, G, 150, 2, rnd) + gift(322, G, 24, '#d8352f', '#ffd25a') + gift(350, G, 17, '#2f8f6a', '#f7fbff')
+            + snowman(404, G, 21, 1, false) + tree(462, G, 108, 3, rnd);
+        fore += tree(1534, G, 220, 4, rnd) + snowman(1436, G, 33, 2, false) + tree(1340, G, 160, 5, rnd) + gift(1280, G, 22, '#3a7bd8', '#f7fbff') + gift(1304, G, 15, '#d8352f', '#ffd25a')
+            + snowman(1196, G, 22, 3, true) + tree(1138, G, 112, 6, rnd);
+        fore += tree(640, G, 72, 7, rnd) + tree(960, G, 78, 8, rnd) + gift(790, G, 16, '#d8352f', '#ffd25a') + tree(1064, G, 54, 9, rnd) + tree(540, G, 56, 10, rnd);
+        const hills = `<path d="M0,${G + 10} L0,${G - 14} Q200,${G - 34} 420,${G - 12} T820,${G - 10} T1220,${G - 14} T1600,${G - 16} L1600,${G + 24} L0,${G + 24} Z" fill="#c9daf0"/>`
+            + `<path d="M0,${G + 24} L0,${G - 2} Q260,${G - 20} 560,${G - 2} T1120,${G - 4} T1600,${G - 2} L1600,${G + 24} Z" fill="#f4f9ff"/>`;
+        return `<svg class="v-svg" viewBox="0 0 1600 260" preserveAspectRatio="xMidYMax slice" aria-hidden="true" focusable="false">${back}${hills}${fore}</svg>`;
+    }
+    // a pine bough hanging in a top corner (the other corner is the same, mirrored), with holly, berries and a string of lights
+    function garland() {
+        const rnd = rng(19);
+        let s = '', p = t => [-10 + 380 * t, 18 + 26 * Math.sin(t * Math.PI * 0.92) + 14 * t];
+        for (let t = 0; t < 1; t += 0.011) {
+            const [x, y] = p(t), [x2, y2] = p(t + 0.01), a = Math.atan2(y2 - y, x2 - x), L = (22 + rnd() * 10) * (1 - t * 0.55);
+            for (const sgn of [-1, 1]) {
+                const b = a + sgn * (0.75 + rnd() * 0.25);
+                s += `<line x1="${f1(x)}" y1="${f1(y)}" x2="${f1(x + L * Math.cos(b))}" y2="${f1(y + L * Math.sin(b))}" stroke="${rnd() > 0.5 ? '#1b5a40' : '#124432'}" stroke-width="2.6" stroke-linecap="round"/>`;
+            }
+        }
+        s += `<path d="M-10,18 ${Array.from({length: 24}, (_, i) => { const [x, y] = p((i + 1) / 24); return 'L' + f1(x) + ',' + f1(y); }).join(' ')}" fill="none" stroke="#10382a" stroke-width="4"/>`;
+        for (const t of [0.1, 0.5, 0.86]) {                                                    // holly: two leaves and three berries
+            const [x, y] = p(t);
+            for (const [da, c] of [[-0.9, '#1f7a4f'], [0.9, '#17613f']]) {
+                s += `<path d="M${f1(x)},${f1(y)} q${f1(Math.cos(da) * 18)},${f1(Math.sin(da) * 18 - 12)} ${f1(Math.cos(da) * 36)},${f1(Math.sin(da) * 30)} q${f1(-14)},${f1(10)} ${f1(-Math.cos(da) * 36)},${f1(-Math.sin(da) * 30)}z" fill="${c}"/>`;
+            }
+            for (const [dx, dy] of [[-5, 4], [5, 5], [0, 11]]) s += `<circle cx="${f1(x + dx)}" cy="${f1(y + dy)}" r="5" fill="#e0382f"/><circle cx="${f1(x + dx - 1.5)}" cy="${f1(y + dy - 1.8)}" r="1.5" fill="#ffd7cf"/>`;
+        }
+        s += `<ellipse cx="${f1(p(0.3)[0])}" cy="${f1(p(0.3)[1] + 10)}" rx="9" ry="13" fill="#6b4328"/><ellipse cx="${f1(p(0.72)[0])}" cy="${f1(p(0.72)[1] + 9)}" rx="8" ry="12" fill="#6b4328"/>`;
+        for (let k = 0; k < 11; k++) {                                                         // the string of lights hangs below the bough
+            const t = (k + 0.7) / 11.6, [x, y] = p(t), sag = Math.sin(t * Math.PI) * 6 + 20 + (k % 2) * 7;
+            s += `<circle class="v-lt" cx="${f1(x)}" cy="${f1(y + sag)}" r="4.6" fill="${LIGHTS[k % LIGHTS.length]}" style="--i:${k}"/>`;
+        }
+        return `<svg class="g-svg" viewBox="0 0 400 120" aria-hidden="true" focusable="false">${s}</svg>`;
+    }
+
+    // ---- the canvas scenes --------------------------------------------------------------------------------------------
+    function snowScene() {
+        let flakes = [], crystals = [], W = 0, H = 0;
+        const rnd = rng(3);
+        const fill = (w, h) => {
+            W = w; H = h;
+            const n = Math.max(50, Math.min(210, Math.round(w * h / 6500)));
+            flakes = Array.from({length: n}, () => { const d = rnd(); return {x: rnd() * w, y: rnd() * h, r: 0.8 + d * 2.4, vy: 14 + d * 40, sw: 6 + rnd() * 16, ph: rnd() * TAU, a: 0.35 + d * 0.55}; });
+            crystals = Array.from({length: 7}, () => ({x: rnd() * w, y: rnd() * h, r: 7 + rnd() * 9, vy: 9 + rnd() * 9, ph: rnd() * TAU, rot: rnd() * TAU, spin: (rnd() - 0.5) * 0.5, a: 0.35 + rnd() * 0.3}));
+        };
+        return {
+            resize: fill,
+            step(dt, t) {
+                for (const f of flakes) { f.y += f.vy * dt; f.x += Math.sin(t * 0.7 + f.ph) * f.sw * dt + 4 * dt; if (f.y > H + 4) { f.y = -4; f.x = rnd() * W; } if (f.x > W + 4) f.x = -4; }
+                for (const c of crystals) { c.y += c.vy * dt; c.x += Math.sin(t * 0.4 + c.ph) * 10 * dt; c.rot += c.spin * dt; if (c.y > H + 20) { c.y = -20; c.x = rnd() * W; } }
+            },
+            draw(c, dim) {
+                c.clearRect(0, 0, W, H);
+                for (const f of flakes) { c.fillStyle = `rgba(255,255,255,${(f.a * dim).toFixed(3)})`; c.beginPath(); c.arc(f.x, f.y, f.r, 0, TAU); c.fill(); }
+                c.lineCap = 'round';
+                for (const k of crystals) {
+                    c.save(); c.translate(k.x, k.y); c.rotate(k.rot); c.strokeStyle = `rgba(214,236,255,${(k.a * dim).toFixed(3)})`; c.lineWidth = 1.2;
+                    c.beginPath();
+                    for (let i = 0; i < 6; i++) {
+                        c.save(); c.rotate(i * Math.PI / 3);
+                        c.moveTo(0, 0); c.lineTo(k.r, 0); c.moveTo(k.r * 0.55, 0); c.lineTo(k.r * 0.8, k.r * 0.28); c.moveTo(k.r * 0.55, 0); c.lineTo(k.r * 0.8, -k.r * 0.28);
+                        c.restore();
+                    }
+                    c.stroke(); c.restore();
+                }
+            },
+        };
+    }
+
+    const PALETTES = [['#ffd36b', '#ffb84a', '#fff1c2'], ['#ffd36b', '#ffe9a8', '#ffffff'], ['#b48cff', '#d9c2ff', '#ffffff'], ['#5fe3e0', '#a8f5f2', '#ffffff'], ['#ff8fb0', '#ffc4d6', '#ffffff'], ['#ffd36b', '#ff9f43', '#ffe3a8']];
+    function fireScene() {
+        let W = 0, H = 0, t = 0, next = 0.6, rockets = [], parts = [], sparks = [], bursts = 0;
+        const rnd = rng(Date.now() & 0xffff);
+        const pick = a => a[Math.floor(rnd() * a.length)];
+        function burst(x, y) {
+            bursts++;
+            const pal = pick(PALETTES), type = pick(['peony', 'peony', 'ring', 'willow']), n = type === 'ring' ? 70 : 80 + Math.floor(rnd() * 50);
+            const sp = Math.min(W, H) * (0.34 + rnd() * 0.18);
+            for (let i = 0; i < n; i++) {
+                const a = type === 'ring' ? i / n * TAU : rnd() * TAU, v = type === 'ring' ? sp : sp * (0.3 + rnd() * 0.7);
+                parts.push({x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, age: 0, life: (type === 'willow' ? 2.2 : 1.5) + rnd() * 0.7, col: pick(pal), g: type === 'willow' ? 70 : 38, tr: [], w: 1.2 + rnd() * 0.9});
+            }
+            if (parts.length > 900) parts.splice(0, parts.length - 900);
+        }
+        return {
+            stats() { return {bursts, parts: parts.length}; },
+            resize(w, h) { W = w; H = h; sparks = Array.from({length: 26}, () => ({x: rnd() * w, y: rnd() * h, vy: -6 - rnd() * 10, ph: rnd() * TAU, r: 0.7 + rnd() * 1.1})); },
+            step(dt, _t, calm) {
+                t += dt;
+                if (t >= next) {                                                                    // a rocket, then a burst somewhere in the chat area
+                    const tx = W * (0.08 + rnd() * 0.84), ty = H * (0.1 + rnd() * 0.5);
+                    rockets.push({x0: tx + (rnd() - 0.5) * 60, y0: H + 10, x1: tx, y1: ty, age: 0, dur: 0.6 + rnd() * 0.3, tr: []});
+                    next = t + (calm ? 2.6 + rnd() * 2.4 : 0.9 + rnd() * 1.5);
+                }
+                for (const r of rockets) {
+                    r.age += dt; const k = Math.min(1, r.age / r.dur), e = 1 - (1 - k) * (1 - k);
+                    r.x = r.x0 + (r.x1 - r.x0) * e; r.y = r.y0 + (r.y1 - r.y0) * e; r.tr.push([r.x, r.y]); if (r.tr.length > 9) r.tr.shift();
+                    if (k >= 1) { burst(r.x, r.y); r.done = true; }
+                }
+                rockets = rockets.filter(r => !r.done);
+                for (const p of parts) {
+                    const drag = Math.pow(0.1, dt);                                                       // the burst slows quickly, then the sparks drift down
+                    p.age += dt; p.vx *= drag; p.vy = p.vy * drag + p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+                    p.tr.push([p.x, p.y]); if (p.tr.length > 4) p.tr.shift();
+                }
+                parts = parts.filter(p => p.age < p.life);
+                for (const s of sparks) { s.y += s.vy * dt; if (s.y < -4) { s.y = H + 4; s.x = rnd() * W; } }
+            },
+            draw(c, dim, tt) {
+                c.clearRect(0, 0, W, H);
+                c.globalCompositeOperation = 'lighter'; c.lineCap = 'round';
+                for (const s of sparks) { c.fillStyle = `rgba(255,222,150,${(0.25 + 0.25 * Math.sin(tt * 1.6 + s.ph)) * dim})`; c.beginPath(); c.arc(s.x, s.y, s.r, 0, TAU); c.fill(); }
+                for (const r of rockets) {
+                    c.strokeStyle = `rgba(255,236,190,${0.8 * dim})`; c.lineWidth = 2; c.beginPath();
+                    r.tr.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.stroke();
+                }
+                for (const p of parts) {
+                    const a = Math.pow(1 - p.age / p.life, 1.3) * dim;
+                    c.strokeStyle = p.col; c.fillStyle = p.col; c.globalAlpha = Math.max(0, a); c.lineWidth = p.w; c.beginPath();
+                    p.tr.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.stroke();
+                    c.beginPath(); c.arc(p.x, p.y, p.w * 1.15, 0, TAU); c.fill();                      // the bright head of each spark
+                }
+                c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+            },
+        };
+    }
+
+    // ---- running a scene ----------------------------------------------------------------------------------------------
+    let host = null, canvas = null, ctx = null, scene = null, raf = 0, last = 0, running = false, ro = null, built = false;
+    let w = 0, h = 0, dpr = 1, clock = 0, kind = '';
+
+    function resize() {
+        if (!canvas || !host) return;
+        const r = host.getBoundingClientRect();
+        dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        if (r.width * r.height * dpr * dpr > 2.4e6) dpr = Math.sqrt(2.4e6 / Math.max(1, r.width * r.height));
+        w = Math.max(2, Math.round(r.width)); h = Math.max(2, Math.round(r.height));
+        canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        scene.resize(w, h);
+    }
+    function loop(now) {
+        raf = 0;
+        if (!running) return;
+        if (reduce && reduce.skip && reduce.skip(now, 'l0')) { raf = requestAnimationFrame(loop); return; }   // Calm (Appearance > Animations)
+        if (now - last >= 33) {
+            const dt = Math.min(0.1, (now - last) / 1000); last = now; clock += dt;
+            const stage = host.closest('.chat-stage'), empty = !stage || stage.classList.contains('is-empty');
+            scene.step(dt, clock, !empty);
+            scene.draw(ctx, empty ? 1 : 0.55, clock);
+        }
+        raf = requestAnimationFrame(loop);
+    }
+    function onVisible() {
+        if (document.hidden) { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
+        else if (running && !raf) { last = performance.now(); raf = requestAnimationFrame(loop); }
+    }
+    function build() {                                                                         // the still scenery, once
+        if (built) return;
+        const v = document.querySelector('.fx-village'), g = document.querySelector('.fx-garland');
+        if (v) v.innerHTML = village();
+        if (g) g.innerHTML = '<div class="g-left">' + garland() + '</div><div class="g-right">' + garland() + '</div>';
+        built = true;
+    }
+    function start(which) {
+        if (running && kind === which) return;
+        stop();
+        if (which === 'christmas') build();
+        if (reduce && reduce.matches) return;
+        host = document.querySelector(which === 'christmas' ? '.fx-snow' : '.fx-fire');
+        if (!host) return;
+        scene = which === 'christmas' ? snowScene() : fireScene();
+        canvas = document.createElement('canvas'); canvas.setAttribute('aria-hidden', 'true');
+        ctx = canvas.getContext('2d'); if (!ctx) { canvas = null; return; }
+        host.appendChild(canvas);
+        kind = which; running = true; clock = Math.random() * 50; last = performance.now();
+        resize();
+        if (window.ResizeObserver) { ro = new ResizeObserver(resize); ro.observe(host); }
+        document.addEventListener('visibilitychange', onVisible);
+        raf = requestAnimationFrame(loop);
+    }
+    function stop() {
+        running = false; kind = '';
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        if (ro) { ro.disconnect(); ro = null; }
+        document.removeEventListener('visibilitychange', onVisible);
+        if (canvas) canvas.remove();
+        canvas = ctx = scene = null;
+    }
+    function sync(theme) {
+        if (theme === 'christmas' || theme === 'newyear') start(theme === 'christmas' ? 'christmas' : 'newyear'); else stop();
+    }
+    if (reduce && reduce.addEventListener) reduce.addEventListener('change', () => sync(document.documentElement.getAttribute('data-theme')));
+    return {sync, village, garland, snowScene, fireScene, rng};
+})();
+// ---- SEASON-FX-END ------------------------------------------------------------------------------------------------------
+
+// ---- OIL-RINGS-BEGIN: the Oilslick theme's oil-spill rings around the logo frame (plan V7 C5) ------------------------------
+// A real oil spill is nested bands of thin-film colour (violet, blue, green, yellow, orange, magenta, then the cycle again,
+// fading to grey and brown at the edge), uneven, brighter on one side of each band, like crescents. This draws that around the
+// logo's hexagon: bands that follow the hexagon's outline (rounded more and more with distance), wobble a little, are lit more
+// strongly on a side that slowly turns, and move outward, new ones appearing at the frame as old ones fade. The radius is small.
+// Nothing runs for other themes or hidden tabs; with reduced motion one still picture is drawn.
+const OilRings = (() => {
+    const TAU = Math.PI * 2;
+    const PAL = [[106, 63, 176], [63, 134, 224], [53, 181, 138], [169, 200, 74], [217, 164, 65], [200, 80, 126], [138, 70, 184], [63, 160, 216], [70, 183, 154]];
+    const EDGE = [138, 122, 96];                                  // the brown-grey of the outer edge of a spill
+    const SAMPLES = 96, SPEED = 0.16;                             // points per ring; rings per second
+    const MARGIN = 0.45;                                          // the canvas reaches this far past the logo box on every side
+    let items = [], raf = 0, last = 0, clock = 0, running = false;
+    const reduce = typeof MotionPref !== 'undefined' ? MotionPref : (window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null);
+    const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    const rgba = (c, a) => `rgba(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])},${a.toFixed(3)})`;
+
+    // the point of the polygon that reaches furthest in direction ang, relative to c: moving it out by d along the direction
+    // gives the outline of the polygon grown by d (straight edges, rounded corners)
+    function support(poly, c, ang) {
+        const dx = Math.cos(ang), dy = Math.sin(ang);
+        let best = poly[0], bd = -1e9;
+        for (const p of poly) { const d = (p[0] - c[0]) * dx + (p[1] - c[1]) * dy; if (d > bd) { bd = d; best = p; } }
+        return [best[0] - c[0], best[1] - c[1]];
+    }
+
+    // draw one frame of rings. poly: the hexagon in picture units (1024 square); u: canvas pixels per picture unit;
+    // (cx, cy): where the hexagon's centre is on the canvas; kind: step size and number of rings (small logos get bigger steps)
+    function draw(c, poly, cx0, cy0, u, size, t, small) {
+        c.clearRect(0, 0, size, size);
+        const centre = [poly.reduce((s, p) => s + p[0], 0) / poly.length, poly.reduce((s, p) => s + p[1], 0) / poly.length];
+        const step = (small ? 56 : 30) * u, N = small ? 6 : 9, T = t * SPEED, base = Math.floor(T), frac = T - base;
+        c.globalCompositeOperation = 'screen';
+        c.lineJoin = 'round';
+        for (let j = N; j >= -1; j--) {                            // outermost first, so the inner bands sit on top
+            const s = j + frac, d = Math.max(0, s) * step + 12 * u, id = j - base;
+            const x = s / N;                                       // 0 at the frame, 1 at the rim of the spill
+            const fade = Math.min(1, Math.max(0, s + 0.9)) * Math.pow(Math.max(0, 1 - x), 0.8);
+            if (fade <= 0.01) continue;
+            const col = mix(PAL[((id % PAL.length) + PAL.length) % PAL.length], EDGE, Math.min(1, x * x * 0.8));
+            const pts = [], w = Math.min(1, x * 1.1), r0 = poly.reduce((m, p) => m + Math.hypot(p[0] - centre[0], p[1] - centre[1]), 0) / poly.length * u;
+            for (let i = 0; i <= SAMPLES; i++) {
+                const a = i / SAMPLES * TAU, sp = support(poly, centre, a);
+                const wob = 1 + 0.1 * Math.sin(3 * a + t * 0.35 + id * 1.9) + 0.07 * Math.sin(5 * a - t * 0.27 + id * 0.8) + 0.045 * Math.sin(8 * a + t * 0.5 + id);
+                const dd = d * wob, ca = Math.cos(a), sa = Math.sin(a);
+                // near the frame the band follows the hexagon; further out it rounds into a circle, like a spill spreading
+                pts.push([cx0 + (1 - w) * (sp[0] * u + ca * dd) + w * (r0 + dd) * ca, cy0 + (1 - w) * (sp[1] * u + sa * dd) + w * (r0 + dd) * sa, a]);
+            }
+            c.beginPath();
+            pts.forEach(([px, py], i) => i ? c.lineTo(px, py) : c.moveTo(px, py));
+            c.closePath();
+            c.lineWidth = step * 1.3;
+            // brighter on one side that turns slowly: the band reads as a crescent, and every band has its own side
+            let style = rgba(col, 0.68 * fade);
+            if (c.createConicGradient) {
+                const g = c.createConicGradient(0, cx0, cy0);
+                const turn = t * 0.11 + id * 1.3;
+                for (let k = 0; k <= 16; k++) {
+                    const m = 0.5 + 0.5 * Math.cos(k / 16 * TAU - turn);
+                    g.addColorStop(k / 16, rgba(col, (0.06 + 0.94 * Math.pow(m, 2)) * 0.88 * fade));
+                }
+                style = g;
+            }
+            c.strokeStyle = style;
+            c.stroke();
+        }
+        c.globalCompositeOperation = 'source-over';
+    }
+
+    function geometry(kind) {
+        const g = (LogoFx.LOGO_GEO[kind] || LogoFx.LOGO_GEO.main);
+        return g.outer;
+    }
+    function resize(it) {
+        const r = it.el.getBoundingClientRect(), w = it.el.offsetWidth || 1;      // layout size: not the transformed one
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5), size = Math.max(40, Math.round(w * (1 + 2 * MARGIN) * dpr));
+        it.canvas.width = it.canvas.height = size;
+        it.size = size; it.u = w / 1024 * dpr; it.w = w; it.dpr = dpr;
+    }
+    function paint(it, t) {
+        const kind = it.el.dataset.logo || 'main', poly = geometry(kind);
+        const cx = poly.reduce((s, p) => s + p[0], 0) / poly.length, cy = poly.reduce((s, p) => s + p[1], 0) / poly.length;
+        const off = MARGIN * it.w * it.dpr;                                       // the canvas starts this far before the logo box
+        draw(it.ctx, poly, off + cx * it.u, off + cy * it.u, it.u, it.size, t, it.el.classList.contains('brand-emblem'));
+    }
+    function loop(now) {
+        raf = 0;
+        if (!running) return;
+        if (reduce && reduce.skip && reduce.skip(now, 'l1')) { raf = requestAnimationFrame(loop); return; }   // Calm (Appearance > Animations)
+        if (now - last >= 40) {                                                   // 25 frames a second: slow bands need no more
+            clock += Math.min(0.1, (now - last) / 1000); last = now;
+            for (const it of items) paint(it, clock);
+        }
+        raf = requestAnimationFrame(loop);
+    }
+    function onVisible() {
+        if (document.hidden) { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
+        else if (running && !raf) { last = performance.now(); raf = requestAnimationFrame(loop); }
+    }
+    function start() {
+        if (running) return;
+        items = [...document.querySelectorAll('.hero-emblem, .brand-emblem')].map(el => {
+            const canvas = document.createElement('canvas');
+            canvas.className = 'oil-rings'; canvas.setAttribute('aria-hidden', 'true');
+            el.insertBefore(canvas, el.firstChild);
+            const it = {el, canvas, ctx: canvas.getContext('2d')};
+            if (!it.ctx) { canvas.remove(); return null; }
+            resize(it);
+            if (window.ResizeObserver) { it.ro = new ResizeObserver(() => { resize(it); paint(it, clock); }); it.ro.observe(el); }
+            return it;
+        }).filter(Boolean);
+        running = true; clock = Math.random() * 40; last = performance.now();
+        for (const it of items) paint(it, clock);
+        if (reduce && reduce.matches) return;                                      // reduced motion: the one still picture
+        document.addEventListener('visibilitychange', onVisible);
+        raf = requestAnimationFrame(loop);
+    }
+    function stop() {
+        running = false;
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        document.removeEventListener('visibilitychange', onVisible);
+        for (const it of items) { if (it.ro) it.ro.disconnect(); it.canvas.remove(); }
+        items = [];
+    }
+    function sync(theme) { if (theme === 'oilslick') start(); else stop(); }
+    if (reduce && reduce.addEventListener) reduce.addEventListener('change', () => { const th = document.documentElement.getAttribute('data-theme'); stop(); sync(th); });
+    return {sync, draw, support, PAL};
+})();
+// ---- OIL-RINGS-END ----------------------------------------------------------------------------------------------------
 
 // ---- OIL-FLOW-BEGIN: the Oilslick theme's flowing oil (plan V7 C5) ----------------------------------------------------
 // The Oilslick picture is one seamless tile of dark satin folds (--oil-img in themes.css, made by tools/gen_oil_texture.py).
@@ -1916,7 +2598,7 @@ const OilFlow = (() => {
     let tile = null, host = null, canvas = null, ctx = null, raf = 0, last = 0, running = false, ro = null, loading = false;
     let w = 0, h = 0, t0 = 0, image = null;
     let div = 3.6, ema = 0, gap = 66;          // picture size divisor, smoothed cost of a frame (ms), ms between frames
-    const reduce = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    const reduce = typeof MotionPref !== 'undefined' ? MotionPref : (window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null);
     const TAU = Math.PI * 2;
 
     // one layer: the flow that bends it, drawn with `weight` into the float buffer `acc` (3 numbers per pixel)
@@ -2011,6 +2693,7 @@ const OilFlow = (() => {
     function loop(now) {
         raf = 0;
         if (!running) return;
+        if (reduce && reduce.skip && reduce.skip(now, 'l2')) { raf = requestAnimationFrame(loop); return; }   // Calm (Appearance > Animations)
         if (now - last >= gap) {                                  // 15 frames a second: slow oil needs no more
             last = now;
             const c0 = performance.now();
@@ -2108,7 +2791,7 @@ const LuxGems = (() => {
     const SIGMA = 0.078;                      // how narrow a flash is, in tilt units
     let facets = null, host = null, canvas = null, ctx = null, raf = 0, last = 0, running = false, placed = false;
     let cw = 0, ch = 0, t0 = 0, ro = null, mo = null, lay = null, hostW = 1;
-    const reduce = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    const reduce = typeof MotionPref !== 'undefined' ? MotionPref : (window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null);
 
     function parse(cssValue) {
         const m = /base64,([A-Za-z0-9+/=]+)/.exec(cssValue || '');
@@ -2253,6 +2936,7 @@ const LuxGems = (() => {
     function loop(now) {
         raf = 0;
         if (!running) return;
+        if (reduce && reduce.skip && reduce.skip(now, 'l3')) { raf = requestAnimationFrame(loop); return; }   // Calm (Appearance > Animations)
         if (now - last >= 33) {                                   // about 30 frames a second is plenty for a glint
             last = now;
             const t = t0 + now / 1000;
@@ -2339,6 +3023,8 @@ function applyTheme(theme, persist = false) {
     document.documentElement.setAttribute('data-theme', theme);
     LuxGems.sync(theme);
     OilFlow.sync(theme);
+    OilRings.sync(theme);
+    SeasonFx.sync(theme);
     const bar = document.querySelector('meta[name="theme-color"]');
     if (bar) bar.setAttribute('content', THEMES.find(x => x.id === theme).bar);
     document.querySelectorAll('#themeTiles .theme-tile').forEach(t => t.setAttribute('aria-checked', String(t.dataset.theme === theme)));
@@ -2346,6 +3032,351 @@ function applyTheme(theme, persist = false) {
         try { localStorage.setItem(THEME_KEY, theme); } catch (e) { /* private mode: still applies this session */ }
     }
 }
+
+// ---- Devices (V8 H): microphone, speaker, camera ----
+// The choices live in THIS browser only (lucy.devices): the phone and the PC have different devices and different ids.
+// Nothing starts by itself. The mic test and the camera run only while the Devices section is open on screen, show a visible
+// sign, and stop when the section or Settings closes, the page is hidden or the device is unplugged. "Show her" sends ONE frame
+// to /api/vision/glance, which holds it in memory for that request only: the frame is never stored (not here, not on the server).
+const DEVICES_KEY = 'lucy.devices';
+const Devices = (() => {
+    let saved = {};
+    const list = {mic: [], speaker: [], camera: []};
+    let test = null, cam = null, glanceBusy = false;
+    const $ = id => document.getElementById(id);
+    const say = (id, text) => { const el = $(id); if (el) el.textContent = text || ''; };
+
+    function load() {
+        try { const o = JSON.parse(localStorage.getItem(DEVICES_KEY) || '{}'); saved = (o && typeof o === 'object') ? o : {}; } catch (e) { saved = {}; }
+    }
+    function persist() {
+        try { localStorage.setItem(DEVICES_KEY, JSON.stringify(saved)); } catch (e) { /* private mode: this session only */ }
+    }
+    function choice(kind) {
+        const c = saved[kind];
+        return (c && typeof c.id === 'string' && c.id) ? {id: c.id, label: String(c.label || '')} : null;
+    }
+    const speakerSupported = () => typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype;
+
+    function applySpeaker(target) {                     // an Audio element or an AudioContext; a missing device falls back to the default
+        const c = choice('speaker');
+        if (!c || !target || typeof target.setSinkId !== 'function') return Promise.resolve(false);
+        return Promise.resolve().then(() => target.setSinkId(c.id)).then(() => true, () => false);
+    }
+
+    function blockedReason() {
+        if (!window.isSecureContext) return micUnavailableReason();
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return 'This browser cannot use the microphone or the camera.';
+        return '';
+    }
+
+    function fill(selId, noteId, kind, word) {
+        const sel = $(selId);
+        if (!sel) return;
+        sel.textContent = '';
+        const def = document.createElement('option');
+        def.value = '';
+        def.textContent = `Default ${word}`;
+        sel.appendChild(def);
+        let n = 0;
+        for (const d of list[kind]) {
+            if (!d.deviceId || d.deviceId === 'default' || d.deviceId === 'communications') continue;
+            n += 1;
+            const o = document.createElement('option');
+            o.value = d.deviceId;
+            o.textContent = d.label || `${word.charAt(0).toUpperCase() + word.slice(1)} ${n}`;
+            sel.appendChild(o);
+        }
+        const c = choice(kind);
+        if (c && !list[kind].some(d => d.deviceId === c.id)) {
+            sel.value = '';
+            say(noteId, `Your saved ${word} (${c.label || 'unnamed'}) is not connected. Lucy uses the default one until it is back.`);
+        } else {
+            sel.value = c ? c.id : '';
+            say(noteId, '');
+        }
+    }
+
+    async function refresh() {
+        const why = blockedReason();
+        const blocked = $('devicesBlocked');
+        if (blocked) { blocked.hidden = !why; blocked.textContent = why; }
+        ['micTestBtn', 'cameraToggleBtn'].forEach(id => { const b = $(id); if (b) b.disabled = !!why; });
+        const sg = $('speakerGroup');
+        if (sg) sg.hidden = !speakerSupported();                  // not every browser can choose a speaker: then there is nothing to show
+        let devs = [];
+        try { if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) devs = await navigator.mediaDevices.enumerateDevices(); } catch (e) { devs = []; }
+        list.mic = devs.filter(d => d.kind === 'audioinput');
+        list.speaker = devs.filter(d => d.kind === 'audiooutput');
+        list.camera = devs.filter(d => d.kind === 'videoinput');
+        fill('micDeviceSelect', 'micDeviceNote', 'mic', 'microphone');
+        fill('speakerDeviceSelect', 'speakerDeviceNote', 'speaker', 'speaker');
+        fill('cameraDeviceSelect', 'cameraDeviceNote', 'camera', 'camera');
+        const noNames = devs.length > 0 && devs.every(d => !d.label);
+        say('devicesNote', noNames ? 'Device names appear once the browser has allowed the microphone or camera (press Test microphone or Turn camera on once). ' +
+                                      'These choices are kept in this browser only.'
+                                    : 'These choices are kept in this browser only: your phone and your PC have different devices.');
+    }
+
+    function pick(kind, value) {
+        if (!value) delete saved[kind];
+        else {
+            const d = list[kind].find(x => x.deviceId === value);
+            saved[kind] = {id: value, label: d && d.label ? d.label : ''};
+        }
+        persist();
+        if (kind === 'speaker') {
+            if (typeof _audioCtx !== 'undefined' && _audioCtx) applySpeaker(_audioCtx);
+            if (typeof _voiceAudios !== 'undefined') _voiceAudios.forEach(a => applySpeaker(a));
+        }
+        if (kind === 'camera' && cam) { stopCamera(); startCamera(); }
+        if (kind === 'mic' && test) { stopTest(); toggleMicTest(); }
+    }
+
+    // ---- microphone test with a level meter ----
+    function stopTest() {
+        if (!test) return;
+        clearTimeout(test.timer);
+        if (test.raf) cancelAnimationFrame(test.raf);
+        try { test.stream.getTracks().forEach(t => t.stop()); } catch (e) { /* already stopped */ }
+        try { if (test.ctx) test.ctx.close(); } catch (e) { /* already closed */ }
+        test = null;
+        const m = $('micMeter'), bar = $('micMeterBar'), b = $('micTestBtn'), live = $('micLive');
+        if (m) { m.hidden = true; m.setAttribute('aria-valuenow', '0'); }
+        if (bar) bar.style.width = '0%';
+        if (b) b.textContent = 'Test microphone';
+        if (live) live.hidden = true;
+    }
+    async function toggleMicTest() {
+        if (test) { stopTest(); return; }
+        const why = blockedReason();
+        if (why) { say('micDeviceNote', why); return; }
+        let stream;
+        try { stream = await openMicStream(); } catch (e) { say('micDeviceNote', micPermissionMessage(e)); return; }
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        let ctx = null, an = null;
+        try { ctx = new Ctx(); const src = ctx.createMediaStreamSource(stream); an = ctx.createAnalyser(); an.fftSize = 1024; src.connect(an); } catch (e) { an = null; }
+        test = {stream, ctx, raf: 0, timer: setTimeout(stopTest, 30000)};
+        stream.getTracks().forEach(t => t.addEventListener('ended', stopTest));
+        const m = $('micMeter'), bar = $('micMeterBar');
+        if (m) m.hidden = false;
+        $('micTestBtn').textContent = 'Stop test';
+        $('micLive').hidden = false;
+        const buf = an ? new Uint8Array(an.fftSize) : null;
+        const tick = () => {
+            if (!test) return;
+            if (an) {
+                an.getByteTimeDomainData(buf);
+                let sum = 0;
+                for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+                const level = Math.min(100, Math.round(Math.sqrt(sum / buf.length) * 300));
+                if (bar) bar.style.width = level + '%';
+                if (m) m.setAttribute('aria-valuenow', String(level));
+            }
+            test.raf = requestAnimationFrame(tick);
+        };
+        tick();
+        refresh();                                              // the names are known now
+    }
+
+    // ---- speaker test ----
+    function playSpeakerTest() {
+        const rate = 8000, n = Math.round(rate * 0.5), data = new Uint8Array(44 + n * 2), dv = new DataView(data.buffer);
+        const str = (o, t) => { for (let i = 0; i < t.length; i++) data[o + i] = t.charCodeAt(i); };
+        str(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
+        dv.setUint16(22, 1, true); dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+        str(36, 'data'); dv.setUint32(40, n * 2, true);
+        for (let i = 0; i < n; i++) {                           // a soft 440 Hz tone with a short fade in and out
+            const env = Math.min(1, i / 400, (n - i) / 400);
+            dv.setInt16(44 + i * 2, Math.round(Math.sin(2 * Math.PI * 440 * i / rate) * 9000 * env), true);
+        }
+        const url = URL.createObjectURL(new Blob([data], {type: 'audio/wav'}));
+        const a = new Audio(url);
+        a.onended = () => URL.revokeObjectURL(url);
+        applySpeaker(a).then(ok => {
+            if (!ok && choice('speaker')) say('speakerDeviceNote', 'That speaker did not answer, so the default one played the sound.');
+            return a.play();
+        }).catch(() => say('speakerDeviceNote', 'The browser did not let the sound play.'));
+    }
+
+    // ---- camera ----
+    function stopCamera() {
+        if (!cam) return;
+        try { cam.stream.getTracks().forEach(t => t.stop()); } catch (e) { /* already stopped */ }
+        cam = null;
+        const v = $('cameraPreview');
+        if (v) { try { v.pause(); } catch (e) { /* ignore */ } v.srcObject = null; }
+        const box = $('cameraBox'), ask = $('cameraAsk'), live = $('cameraLive'), b = $('cameraToggleBtn');
+        if (box) box.hidden = true;
+        if (ask) ask.hidden = true;
+        if (live) live.hidden = true;
+        if (b) b.textContent = 'Turn camera on';
+    }
+    async function startCamera() {
+        const why = blockedReason();
+        if (why) { say('cameraDeviceNote', why); return; }
+        const want = choice('camera');
+        let stream = null;
+        const base = {width: {ideal: 1280}, height: {ideal: 720}};
+        try {
+            if (want) {
+                try { stream = await navigator.mediaDevices.getUserMedia({video: Object.assign({deviceId: {exact: want.id}}, base)}); }
+                catch (e) {
+                    if (!(e && (e.name === 'OverconstrainedError' || e.name === 'NotFoundError'))) throw e;
+                    say('cameraDeviceNote', `Your saved camera (${want.label || 'unnamed'}) is not connected, so the default camera is used.`);
+                }
+            }
+            if (!stream) stream = await navigator.mediaDevices.getUserMedia({video: base});
+        } catch (e) {
+            const n = e && e.name;
+            say('cameraDeviceNote', (n === 'NotAllowedError' || n === 'SecurityError') ? 'Camera permission was blocked. Allow it in your browser\u2019s site settings, then try again.'
+                : n === 'NotReadableError' ? 'The camera is busy (another app may be using it).'
+                : (n === 'NotFoundError' || n === 'OverconstrainedError') ? 'No camera was found.' : 'Could not start the camera.');
+            return;
+        }
+        if (cam) stopCamera();
+        cam = {stream};
+        stream.getTracks().forEach(t => t.addEventListener('ended', stopCamera));
+        const v = $('cameraPreview');
+        v.srcObject = stream;
+        try { await v.play(); } catch (e) { /* autoplay rules: the preview may start on the first tap */ }
+        $('cameraBox').hidden = false;
+        $('cameraAsk').hidden = false;
+        $('cameraLive').hidden = false;
+        $('cameraToggleBtn').textContent = 'Turn camera off';
+        say('cameraReply', '');
+        refresh();
+    }
+    function toggleCamera() { if (cam) { stopCamera(); return Promise.resolve(); } return startCamera(); }
+
+    async function showHer() {
+        const btn = $('cameraShowBtn'), v = $('cameraPreview');
+        if (!cam || glanceBusy || !v) return;
+        if (!v.videoWidth || !v.videoHeight) { say('cameraReply', 'The camera is not ready yet. Wait a second and try again.'); return; }
+        const k = Math.min(1, 960 / Math.max(v.videoWidth, v.videoHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(v.videoWidth * k));
+        canvas.height = Math.max(1, Math.round(v.videoHeight * k));
+        const g = canvas.getContext('2d');
+        if (!g) { say('cameraReply', 'This browser could not take the picture.'); return; }
+        g.drawImage(v, 0, 0, canvas.width, canvas.height);
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        canvas.width = 0; canvas.height = 0;                     // the pixels are freed at once; this string is the only copy
+        glanceBusy = true;
+        if (btn) btn.disabled = true;
+        say('cameraReply', 'Lucy is looking...');
+        try {
+            const r = await fetch('/api/vision/glance', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+                                                          body: JSON.stringify({image: dataUrl, question: ($('cameraQuestion') || {}).value || ''})});
+            dataUrl = null;                                      // sent: nothing keeps it
+            let j = null;
+            try { j = await r.json(); } catch (e) { j = null; }
+            if (r.ok && j && typeof j.reply === 'string') say('cameraReply', j.reply + '\n(This picture was not saved.)');
+            else say('cameraReply', (j && typeof j.detail === 'string' && j.detail) || `Lucy could not look at it (HTTP ${r.status}).`);
+        } catch (e) {
+            dataUrl = null;
+            say('cameraReply', 'Lucy could not be reached.');
+        } finally {
+            glanceBusy = false;
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    function stopAll() { stopTest(); stopCamera(); }
+    load();
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', () => { if ($('micDeviceSelect')) refresh(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stopAll(); });
+    window.addEventListener('pagehide', stopAll);
+    return {refresh, pick, choice, applySpeaker, stopAll, toggleMicTest, playSpeakerTest, toggleCamera, showHer,
+            isCameraOn: () => !!cam, isTesting: () => !!test};
+})();
+window.Devices = Devices;
+
+// The mic start (and the mic test) open the microphone chosen in Settings > Devices; a missing one falls back to the default and says so.
+async function openMicStream() {
+    const base = {channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true};
+    const want = Devices.choice('mic');
+    if (want) {
+        try { return await navigator.mediaDevices.getUserMedia({audio: Object.assign({deviceId: {exact: want.id}}, base)}); }
+        catch (e) {
+            if (!(e && (e.name === 'OverconstrainedError' || e.name === 'NotFoundError'))) throw e;
+            if (typeof showMicToast === 'function') showMicToast(`Your chosen microphone (${want.label || 'saved'}) is not connected, so the default one is used.`, 'info');
+        }
+    }
+    return navigator.mediaDevices.getUserMedia({audio: base});
+}
+
+function syncDevicesPanel() {                           // the camera and the mic test run only while the Devices section is on screen
+    const sec = document.querySelector('.settings-section[data-section="devices"]');
+    const overlay = document.getElementById('settingsOverlay');
+    const general = document.getElementById('panel-general');
+    const shown = !!(sec && sec.classList.contains('open') && general && general.classList.contains('active') &&
+                     overlay && getComputedStyle(overlay).display !== 'none');
+    if (!shown) Devices.stopAll();
+}
+// ---- end Devices (V8 H) ----
+
+// ---- Theme hover preview (V8 N2): hover a tile for a quarter of a second (mouse only) and a small live copy of the page appears
+// beside it, in that theme. One reusable iframe of the real page in preview mode (/?preview=<theme>: demo chat, no network,
+// no mic, nothing saved; see the early script in chat.html), drawn at desktop size and scaled down. Esc or leaving closes it.
+const ThemePreview = (() => {
+    const VIEW_W = 1180, VIEW_H = 740, SCALE = 0.3;
+    let pop = null, frame = null, timer = 0, loaded = false, shownFor = '';
+    const canHover = () => !!(window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
+    function build() {
+        pop = document.createElement('div');
+        pop.className = 'theme-preview';
+        pop.setAttribute('aria-hidden', 'true');
+        pop.hidden = true;
+        frame = document.createElement('iframe');
+        frame.className = 'theme-preview-frame';
+        frame.tabIndex = -1;
+        frame.title = 'Theme preview';
+        frame.width = String(VIEW_W);
+        frame.height = String(VIEW_H);
+        frame.addEventListener('load', () => { loaded = true; pop.classList.add('ready'); if (shownFor) post(shownFor); });
+        pop.appendChild(frame);
+        document.body.appendChild(pop);
+    }
+    function post(theme) {
+        try { frame.contentWindow.postMessage({type: 'lucy-preview-theme', theme}, location.origin); } catch (e) { /* frame not ready */ }
+    }
+    function place(tile) {
+        const w = Math.round(VIEW_W * SCALE), h = Math.round(VIEW_H * SCALE), r = tile.getBoundingClientRect(), m = 12;
+        let left = r.right + m;
+        if (left + w > window.innerWidth - m) left = r.left - w - m;
+        left = Math.max(m, Math.min(left, window.innerWidth - w - m));
+        const top = Math.max(m, Math.min(r.top + r.height / 2 - h / 2, window.innerHeight - h - m));
+        pop.style.left = left + 'px';
+        pop.style.top = top + 'px';
+    }
+    function show(tile, theme) {
+        if (!pop) build();
+        shownFor = theme;
+        place(tile);
+        pop.hidden = false;
+        if (!frame.getAttribute('src')) frame.src = '/?preview=' + encodeURIComponent(theme);
+        else if (loaded) post(theme);
+    }
+    function hide() {
+        clearTimeout(timer);
+        timer = 0;
+        shownFor = '';
+        if (pop) pop.hidden = true;
+    }
+    function attach(tile, theme) {
+        tile.addEventListener('pointerenter', ev => {
+            if (ev.pointerType !== 'mouse' || !canHover()) return;
+            clearTimeout(timer);
+            timer = setTimeout(() => show(tile, theme), 250);
+        });
+        tile.addEventListener('pointerleave', hide);
+        tile.addEventListener('pointerdown', hide);
+        tile.addEventListener('blur', hide);
+    }
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
+    return {attach, hide, isOpen: () => !!pop && !pop.hidden};
+})();
 
 function renderThemeTiles() {
     const box = document.getElementById('themeTiles');
@@ -2361,6 +3392,12 @@ function renderThemeTiles() {
         b.setAttribute('aria-checked', String(t.id === current));
         const prev = document.createElement('span');
         prev.className = 'tt-preview';
+        if (t.badge) {                                     // animated and seasonal tiles loop a small effect while Settings is open
+            const fx = document.createElement('i');
+            fx.className = 'tt-fx';
+            prev.appendChild(fx);
+            b.classList.add('tt-anim');
+        }
         const name = document.createElement('span');
         name.className = 'tt-name';
         name.textContent = t.name;
@@ -2371,7 +3408,8 @@ function renderThemeTiles() {
             badge.textContent = t.badge;
             b.appendChild(badge);
         }
-        b.addEventListener('click', () => chooseTheme(t.id));
+        b.addEventListener('click', () => { ThemePreview.hide(); chooseTheme(t.id); });
+        ThemePreview.attach(b, t.id);
         box.appendChild(b);
     }
 }
@@ -2391,12 +3429,16 @@ async function loadThemeFromLucy() {
         if (!r.ok) return;
         const d = await r.json();
         if (d && d.theme) applyTheme(d.theme, true);
+        if (d) { applyAppearance(d); _rememberAppearance(); }
     } catch (e) { /* not signed in yet / offline: the local copy stays */ }
 }
 
 function saveSetting(key, value) {
     if (key === 'theme') {
         chooseTheme(value);
+        return;
+    } else if (APPEARANCE[key]) {                     // V8 N2: font, font_size, zoom, density, chat_width, animations
+        chooseAppearance(key, value);
         return;
     } else if (key === 'model' || key === 'temperature' || key === 'reasoning' || key === 'kv_cache' || key === 'flash_attn' || key === 'mode') {
         saveLlmSetting(key, value);
@@ -2514,6 +3556,7 @@ function flashSaved() {
 
 function openSettings() {
     settingsOverlay.style.display = 'flex';
+    document.documentElement.classList.add('settings-open');        // theme tiles loop only while this window is open
     loadLlmStatus();
     loadSkills();
     loadConnectors();
@@ -2526,25 +3569,100 @@ function openSettings() {
 
 function closeSettings() {
     settingsOverlay.style.display = 'none';
+    document.documentElement.classList.remove('settings-open');
+    ThemePreview.hide();
+    Devices.stopAll();                                              // V8 H: closing Settings turns the camera and the mic test off
 }
 
 // ---- Settings Tabs ----
-function switchSettingsTab(tab) {
-    if (tab === 'general') loadAuthSessions();
-    if (tab === 'safety') { loadToolRules(); loadAuditLog(); }
-    if (tab === 'persona') loadPersona();
-    if (tab === 'evolve') loadEvolve();
-    if (tab === 'overview') deskLoadOverview();
-    if (tab === 'tasks') startTasksPolling(); else stopTasksPolling();
-    if (tab === 'awareness') loadAwareness();
-    if (tab === 'thoughts') loadThoughts();
+// V8 N1: 5 tabs (General, Core, Abilities, Safety, Overview), the first three with collapsible sections.
+// An old tab name (model, persona, awareness, thoughts, tasks, skills, connectors, evolve) or a section name (phone...)
+// still works: switchSettingsTab('thoughts') opens Core and its Thoughts section. Open / closed is kept per browser.
+const SETTINGS_TABS = ['general', 'core', 'abilities', 'safety', 'overview'];
+const SETTINGS_TAB_OF = {
+    appearance: 'general', language: 'general', devices: 'general', phone: 'general', chats: 'general',
+    model: 'core', persona: 'core', awareness: 'core', thoughts: 'core', tasks: 'core',
+    skills: 'abilities', connectors: 'abilities', evolve: 'abilities',
+};
+const SECTION_LOADERS = {          // run when a section is opened (and when its tab is shown while it is open)
+    devices: () => Devices.refresh(), phone: () => loadPhoneLink(), chats: () => loadAuthSessions(),
+    model: () => loadLlmStatus(), persona: () => loadPersona(), awareness: () => loadAwareness(), thoughts: () => loadThoughts(),
+    tasks: () => startTasksPolling(),
+    skills: () => loadSkills(), connectors: () => { loadConnectors(); loadMcp(); }, evolve: () => loadEvolve(),
+};
+const SECTIONS_KEY = 'lucy.settings.sections';
+
+function _sectionEl(name) { return document.querySelector(`.settings-section[data-section="${CSS.escape(name)}"]`); }
+
+function _savedSections() {
+    try { const o = JSON.parse(localStorage.getItem(SECTIONS_KEY) || '{}'); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; }
+}
+
+function _paintSection(sec, open) {
+    const btn = sec.querySelector('.section-toggle'), body = sec.querySelector('.section-body');
+    if (!btn || !body) return;
+    btn.setAttribute('aria-expanded', String(open));
+    body.hidden = !open;
+    sec.classList.toggle('open', open);
+}
+
+function restoreSectionStates() {          // the markup opens the first section of each tab; a saved choice wins
+    const saved = _savedSections();
+    document.querySelectorAll('.settings-section').forEach(sec => {
+        const name = sec.dataset.section;
+        const open = (name in saved) ? !!saved[name] : sec.querySelector('.section-toggle').getAttribute('aria-expanded') === 'true';
+        _paintSection(sec, open);
+    });
+}
+
+function setSectionOpen(name, open) {
+    const sec = _sectionEl(name);
+    if (!sec) return;
+    _paintSection(sec, open);
+    const saved = _savedSections();
+    saved[name] = open;
+    try { localStorage.setItem(SECTIONS_KEY, JSON.stringify(saved)); } catch (e) { /* private mode: this session only */ }
+    if (open && SECTION_LOADERS[name]) SECTION_LOADERS[name]();
+    syncTasksPolling();
+    syncDevicesPanel();
+}
+
+function toggleSection(name) {
+    const sec = _sectionEl(name);
+    if (sec) setSectionOpen(name, !sec.classList.contains('open'));
+}
+
+function syncTasksPolling() {              // the task list refreshes itself only while it can be seen
+    const sec = _sectionEl('tasks');
+    const coreShown = document.getElementById('panel-core') && document.getElementById('panel-core').classList.contains('active');
+    if (sec && sec.classList.contains('open') && coreShown) startTasksPolling(); else stopTasksPolling();
+}
+
+function switchSettingsTab(name) {
+    let tab = name, section = null;
+    if (SETTINGS_TAB_OF[name]) { tab = SETTINGS_TAB_OF[name]; section = name; }
+    if (!SETTINGS_TABS.includes(tab)) tab = 'general';
     document.querySelectorAll('.settings-tab-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.tab === tab);
     });
     document.querySelectorAll('.settings-panel').forEach(panel => {
         panel.classList.toggle('active', panel.id === `panel-${tab}`);
     });
+    if (section) {
+        const sec = _sectionEl(section);
+        if (sec && !sec.classList.contains('open')) setSectionOpen(section, true);
+        else if (SECTION_LOADERS[section]) SECTION_LOADERS[section]();
+    }
+    document.querySelectorAll(`#panel-${tab} .settings-section.open`).forEach(sec => {
+        const n = sec.dataset.section;
+        if (n !== section && SECTION_LOADERS[n]) SECTION_LOADERS[n]();
+    });
+    if (tab === 'safety') { loadToolRules(); loadAuditLog(); }
+    if (tab === 'overview') deskLoadOverview();
+    syncTasksPolling();
+    syncDevicesPanel();
 }
+restoreSectionStates();
 
 // ---- Skills (V5 B2: add, switch on/off, remove; stored in sessions.sqlite through /api/skills) ----
 const skillsTableBody = document.getElementById('skillsTableBody');
@@ -3565,6 +4683,182 @@ window.addEventListener('resize', () => {
 });
 
 // ---- Fenced code blocks inside messages: highlighting + a Copy button ----
+// ---- Code viewer (V8 N4): every code block in a reply gets Code / Preview tabs where a preview makes sense, Copy, Download and Expand ----
+// HTML shows as a live page and SVG as a picture; everything else stays a code view, and every block can be downloaded. The page Lucy wrote
+// NEVER runs inside Lucy's own page: HTML is posted to /api/preview and shown in an <iframe sandbox> (no same-origin, no popups, no top
+// navigation) from a response that carries the same sandbox in its Content-Security-Policy. Nothing starts until you press Preview.
+const CodeView = (() => {
+    const EXT = {html: 'html', htm: 'html', xhtml: 'html', css: 'css', scss: 'scss', js: 'js', javascript: 'js', jsx: 'jsx', ts: 'ts', typescript: 'ts', tsx: 'tsx',
+        json: 'json', jsonc: 'json', py: 'py', python: 'py', python3: 'py', md: 'md', markdown: 'md', txt: 'txt', text: 'txt', plaintext: 'txt', sh: 'sh', bash: 'sh',
+        zsh: 'sh', shell: 'sh', ps1: 'ps1', powershell: 'ps1', pwsh: 'ps1', bat: 'bat', cmd: 'bat', batch: 'bat', dos: 'bat', c: 'c', h: 'h', cpp: 'cpp', 'c++': 'cpp',
+        cs: 'cs', csharp: 'cs', java: 'java', kt: 'kt', kotlin: 'kt', rs: 'rs', rust: 'rs', go: 'go', php: 'php', rb: 'rb', ruby: 'rb', sql: 'sql', yaml: 'yaml',
+        yml: 'yaml', toml: 'toml', ini: 'ini', xml: 'xml', svg: 'svg', csv: 'csv', lua: 'lua', swift: 'swift', r: 'r', vue: 'vue', diff: 'diff'};
+    const MIME = {html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', md: 'text/markdown',
+        xml: 'application/xml', csv: 'text/csv'};
+    const SANDBOX = 'allow-scripts allow-forms allow-modals';          // deliberately NOT allow-same-origin, allow-popups or allow-top-navigation
+    const URL_OK = /^\/preview\/[A-Za-z0-9_-]{16,64}$/;
+    let current = null;                                                // the open large viewer, if any
+
+    function detect(fence, text) {
+        const f = String(fence || '').toLowerCase(), t = String(text || '').trim().slice(0, 400).toLowerCase();
+        if (['html', 'htm', 'xhtml'].includes(f)) return 'html';
+        if (f === 'svg') return 'svg';
+        if (['', 'xml', 'text', 'plaintext', 'txt'].includes(f)) {
+            if (t.startsWith('<!doctype html') || t.startsWith('<html')) return 'html';
+            if (t.startsWith('<svg') || (t.startsWith('<?xml') && t.includes('<svg'))) return 'svg';
+        }
+        return 'code';
+    }
+    function slug(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, ''); }
+    function fileName(fence, text) {
+        const kind = detect(fence, text);
+        if (kind === 'html') {
+            const m = String(text).match(/<title[^>]*>([^<]{1,120})<\/title>/i);
+            return (slug(m && m[1]) || 'page') + '.html';
+        }
+        if (kind === 'svg') return 'image.svg';
+        return 'code.' + (EXT[String(fence || '').toLowerCase()] || 'txt');
+    }
+    function download(text, fence) {
+        const name = fileName(fence, text), ext = name.slice(name.lastIndexOf('.') + 1);
+        const url = URL.createObjectURL(new Blob([text], {type: (MIME[ext] || 'text/plain') + ';charset=utf-8'}));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.rel = 'noopener';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        return name;
+    }
+    async function previewUrl(html) {
+        let r;
+        try {
+            r = await fetch('/api/preview', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}), body: JSON.stringify({html})});
+        } catch (e) { throw new Error('Lucy could not be reached, so there is no preview.'); }
+        let j = null;
+        try { j = await r.json(); } catch (e) { j = null; }
+        if (!r.ok) throw new Error((j && typeof j.detail === 'string' && j.detail) || `The preview could not be prepared (HTTP ${r.status}).`);
+        if (!j || typeof j.url !== 'string' || !URL_OK.test(j.url)) throw new Error('Lucy answered with an address that is not a preview, so it was not opened.');
+        return j.url;
+    }
+    async function fillPreview(pane, text, kind) {
+        pane.textContent = '';
+        if (kind === 'svg') {
+            const url = URL.createObjectURL(new Blob([text], {type: 'image/svg+xml'}));
+            const img = document.createElement('img');                  // an <img> never runs scripts, even inside an SVG
+            img.className = 'code-preview-img';
+            img.alt = 'Preview of the SVG';
+            img.onload = () => URL.revokeObjectURL(url);
+            img.onerror = () => { pane.textContent = 'This SVG could not be drawn.'; };
+            img.src = url;
+            pane.appendChild(img);
+            return;
+        }
+        pane.textContent = 'Preparing the preview...';
+        let url;
+        try { url = await previewUrl(text); } catch (e) { pane.textContent = e.message; return; }
+        pane.textContent = '';
+        const frame = document.createElement('iframe');
+        frame.className = 'code-preview-frame';
+        frame.setAttribute('sandbox', SANDBOX);                         // set before the address, so the page never starts unsandboxed
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.setAttribute('allow', '');
+        frame.title = 'Preview of the generated page';
+        pane.appendChild(frame);
+        frame.src = url;
+        const note = document.createElement('div');
+        note.className = 'code-preview-note';
+        note.textContent = 'Runs in a sandbox: it can not reach Lucy or your files, and it can not send data out.';
+        pane.appendChild(note);
+    }
+    function closeViewer() {
+        if (!current) return;
+        const {overlay, opener, onKey} = current;
+        document.removeEventListener('keydown', onKey, true);
+        overlay.remove();
+        current = null;
+        if (opener && opener.focus) opener.focus();
+    }
+    function open(text, fence, opener, view) {
+        closeViewer();
+        const kind = detect(fence, text), name = fileName(fence, text);
+        const overlay = document.createElement('div');
+        overlay.className = 'code-viewer-overlay';
+        const dlg = document.createElement('div');
+        dlg.className = 'code-viewer';
+        dlg.setAttribute('role', 'dialog');
+        dlg.setAttribute('aria-modal', 'true');
+        dlg.setAttribute('aria-label', 'Code viewer: ' + name);
+        const head = document.createElement('div');
+        head.className = 'code-viewer-head';
+        const title = document.createElement('span');
+        title.className = 'code-viewer-title';
+        title.textContent = name;
+        title.title = name;
+        head.appendChild(title);
+        const body = document.createElement('div');
+        body.className = 'code-viewer-body';
+        const pre = document.createElement('pre');
+        pre.className = 'code-viewer-code';
+        const code = document.createElement('code');
+        code.className = 'hljs';
+        code.innerHTML = highlightCode(text, CODE_FENCE_ALIASES[String(fence || '').toLowerCase()] || String(fence || '').toLowerCase());
+        pre.appendChild(code);
+        const pane = document.createElement('div');
+        pane.className = 'code-preview code-viewer-preview';
+        pane.hidden = true;
+        body.append(pre, pane);
+        const tabCode = document.createElement('button'), tabPrev = document.createElement('button');
+        const show = v => {
+            const prev = v === 'preview' && kind !== 'code';
+            pre.hidden = prev;
+            pane.hidden = !prev;
+            tabCode.setAttribute('aria-pressed', String(!prev));
+            tabPrev.setAttribute('aria-pressed', String(prev));
+            if (prev && !pane.dataset.ready) { pane.dataset.ready = '1'; fillPreview(pane, text, kind); }
+        };
+        if (kind !== 'code') {
+            const tabs = document.createElement('div');
+            tabs.className = 'code-tabs';
+            tabs.setAttribute('role', 'group');
+            tabs.setAttribute('aria-label', 'View');
+            [[tabCode, 'Code', 'code'], [tabPrev, 'Preview', 'preview']].forEach(([b, label, v]) => {
+                b.type = 'button'; b.className = 'fc-btn code-tab'; b.textContent = label; b.addEventListener('click', () => show(v)); tabs.appendChild(b);
+            });
+            head.appendChild(tabs);
+        }
+        const dl = document.createElement('button');
+        dl.type = 'button'; dl.className = 'fc-btn'; dl.textContent = 'Download';
+        dl.addEventListener('click', () => { download(text, fence); flashButton(dl, 'Saved \u2713'); });
+        const x = document.createElement('button');
+        x.type = 'button'; x.className = 'fc-btn code-viewer-close'; x.textContent = '\u00d7'; x.setAttribute('aria-label', 'Close the viewer'); x.title = 'Close (Esc)';
+        x.addEventListener('click', closeViewer);
+        head.append(dl, x);
+        dlg.append(head, body);
+        overlay.appendChild(dlg);
+        overlay.addEventListener('mousedown', e => { if (e.target === overlay) closeViewer(); });
+        const onKey = e => {
+            if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeViewer(); return; }
+            if (e.key !== 'Tab') return;
+            const f = Array.from(dlg.querySelectorAll('button')).filter(b => !b.disabled && b.offsetParent !== null || b === x);
+            if (!f.length) return;
+            const first = f[0], last = f[f.length - 1];
+            if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+            else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+            else if (!dlg.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+        };
+        document.addEventListener('keydown', onKey, true);
+        document.body.appendChild(overlay);
+        current = {overlay, opener, onKey};
+        show(view === 'preview' && kind !== 'code' ? 'preview' : 'code');
+        x.focus();
+    }
+    return {detect, fileName, download, fillPreview, open, close: closeViewer, isOpen: () => !!current};
+})();
+
 function enhanceCodeBlocks(root) {
     if (!root || !root.querySelectorAll) return;
     root.querySelectorAll('pre > code').forEach(codeEl => {
@@ -3574,6 +4868,7 @@ function enhanceCodeBlocks(root) {
         const fence = m ? m[1].toLowerCase() : '';
         const lang = CODE_FENCE_ALIASES[fence] || fence;
         const text = codeEl.textContent;
+        const kind = CodeView.detect(fence, text);
 
         const block = document.createElement('div');
         block.className = 'code-block';
@@ -3582,6 +4877,40 @@ function enhanceCodeBlocks(root) {
         const label = document.createElement('span');
         label.className = 'code-block-lang';
         label.textContent = fence || 'code';
+        head.appendChild(label);
+
+        const pane = document.createElement('div');
+        pane.className = 'code-preview';
+        pane.hidden = true;
+        const tabCode = document.createElement('button'), tabPrev = document.createElement('button');
+        let view = 'code';
+        const show = v => {
+            view = (v === 'preview' && kind !== 'code') ? 'preview' : 'code';
+            pre.hidden = view === 'preview';
+            pane.hidden = view !== 'preview';
+            tabCode.setAttribute('aria-pressed', String(view === 'code'));
+            tabPrev.setAttribute('aria-pressed', String(view === 'preview'));
+            if (view === 'preview' && !pane.dataset.ready) { pane.dataset.ready = '1'; CodeView.fillPreview(pane, text, kind); }
+        };
+        if (kind !== 'code') {                                   // a page or a picture: Code | Preview
+            const tabs = document.createElement('div');
+            tabs.className = 'code-tabs';
+            tabs.setAttribute('role', 'group');
+            tabs.setAttribute('aria-label', 'View');
+            [[tabCode, 'Code', 'code'], [tabPrev, 'Preview', 'preview']].forEach(([b, name, v]) => {
+                b.type = 'button';
+                b.className = 'fc-btn code-tab';
+                b.textContent = name;
+                b.addEventListener('click', () => show(v));
+                tabs.appendChild(b);
+            });
+            head.appendChild(tabs);
+            tabCode.setAttribute('aria-pressed', 'true');
+            tabPrev.setAttribute('aria-pressed', 'false');
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'code-actions';
         const copy = document.createElement('button');
         copy.type = 'button';
         copy.className = 'fc-btn';
@@ -3590,12 +4919,25 @@ function enhanceCodeBlocks(root) {
         copy.addEventListener('click', async () => {
             flashButton(copy, (await copyText(text)) ? 'Copied \u2713' : 'Copy failed');
         });
-        head.appendChild(label);
-        head.appendChild(copy);
+        const dl = document.createElement('button');
+        dl.type = 'button';
+        dl.className = 'fc-btn';
+        dl.textContent = 'Download';
+        dl.title = 'Save this code as a file';
+        dl.addEventListener('click', () => { CodeView.download(text, fence); flashButton(dl, 'Saved \u2713'); });
+        const big = document.createElement('button');
+        big.type = 'button';
+        big.className = 'fc-btn';
+        big.textContent = 'Expand';
+        big.title = 'Open a large viewer';
+        big.addEventListener('click', () => CodeView.open(text, fence, big, view));
+        actions.append(copy, dl, big);
+        head.appendChild(actions);
 
         pre.parentNode.insertBefore(block, pre);
         block.appendChild(head);
         block.appendChild(pre);
+        block.appendChild(pane);
         codeEl.innerHTML = highlightCode(text, lang);
         codeEl.classList.add('hljs');
     });
@@ -3773,6 +5115,7 @@ document.addEventListener('mousedown', (e) => {
 renderEmojiGrid();
 
 applyTheme(getSavedTheme());
+LogoFx.init();
 renderThemeTiles();
 loadThemeFromLucy();
 
@@ -4070,6 +5413,7 @@ function avatarPlayMedia(path) {
     if (/\.pcm$/i.test(name)) playPcmChunk(url, 24000, 1);
     else if (/\.wav$/i.test(name)) {
         const a = new Audio(url);
+        if (window.Devices) window.Devices.applySpeaker(a);
         _voiceAudios.add(a);
         a.onended = () => _voiceAudios.delete(a);
         a.play().catch(() => {});
@@ -5175,8 +6519,10 @@ function showMicToast(text, kind) {
 
 function micUnavailableReason() {
     if (!window.isSecureContext) {
-        return 'Your browser only allows the microphone on secure pages (https:// or localhost), and this page is on ' +
-               location.origin + '. Open Lucy over HTTPS (for example with Tailscale Serve), or use http://localhost:' +
+        const secureHint = 'Your browser only allows the microphone on secure pages (https:// or localhost), and this page is on ' +
+                           location.origin + '. ';
+        if (lucyLinkAddress) return secureHint + 'Open Lucy at ' + lucyLinkAddress + ' instead: it is the same Lucy, over https.';
+        return secureHint + 'Open Lucy over HTTPS (on the PC: Settings > General > Phone link), or use http://localhost:' +
                (location.port || '80') + ' on the PC.';
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return 'This browser cannot use the microphone.';
@@ -5257,7 +6603,7 @@ async function startMic() {
 
     let stream;
     try {
-        stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+        stream = await openMicStream();                                     // V8 H: the microphone chosen in Settings > Devices
     } catch (e) {
         showMicToast(micPermissionMessage(e), 'error');
         return;
@@ -6730,23 +8076,31 @@ function deskPopInput() {
 // sidebar logo follows the loaded model (the welcome screen keeps the logo with both).
 function modelLogo(id) {
     const s = String(id || '').toLowerCase();
-    return s.includes('12b') ? '/assets/logo/lucy_light_logo.png'
-        : s.includes('4b') ? '/assets/logo/lucy_dark_logo.png' : '/assets/logo/lucy_logo.png';
+    return s.includes('12b') ? '/assets/logo/lucy_light_logo.png?v=20261214'
+        : s.includes('4b') ? '/assets/logo/lucy_dark_logo.png?v=20261214' : '/assets/logo/lucy_logo.png?v=20261214';
 }
 function nextModel(st) {
     const ids = (st && st.models || []).map(m => m.id);
     if (ids.length < 2) return null;
     return ids[(ids.indexOf(st.active) + 1) % ids.length];
 }
+function logoKind(src) {                          // which picture: its hexagon sits differently in each (see chat.css)
+    return String(src).includes('lucy_light_logo') ? 'light' : String(src).includes('lucy_dark_logo') ? 'dark' : 'main';
+}
 function applyModelLogos(st) {
     if (!st) return;
     const logo = modelLogo(st.active);
     const brand = document.querySelector('.sidebar .brand-logo, .brand-logo');
     if (brand && brand.getAttribute('src') !== logo) brand.setAttribute('src', logo);
+    if (brand && brand.parentElement && brand.parentElement.dataset.logo !== logoKind(logo)) {
+        brand.parentElement.dataset.logo = logoKind(logo);
+        LogoFx.apply(brand.parentElement, logoKind(logo));            // the animated frame is drawn for each picture's own hexagon
+    }
     const btn = document.getElementById('modelBtn');
     const img = document.getElementById('modelBtnImg');
     if (!btn || !img) return;
     if (img.getAttribute('src') !== logo) img.setAttribute('src', logo);
+    img.dataset.logo = logoKind(logo);
     const label = id => ((st.models || []).find(m => m.id === id) || {}).label || id;
     const nxt = nextModel(st);
     const busy = st.phase === 'loading' || st.phase === 'switching';
@@ -7269,6 +8623,128 @@ async function setThoughtsPaused(paused) {
     loadThoughts();
 }
 
+// ---- Phone link (V8 B): Tailscale Serve gives the phone an https address, so its mic works ----
+// Only textContent and DOM nodes here (never HTML strings); the QR is drawn as SVG from the vendored qrcode-generator.
+// The address carries no key and no login: the phone signs in to Lucy as usual.
+let lucyLinkAddress = '';          // the https address while Serve is on; micUnavailableReason() shows it
+let phoneLinkBusy = false;
+
+function _loadQrScript() {
+    if (typeof window.qrcode === 'function') return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = '/vendor/qrcode.js';
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error('qrcode.js did not load'));
+        document.head.appendChild(s);
+    });
+}
+
+function _drawQr(box, text) {
+    box.textContent = '';
+    if (typeof window.qrcode !== 'function') return false;
+    let qr;
+    try { qr = window.qrcode(0, 'M'); qr.addData(text); qr.make(); } catch (_) { return false; }
+    const n = qr.getModuleCount(), quiet = 4, size = n + quiet * 2, NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+    svg.setAttribute('shape-rendering', 'crispEdges');
+    const bg = document.createElementNS(NS, 'rect');
+    bg.setAttribute('width', String(size)); bg.setAttribute('height', String(size)); bg.setAttribute('fill', '#fff');
+    const dots = document.createElementNS(NS, 'path');
+    let d = '';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + quiet} ${r + quiet}h1v1h-1z`;
+    dots.setAttribute('d', d); dots.setAttribute('fill', '#000');
+    svg.append(bg, dots);
+    box.appendChild(svg);
+    return true;
+}
+
+function _onOff(v) { return v === true ? 'on' : (v === false ? 'off' : '?'); }
+
+function renderPhoneLink(st) {
+    const stateEl = document.getElementById('phoneLinkState');
+    const nextEl = document.getElementById('phoneLinkNext');
+    const addrBox = document.getElementById('phoneLinkAddress');
+    const urlEl = document.getElementById('phoneLinkUrl');
+    const qrBox = document.getElementById('phoneLinkQr');
+    const switchOnBtn = document.getElementById('phoneServeOn');
+    const switchOffBtn = document.getElementById('phoneServeOff');
+    if (!stateEl || !nextEl || !addrBox || !urlEl || !qrBox || !switchOnBtn || !switchOffBtn) return;
+    if (!st.installed) {
+        stateEl.textContent = 'Tailscale: not found on this PC';
+    } else {
+        const ts = st.running ? 'running' : (st.signed_in === false ? 'signed out' : 'not running');
+        stateEl.textContent = `Tailscale: ${ts} \u00b7 MagicDNS: ${_onOff(st.magicdns)} \u00b7 ` +
+            `HTTPS certificates: ${_onOff(st.https_certs)} \u00b7 Serve for Lucy: ${_onOff(st.serve_on)}`;
+    }
+    stateEl.classList.toggle('ready', !!st.serve_ours && !st.funnel_on);
+    nextEl.textContent = st.next_step || '';
+    lucyLinkAddress = st.serve_ours && st.address ? st.address : '';
+    if (lucyLinkAddress) {
+        urlEl.textContent = lucyLinkAddress;
+        addrBox.hidden = false;
+        _loadQrScript().then(() => { if (!_drawQr(qrBox, lucyLinkAddress)) qrBox.textContent = ''; }).catch(() => { qrBox.textContent = ''; });
+    } else {
+        addrBox.hidden = true;
+        urlEl.textContent = '';
+        qrBox.textContent = '';
+    }
+    switchOnBtn.disabled = phoneLinkBusy || !st.can_serve_on;
+    switchOffBtn.disabled = phoneLinkBusy || !st.can_serve_off;
+}
+
+async function loadPhoneLink() {
+    const stateEl = document.getElementById('phoneLinkState');
+    if (!stateEl) return;
+    stateEl.textContent = 'Checking Tailscale...';
+    try {
+        const resp = await fetch('/api/link');
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        renderPhoneLink(await resp.json());
+    } catch (e) {
+        stateEl.textContent = 'Could not read the phone link state.';
+        const nextEl = document.getElementById('phoneLinkNext');
+        if (nextEl) nextEl.textContent = '';
+    }
+}
+
+async function setPhoneServe(which) {
+    if (phoneLinkBusy) return;
+    const enabled = which === 'on';
+    const nextEl = document.getElementById('phoneLinkNext');
+    phoneLinkBusy = true;
+    document.getElementById('phoneServeOn').disabled = true;
+    document.getElementById('phoneServeOff').disabled = true;
+    if (nextEl) nextEl.textContent = enabled ? 'Switching Serve on...' : 'Switching Serve off...';
+    try {
+        const resp = await fetch('/api/link/serve', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                     body: JSON.stringify({enabled})});
+        if (!resp.ok) {
+            let msg = `Could not change Serve (HTTP ${resp.status}).`;
+            try { const j = await resp.json(); if (j && j.detail && j.detail.message) msg = j.detail.message; else if (j && typeof j.detail === 'string') msg = j.detail; } catch (_) {}
+            phoneLinkBusy = false;
+            await loadPhoneLink();
+            if (nextEl) nextEl.textContent = msg;       // after the reload, so the reason stays visible
+            return;
+        }
+    } catch (_) {
+        phoneLinkBusy = false;
+        await loadPhoneLink();
+        if (nextEl) nextEl.textContent = 'Lucy could not be reached while changing Serve. Press Refresh.';
+        return;
+    }
+    phoneLinkBusy = false;
+    await loadPhoneLink();
+}
+
+// On an http page the mic cannot work; learn the https address once so the mic message can name it.
+if (!window.isSecureContext) {
+    fetch('/api/link').then(r => (r.ok ? r.json() : null)).then(st => {
+        if (st && st.serve_ours && st.address) lucyLinkAddress = st.address;
+    }).catch(() => {});
+}
+
 const UI_ACTIONS = {
     openSettings, closeSettings, closeTokenModal, closeLogsModal, filterSkills, filterConnectors,
     switchSettingsTab, stopServer, sealSafetyChanges, saveToken, runTraceReview, runReflectionNow,
@@ -7284,6 +8760,11 @@ const UI_ACTIONS = {
     toggleModel,                                                       // V6 UI
     loadThoughts, clearThoughts, setThoughtsPaused,                    // V7 D4
     setMoodOn, resetMood,                                              // V7 F2
+    loadPhoneLink, setPhoneServe,                                      // V8 B
+    toggleSection,                                                     // V8 N1
+    pickMicDevice: v => Devices.pick('mic', v), pickSpeakerDevice: v => Devices.pick('speaker', v), pickCameraDevice: v => Devices.pick('camera', v),   // V8 H
+    toggleMicTest: () => Devices.toggleMicTest(), playSpeakerTest: () => Devices.playSpeakerTest(),
+    toggleCamera: () => Devices.toggleCamera(), showHerFrame: () => Devices.showHer(),
 };
 
 function runUiAction(name, el, ev) {
@@ -7310,3 +8791,22 @@ function bindUiActions(root = document) {
     }
 }
 bindUiActions();
+
+// ---- Preview mode (V8 N2): the page inside the theme hover preview (/?preview=<theme>, framed by Settings only) ----
+// The early script in chat.html already cut the network, mic and storage in this frame. Here: show a small demo chat and
+// follow the tile the mouse is on (a message from the parent window, same origin only).
+if (window.__LUCY_PREVIEW__) {
+    const showDemo = () => {
+        if (!chatContainer || chatContainer.querySelector('.message-row')) return;
+        addMessage('Hi Lucy, what is on my list for today?', true);
+        addMessage('Here is what I found:\n\n- **Dentist** at 15:30\n- Call the bank before 17:00\n- Pick up the parcel\n\n```python\nprint("all done")\n```', false);
+        addMessage('Thanks, that is perfect.', true);
+    };
+    setTimeout(showDemo, 300);
+    setTimeout(showDemo, 1200);
+    window.addEventListener('message', ev => {
+        if (ev.origin !== location.origin || ev.source !== window.parent) return;
+        const d = ev.data;
+        if (d && d.type === 'lucy-preview-theme' && THEMES.some(t => t.id === d.theme)) applyTheme(d.theme, false);
+    });
+}
