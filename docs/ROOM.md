@@ -8,7 +8,7 @@ cozy", "lights off", "save this as Focus") or let her pick a scene when it fits 
 
 Setup (once, type `powershell` first):
 
-1. `.venv\Scripts\python -m pip install openrgb-python==0.2.15`
+1. `.venv\Scripts\python -m pip install openrgb-python==0.3.8`
 2. Nothing else: when nothing answers on port 6742 Lucy starts OpenRGB **headless** (`OpenRGB.exe --server`, no
    window) and waits while it scans your devices. If you keep the OpenRGB window open yourself, switch on
    SDK Server > Start Server in it instead.

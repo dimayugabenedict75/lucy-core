@@ -43,8 +43,7 @@ def facets():
         out.append((0, True, k, [(CX, CY), pt(1, k)[:2], pt(1, k + 1)[:2]]))
     for i in range(1, len(RINGS) - 1):
         for k in range(M):
-            a0, a1, b0 = pt(i, k)[:2], pt(i, k + 1)[:2], pt(i + 1, k)[:2]
-            b1 = pt(i + 1, k + 1)[:2]
+            a0, a1 = pt(i, k)[:2], pt(i, k + 1)[:2]
             if i % 2:                                        # ring i+1 sits between the points of ring i (and the reverse)
                 up, down = [a0, a1, pt(i + 1, k + 1)[:2]], [pt(i + 1, k + 1)[:2], pt(i + 1, k)[:2], a0]
             else:

@@ -70,7 +70,7 @@ class TurnLimits:
     max_calls_per_tool: int = 40
     max_calls_per_turn: int = 0
     max_navigations: int = 15
-    max_destructive: int = 10
+    max_destructive: int = 50
     per_tool: dict = field(default_factory=lambda: dict(PER_TOOL_DEFAULT))   # last: callers pass the others by position
 
 

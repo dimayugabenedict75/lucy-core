@@ -124,7 +124,7 @@ schtasks /Create /TN "Lucy Core" /SC ONLOGON /TR "powershell.exe -NoProfile -Win
 
 Use either this or the desktop app, not both (the script will not start a second Lucy on a busy port).
 
-## Desktop app (desktop/)
+## Desktop app (desktop_tauri/)
 
 It loads `http://127.0.0.1:47820`, so it is signed in automatically. Its Stop/Restart calls send the key in the
 `X-API-Key` header (read from `DEV_API_KEY`). It starts `python -m lucy.server.server` with `LUCY_SUPERVISED=1`, so the

@@ -127,3 +127,11 @@ def test_overflow_error_names_the_real_cause():
     r = run([big, big], cfg=LoopConfig(ctx_tokens=3000, max_tokens=256))
     assert r.errors and "too long for the model's context" in r.errors[0]["error"]
     assert "Failed to connect to brain" not in r.errors[0]["error"]
+
+
+def test_a_long_chat_of_short_messages_is_summarised_before_the_400_ceiling():
+    from lucy.server import compaction as C
+    msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": "ok", "_rid": i + 1} for i in range(302)]
+    take = C.choose(msgs, len, 1_000_000)
+    assert take and len(msgs) - len(take) <= C.KEEP_AFTER and take == list(range(len(take)))
+    assert C.choose(msgs[:300], len, 1_000_000) is None

@@ -25,7 +25,7 @@ async def server_restart(
     """Restart Lucy Core (plan item R2: the ONE restart mechanism).
 
     Restart = a clean stop with exit code 75. Whoever started Lucy with LUCY_SUPERVISED=1 starts her again:
-    the desktop app (desktop/main.js) or start_lucy.ps1. Started any other way (old .bat files, plain uvicorn),
+    the desktop app (desktop_tauri), tools/waker.py or start_lucy.ps1. Started any other way (old .bat files, plain uvicorn),
     nothing would bring her back, so the request is refused with 409 and a hint instead of silently doing nothing.
     It does NOT restart the llama servers (47821/47822) or the audio server (47824).
     """

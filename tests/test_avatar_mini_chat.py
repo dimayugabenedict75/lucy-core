@@ -95,3 +95,32 @@ def test_the_mini_chat_leaves_no_agent_trace(api, monkeypatch, tmp_path):
     assert not trace.exists()
     api._agent_trace({"session": "normal", "event": "tool_call"})
     assert trace.read_text(encoding="utf-8").count("tool_call") == 1
+
+
+# -- V8 G1: one saved avatar session, private to its window -----------------------------------------------------
+def test_the_avatar_session_is_kept_hidden_and_not_searched(api):
+    sid = "avatar-main"
+    api._append_message(sid, "user", "zebrafinch is our avatar word")
+    api._append_message("g1-normal", "user", "hello")
+    try:
+        api._purge_temp_sessions()
+        assert api._session_exists(sid)                                  # survives a restart's clean-up
+        assert sid not in api._list_sessions_db()
+        assert not [r for r in api._search_messages("zebrafinch")["results"] if r["session_id"] == sid]
+        assert not any(r["session_id"] == sid for r in api._reflect_fetch(0, 10_000))
+        assert api._proactive_pick_session() != sid
+        from lucy.memory.history import search_history
+        assert not search_history(api._conn, api._db_lock, "zebrafinch")
+    finally:
+        api._delete_session_db(sid)
+        api._delete_session_db("g1-normal")
+
+
+def test_the_avatar_chat_can_search_its_own_old_messages(api):
+    from lucy.memory.history import search_history
+    api._append_message("avatar-main", "user", "quokkabird lives in the avatar chat")
+    try:
+        assert search_history(api._conn, api._db_lock, "quokkabird", own_hidden="avatar-main")
+        assert not search_history(api._conn, api._db_lock, "quokkabird")
+    finally:
+        api._delete_session_db("avatar-main")

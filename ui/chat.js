@@ -29,7 +29,7 @@ function authHeaders(extra = {}) {
     };
 })();
 
-// In-page text prompt. window.prompt() does not exist in the Electron desktop app (it throws), which broke the
+// In-page text prompt. window.prompt() does not exist in some app windows (it throws), which broke the
 // approval PIN, Seal and the Library prompts there (2026-11-28). Resolves to the text, or null when cancelled.
 function lucyPrompt(message, {password = false, value = '', okLabel = 'OK'} = {}) {
     return new Promise(resolve => {
@@ -1659,6 +1659,8 @@ filesToSend.forEach(f => formData.append('files', f));
                             } else {
                                 scrollToBottom();
                             }
+                        } else if (data.context) {
+                            if (data.context.session_id === currentSessionId) deskShowMeter(data.context);
                         } else if (data.turn) {
                             deskTurn(streamingBubble, data.turn);
                         } else if (data.turn_done) {
@@ -1887,6 +1889,7 @@ const AUTOSAVE_FIELDS = [
     {id: 'reasoningSelect', key: 'reasoning'},
     {id: 'kvCacheSelect', key: 'kv_cache'},
     {id: 'flashAttnSelect', key: 'flash_attn'},                  // V6 B3
+    {id: 'speedupSelect', key: 'speedup'},                       // V8 I
     {id: 'lucyModeSelect', key: 'mode'},                         // V6 E: lazy / proactive
     {id: 'ttsSelect', key: 'voice'},
 ];
@@ -2900,22 +2903,26 @@ const LuxGems = (() => {
     // put the picture's centre under the logo (or in the middle of the window when the chat is open)
     function place() {
         if (!host) return;
-        const r = host.getBoundingClientRect();
-        if (r.width < 2 || r.height < 2) return;
-        const scale = Math.max(r.width / DW, r.height / DH);
-        let cx = r.width / 2, cy = r.height * 0.44;
+        // Everything here is in CSS pixels, because it is written back into the style. With Appearance > Zoom the
+        // measured rectangles are already zoomed, so they are divided by it (else the picture shrinks twice).
+        const r = host.getBoundingClientRect(), box = host.parentElement;
+        const zoom = box && box.offsetWidth ? box.getBoundingClientRect().width / box.offsetWidth || 1 : 1;
+        const W = host.offsetWidth, H = host.offsetHeight;
+        if (W < 2 || H < 2) return;
+        const scale = Math.max(W / DW, H / DH);
+        let cx = W / 2, cy = H * 0.44;
         const logo = document.querySelector('.hero-logo');
         const stage = host.closest('.chat-stage');
         if (logo && (!stage || stage.classList.contains('is-empty'))) {
             const l = logo.getBoundingClientRect();
-            if (l.width > 8) { cx = l.left + l.width / 2 - r.left; cy = l.top + l.height / 2 - r.top; }
+            if (l.width > 8) { cx = (l.left + l.width / 2 - r.left) / zoom; cy = (l.top + l.height / 2 - r.top) / zoom; }
         }
         // the picture is only so much bigger than the window: keep its edges outside it
-        const mx = ((PW - r.width / scale) / 2) * scale, my = ((PH - r.height / scale) / 2) * scale;
-        cx = Math.max(r.width / 2 - mx, Math.min(r.width / 2 + mx, cx));
-        cy = Math.max(r.height / 2 - my, Math.min(r.height / 2 + my, cy));
+        const mx = ((PW - W / scale) / 2) * scale, my = ((PH - H / scale) / 2) * scale;
+        cx = Math.max(W / 2 - mx, Math.min(W / 2 + mx, cx));
+        cy = Math.max(H / 2 - my, Math.min(H / 2 + my, cy));
         lay = {scale, ox: cx - (PW / 2) * scale, oy: cy - (PH / 2) * scale};
-        hostW = r.width;
+        hostW = W;
         host.style.backgroundSize = `${(PW * scale).toFixed(1)}px ${(PH * scale).toFixed(1)}px`;
         host.style.backgroundPosition = `${lay.ox.toFixed(1)}px ${lay.oy.toFixed(1)}px`;
         placed = true;
@@ -3440,7 +3447,7 @@ function saveSetting(key, value) {
     } else if (APPEARANCE[key]) {                     // V8 N2: font, font_size, zoom, density, chat_width, animations
         chooseAppearance(key, value);
         return;
-    } else if (key === 'model' || key === 'temperature' || key === 'reasoning' || key === 'kv_cache' || key === 'flash_attn' || key === 'mode') {
+    } else if (key === 'model' || key === 'temperature' || key === 'reasoning' || key === 'kv_cache' || key === 'flash_attn' || key === 'speedup' || key === 'mode') {
         saveLlmSetting(key, value);
         return;                       // flashSaved() is called once the server confirms
     } else {
@@ -3472,6 +3479,8 @@ function _applyLlmStatus(st) {
     if (r) r.value = st.reasoning ? 'on' : 'off';
     const kv = document.getElementById('kvCacheSelect');
     if (kv) kv.value = st.kv_cache.startsWith('q4') ? 'q4' : 'q8';
+    const sp = document.getElementById('speedupSelect');
+    if (sp) sp.value = st.speedup ? 'on' : 'off';
     const lm = document.getElementById('lucyModeSelect');                      // V6 E
     if (lm && st.mode) lm.value = st.mode === 'proactive' ? 'proactive' : 'lazy';
     const fa = document.getElementById('flashAttnSelect');                     // V6 B3
@@ -3867,6 +3876,11 @@ async function removeConnector(id) {
 }
 
 // Browser/phone: after a restart, wait until the server has gone down and come back, then reload.
+// V8 P1: inside the Android app (its WebView says "; wv)") a page that reloads while Lucy is off becomes a browser
+// error. Go back to the app's own start screen instead, which has the "Turn on Lucy" button.
+const inPhoneApp = () => /; wv\)/.test(navigator.userAgent) && location.hostname.endsWith('.ts.net');
+function goToPhoneStart() { location.replace('http://tauri.localhost/?stopped=1'); }
+
 async function reloadWhenServerBack() {
     const up = async () => { try { return (await fetch('/api/health', {cache: 'no-store'})).ok; } catch (_) { return false; } };
     const t0 = Date.now();
@@ -3877,16 +3891,15 @@ async function reloadWhenServerBack() {
         if (!ok) wentDown = true;
         else if (wentDown || Date.now() - t0 > 8000) break;
     }
+    if (inPhoneApp() && !await up()) return goToPhoneStart();
     window.location.reload();
 }
 
 async function restartServer() {
     if (!confirm('Restart Lucy Core server?')) return;
-    // Desktop app: it closes this window, restarts the server and reopens the window by itself.
     statusHoldUntil = Date.now() + 60000;               // the poller says "Reconnecting..." until she is back
     statusHoldKind = 'restart';
     statusSawDown = false;
-    if (window.lucyDesktop) { setStatus('Restarting...', 'var(--warn)'); try { await window.lucyDesktop.restart(); } catch (_) {} return; }
     try {
         const res = await fetch(`/api/server/restart`, {method: 'POST'});
         const data = await res.json().catch(() => ({}));
@@ -3900,10 +3913,8 @@ async function restartServer() {
 
 async function stopServer() {
     if (!confirm('Stop Lucy Core server?')) return;
-    // Desktop app: stops the server and ports, then closes the app.
     statusHoldUntil = Date.now() + 3600000;             // stopped on purpose: keep saying so
     statusHoldKind = 'stop';
-    if (window.lucyDesktop) { setStatus('Stopping...', 'var(--danger)'); try { await window.lucyDesktop.stop(); } catch (_) {} return; }
     try {
         // The server kills its own process, so the response may never arrive —
         // a dropped connection here is expected, not an error.
@@ -3911,9 +3922,8 @@ async function stopServer() {
         setStatus('Server stopped', 'var(--danger)');
         const stopBtn = document.getElementById('stopBtn');
         if (stopBtn) stopBtn.classList.add('stop');
-        setTimeout(() => {
-            window.location.reload();
-        }, 2000);
+        // no reload: there is no server to load the page from
+        if (inPhoneApp()) setTimeout(goToPhoneStart, 1500);
     } catch (e) {
         console.error('Stop failed:', e);
     }
@@ -4045,6 +4055,8 @@ async function pollStatus() {
         if (d.phase === 'loading' || d.phase === 'stopping') next = 1000;
     } catch (e) {
         statusFails++;
+        // stopped from the PC while the phone app was open (about 10 s of silence, not a restart)
+        if (statusFails >= 6 && !document.hidden && statusHoldKind !== 'restart' && inPhoneApp()) goToPhoneStart();
         if (Date.now() >= statusHoldUntil) {
             if (statusFails === 1) setStatus('Connecting...', 'var(--warn)', 'Waiting for Lucy Core');
             else setStatus('Disconnected', 'var(--danger)', 'Lucy Core does not answer');
@@ -5241,6 +5253,7 @@ function avatarMark(name) { if (!(name in _avatarMarks)) _avatarMarks[name] = Da
 async function openAvatar() {
     if (_avatarOpen) return;
     _avatarOpen = true;
+    avatarChatLoad();
     _avatarMarks = {};
     avatarMark('click');
     // V6 D1: her default look, fetched while the avatar starts, is handed to the renderer before her first frame
@@ -5375,12 +5388,26 @@ function avatarHookFrame() {
     if (api) api.onClick = avatarClicked;
 }
 
-// ---- V4: the Avatar window's mini chat (temporary) -------------------------------------------------------------
-// A session of its own ("avatar-tmp-..."): the server never lists or titles it, and it is deleted when the window
-// closes (and at Lucy's start, if a browser closed with it open). Replies speak, move her face, and can still ask
-// for approval like any chat.
-var _avatarChatSid = null, _avatarChatBusy = false, _avatarChatAbort = null;
-const AVATAR_TEMP_PREFIX = 'avatar-tmp-';
+// ---- the Avatar window's chat (V8 G1) ---------------------------------------------------------------------------
+// One saved session, private to this window: the server never lists or searches it. Reopening continues it. Replies
+// speak, move her face, and can still ask for approval like any chat.
+var _avatarChatSid = 'avatar-main', _avatarChatBusy = false, _avatarChatAbort = null;
+
+async function avatarChatLoad() {
+    try {
+        const resp = await fetch(`/api/sessions/${_avatarChatSid}`, {headers: authHeaders()});
+        if (!resp.ok) return;
+        const messages = (await resp.json()).messages || [];
+        if (!avatarIsOpen() || _avatarChatBusy) return;
+        avatarChatReset();
+        for (const m of messages.slice(-60)) {
+            if (m.role === 'user') avatarChatLine('user', m.content);
+            else if (m.role === 'assistant' && (m.content || '').trim()) avatarBubbleText(avatarChatLine('lucy', ''), m.content);
+        }
+        const log = document.getElementById('avatarChatLog');
+        log.scrollTop = log.scrollHeight;
+    } catch (e) { console.warn('Could not load the avatar chat:', e); }
+}
 
 function avatarChatLine(role, text) {
     const log = document.getElementById('avatarChatLog');
@@ -5420,12 +5447,12 @@ function avatarPlayMedia(path) {
     }
 }
 
-async function avatarChatSend() {
+async function avatarChatSend(spoken) {
     const input = document.getElementById('avatarChatInput');
-    const text = (input.value || '').trim();
+    const said = typeof spoken === 'string';                  // from the round button: a typed draft stays in the box
+    const text = ((said ? spoken : input.value) || '').trim();
     if (!text || _avatarChatBusy || !avatarIsOpen()) return;
-    if (!_avatarChatSid) _avatarChatSid = AVATAR_TEMP_PREFIX + Math.random().toString(36).slice(2, 12);
-    input.value = '';
+    if (!said) input.value = '';
     avatarChatLine('user', text);
     const bubble = avatarChatLine('lucy', '...');
     _avatarChatBusy = true;
@@ -6349,11 +6376,7 @@ async function closeAvatar() {
     closeLookEditor(true);                                    // V5 C: an unsaved preview goes with the window
     _avatarOpen = false;
     if (_avatarChatAbort) { try { _avatarChatAbort.abort(); } catch (e) { /* done already */ } }
-    if (_avatarChatSid) {                                     // the temporary mini chat goes away with the window
-        const sid = _avatarChatSid;
-        _avatarChatSid = null;
-        fetch(`/api/sessions/${encodeURIComponent(sid)}`, {method: 'DELETE', headers: authHeaders()}).catch(() => {});
-    }
+    if (mic.toAvatar) stopMic(true);                          // V8 G2: closing the window releases the microphone
     avatarChatReset();
     clearInterval(_avatarReadyTimer);
     clearTimeout(_actFallback);
@@ -6491,13 +6514,14 @@ async function openChatAt(sessionId, messageId) {
 // language model (POST /api/stt, see stt.py). The text is sent as your message.
 //   tap while listening = stop and send      Esc while listening = cancel
 const MIC_AUTO_SEND = true;      // true: the transcript is sent right away. false: it only fills the message box so you can check it first.
-const MIC_SILENCE_MS = 1800;     // stop by itself after this much quiet once you have spoken (0 = only stop when you tap)
+const MIC_SILENCE_MS = 0;        // stop by itself after this much quiet once you have spoken (0 = only stop when you tap)
 const MIC_MAX_MS = 30000;        // hard limit for one voice message (audio encoders in LLMs usually handle about 30 s per clip)
 const MIC_RATE = 16000;          // what the speech model wants: 16 kHz mono
 
 const micButton = document.getElementById('micButton');
 const mic = {state: 'idle', stream: null, pcm: [], rate: 48000, ctx: null, analyser: null, tap: null, mute: null, raf: 0,
-             startedAt: 0, heardSpeech: false, lastVoiceAt: 0, cancelled: false, placeholder: ''};
+             startedAt: 0, heardSpeech: false, lastVoiceAt: 0, cancelled: false, placeholder: '', toAvatar: false, hold: false};
+const micInput = () => mic.toAvatar ? document.getElementById('avatarChatInput') : messageInput;
 
 // ---- little pop-up message above the input ----
 let micToastTimer = 0;
@@ -6508,8 +6532,10 @@ function showMicToast(text, kind) {
         el.id = 'micToast';
         el.className = 'mic-toast';
         el.setAttribute('role', 'status');
-        (document.getElementById('chatStage') || document.body).appendChild(el);
     }
+    // V8 G2: the avatar window covers the chat, so its mic messages show inside it
+    const home = (mic.toAvatar && avatarIsOpen() && (mic.hold ? document.querySelector('.avatar-body') : document.getElementById('avatarChat'))) || document.getElementById('chatStage') || document.body;
+    if (el.parentNode !== home) home.appendChild(el);
     el.textContent = text;
     el.dataset.kind = kind || 'info';
     el.classList.add('show');
@@ -6544,17 +6570,29 @@ function setMicUi(state) {
     micButton.classList.toggle('busy', state === 'transcribing');
     micButton.setAttribute('aria-pressed', String(state === 'recording'));
     micButton.disabled = state === 'transcribing';
-    document.getElementById('chatForm').classList.toggle('is-listening', state === 'recording');
+    const held = document.getElementById('avatarHold');
+    if (held) {
+        held.classList.toggle('recording', mic.hold && state === 'recording');
+        held.classList.toggle('busy', mic.hold && state === 'transcribing');
+    }
+    const av = document.getElementById('avatarMic');
+    if (av) {
+        av.classList.toggle('recording', mic.toAvatar && state === 'recording');
+        av.classList.toggle('busy', mic.toAvatar && state === 'transcribing');
+        av.setAttribute('aria-pressed', String(mic.toAvatar && state === 'recording'));
+        av.disabled = state === 'transcribing';
+    }
+    document.getElementById('chatForm').classList.toggle('is-listening', !mic.toAvatar && state === 'recording');
     if (state === 'recording') {
         micButton.title = 'Tap to stop and send';
         micButton.setAttribute('aria-label', 'Stop recording and send');
     } else if (state === 'transcribing') {
         micButton.title = 'Transcribing\u2026';
-        messageInput.placeholder = 'Transcribing\u2026';
+        micInput().placeholder = 'Transcribing\u2026';
     } else {
         micButton.title = 'Voice message (tap to talk)';
         micButton.setAttribute('aria-label', 'Voice message');
-        messageInput.placeholder = mic.placeholder || messageInput.placeholder;
+        micInput().placeholder = mic.placeholder || micInput().placeholder;
         micButton.style.removeProperty('--lvl');
     }
 }
@@ -6594,8 +6632,10 @@ async function attachPcmTap(ctx, source) {
     return {tap: proc, mute};
 }
 
-async function startMic() {
+async function startMic(toAvatar, hold) {
     if (mic.state !== 'idle') return;
+    mic.toAvatar = toAvatar === true;
+    mic.hold = hold === true;
     hushSpeech();                                     // E1: talking over Lucy stops her voice
     if (avatarIsOpen()) sendAvatarAct({look: 'user'});   // V4: she looks at you while you talk
     const why = micUnavailableReason();
@@ -6612,7 +6652,7 @@ async function startMic() {
     mic.pcm = [];
     mic.cancelled = false;
     mic.heardSpeech = false;
-    mic.placeholder = messageInput.placeholder;
+    mic.placeholder = micInput().placeholder;
 
     try {
         const AC = window.AudioContext || window.webkitAudioContext;
@@ -6650,10 +6690,10 @@ function micTick() {
         const rms = Math.sqrt(sum / buf.length);
         micButton.style.setProperty('--lvl', Math.min(1, rms * 6).toFixed(3));
         if (rms > 0.02) { mic.heardSpeech = true; mic.lastVoiceAt = now; }
-        else if (MIC_SILENCE_MS && mic.heardSpeech && now - mic.lastVoiceAt > MIC_SILENCE_MS) { stopMic(false); return; }
+        else if (MIC_SILENCE_MS && !mic.hold && mic.heardSpeech && now - mic.lastVoiceAt > MIC_SILENCE_MS) { stopMic(false); return; }
     }
     const secs = Math.floor((now - mic.startedAt) / 1000);
-    messageInput.placeholder = `Listening\u2026 ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}  \u00B7  tap the mic to send  \u00B7  Esc to cancel`;
+    micInput().placeholder = `Listening\u2026 ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}  \u00B7  tap the mic to send  \u00B7  Esc to cancel`;
     if (now - mic.startedAt > MIC_MAX_MS) { stopMic(false); return; }
     mic.raf = requestAnimationFrame(micTick);
 }
@@ -6690,10 +6730,13 @@ async function onMicStopped(chunks, rate, heldMs) {
         }
         const text = ((await res.json()).text || '').trim();
         if (!text) { showMicToast('I did not catch anything. Try again a little closer to the mic.'); return; }
-        const existing = messageInput.value.trim();
-        messageInput.value = existing ? existing + ' ' + text : text;
-        messageInput.dispatchEvent(new Event('input'));
-        if (MIC_AUTO_SEND) onSendClick(); else messageInput.focus();
+        if (mic.toAvatar && !avatarIsOpen()) return;          // the window closed while this was being written down
+        if (mic.hold) { avatarChatSend(text); return; }       // the round button: sent straight away
+        const box = micInput();
+        const existing = box.value.trim();
+        box.value = existing ? existing + ' ' + text : text;
+        box.dispatchEvent(new Event('input'));
+        if (!MIC_AUTO_SEND) box.focus(); else if (mic.toAvatar) avatarChatSend(); else onSendClick();
     } catch (e) {
         console.error('Voice input failed:', e);
         showMicToast('Voice input failed: ' + (e && e.message ? e.message : 'unknown error'), 'error');
@@ -6752,6 +6795,20 @@ micButton.addEventListener('click', () => {
     if (mic.state === 'idle') startMic();
     else if (mic.state === 'recording') stopMic(false);
 });
+function avatarMicToggle() {
+    if (mic.state === 'idle') startMic(true);
+    else if (mic.state === 'recording') stopMic(false);
+}
+// Phone: the round button in the avatar window. Press, speak, press again: it is sent.
+async function avatarTalk() {
+    if (mic.state === 'recording') return stopMic(false);
+    if (mic.state !== 'idle' || _avatarTalkStarting) return;
+    if (_avatarChatBusy) { mic.toAvatar = mic.hold = true; return showMicToast('She is still answering. Try again in a moment.'); }
+    _avatarTalkStarting = true;
+    try { await startMic(true, true); } finally { _avatarTalkStarting = false; }
+    if (mic.state === 'recording') showMicToast('Listening\u2026 press again to send.');
+}
+var _avatarTalkStarting = false;
 document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && mic.state === 'recording') { e.preventDefault(); stopMic(true); }
 });
@@ -8132,14 +8189,19 @@ async function deskRefreshMeter() {
     if (!box) return;
     if (!currentSessionId) { box.hidden = true; return; }
     try {
-        const u = await deskApi('GET', '/api/desk/usage?session_id=' + encodeURIComponent(currentSessionId));
-        const h = n => n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
-        box.hidden = false;
-        box.className = 'desk-meter ' + u.level;
-        document.getElementById('deskMeterFill').style.width = u.pct + '%';
-        document.getElementById('deskMeterText').textContent = `${h(u.tokens)} / ${h(u.limit)}`;
-        box.title = `About ${u.pct}% of the model's memory for this chat is used (estimate). Start a new chat or branch when it is nearly full.`;
+        deskShowMeter(await deskApi('GET', '/api/desk/usage?session_id=' + encodeURIComponent(currentSessionId)));
     } catch (e) { box.hidden = true; }
+}
+// Also called for every live "context" event while a reply is running.
+function deskShowMeter(u) {
+    const box = document.getElementById('deskMeter');
+    if (!box) return;
+    const h = n => n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+    box.hidden = false;
+    box.className = 'desk-meter ' + u.level;
+    document.getElementById('deskMeterFill').setAttribute('stroke-dasharray', u.pct + ' 100');
+    document.getElementById('deskMeterText').textContent = `${h(u.tokens)} / ${h(u.limit)}`;
+    box.title = `About ${u.pct}% of the model's memory for this chat is used. Start a new chat or branch when it is nearly full.`;
 }
 function deskSetPlan(on) {
     desk.plan = !!on;
@@ -8355,7 +8417,7 @@ function _shortAgent(ua) {
     const s = String(ua || '');
     const os = /Android/.test(s) ? 'Android' : /iPhone|iPad/.test(s) ? 'iOS' : /Windows/.test(s) ? 'Windows'
         : /Mac OS/.test(s) ? 'macOS' : /Linux/.test(s) ? 'Linux' : '';
-    const app = /Electron/.test(s) ? 'Lucy desktop app' : /Edg\//.test(s) ? 'Edge' : /Firefox\//.test(s) ? 'Firefox'
+    const app = /Edg\//.test(s) ? 'Edge' : /Firefox\//.test(s) ? 'Firefox'
         : /Chrome\//.test(s) ? 'Chrome' : /Safari\//.test(s) ? 'Safari' : (s ? 'Browser' : 'Unknown');
     return os ? `${app} on ${os}` : app;
 }
@@ -8753,7 +8815,7 @@ const UI_ACTIONS = {
     toggleVoice, setSafetyPaused, setSafetyMode, handleFileSelect,
     loadAuthSessions, signOutOtherSessions,
     importChatFile, renderToolRules, queueAuditLoad, loadAuditLog, exportAuditLog,
-    openAvatar, closeAvatar, avatarChatSend,
+    openAvatar, closeAvatar, avatarChatSend, avatarMicToggle, avatarTalk,
     pickAvatarModel, toggleLookEditor, toggleAvatarChat, closeAvatarDrawers, avatarResetView, lookUndo, lookSurprise,
     lookResetAll, lookSaveAs, lookImport, lookMakePictures,
     toggleNoticing, saveAwareness, forgetNoticed,                      // V6 E

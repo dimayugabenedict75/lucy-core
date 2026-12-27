@@ -24,7 +24,7 @@ from lucy.rag.embedding_engine import DOC, QUERY
 log = logging.getLogger("lucy.core.semantic")
 
 MIN_MSG_CHARS = 25
-TEMP_SESSION_PREFIX = "avatar-tmp-"   # = sessions_db.TEMP_PREFIX (the avatar's temporary mini chat; V5 B3)
+TEMP_SESSION_PREFIX = "avatar-"   # = sessions_db.HIDDEN_PREFIX (the avatar's private chat; V8 G1)
 MAX_MSG_CHARS = 1200
 CHUNK_CHARS = 900
 CHUNK_OVERLAP = 120

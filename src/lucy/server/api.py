@@ -105,16 +105,16 @@ LOG_PATH = str(_paths.RUNTIME / "lucy_core.log")
 
 def _setup_file_logging():
     from logging.handlers import RotatingFileHandler
-    root = logging.getLogger()
+    root_logger = logging.getLogger()
     # Idempotent: uvicorn --reload re-imports this module on every restart.
-    if any(getattr(h, "_lucy_log_file", False) for h in root.handlers):
+    if any(getattr(h, "_lucy_log_file", False) for h in root_logger.handlers):
         return
     try:
         Path(LOG_PATH).parent.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(LOG_PATH, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         handler._lucy_log_file = True
-        root.addHandler(handler)
+        root_logger.addHandler(handler)
         # uvicorn's loggers don't propagate to root, so attach there too
         # (request lines, startup/shutdown messages). "uvicorn.error" is
         # deliberately omitted: it propagates into "uvicorn", so adding it
@@ -950,13 +950,17 @@ def _run_memory_tool(tool_name: str, args: dict) -> str:
         sid = str(args.get("session_id") or "").strip() or None
         if not query and not sid:
             return "Give a query, or a session_id to read that conversation."
+        current = _current_session.get()
+        own = current if _is_temp_session(current) else None     # the avatar chat may look up its own old messages
+        if _is_temp_session(sid) and sid != current:
+            return "No messages found for that session."
         if not query:
             msgs = _history.read_session(_conn, _db_lock, sid)
             return _history.format_results(msgs, f"Latest messages of session {sid}:") or "No messages found for that session."
         res = _history.search_history(
             _conn, _db_lock, query, session_id=sid,
-            exclude_session=None if sid else _current_session.get(),
-            days=args.get("days"), limit=args.get("limit", 5))
+            exclude_session=None if sid or own else current,
+            days=args.get("days"), limit=args.get("limit", 5), own_hidden=own)
         try:                                    # + matches by MEANING (chats, shared files) when Stella is available
             lim = max(1, min(int(args.get("limit", 5) or 5), 15))
             sem = _semantic.search(query, kinds=("msg", "file", "image"), limit=lim, session_id=sid,
@@ -1123,8 +1127,8 @@ _STICKY_TURNS = 3
 _RESEARCH_PREFIX = re.compile(r"^\s*(?:/research|research)\s*:?\s*", re.IGNORECASE)
 
 
-# --- Desktop app (Electron) supervision -------------------------------------------------------------------
-# desktop/main.js starts this server with LUCY_SUPERVISED=1. In that mode a restart is "exit with code 75":
+# --- Desktop app supervision -------------------------------------------------------------------------------
+# desktop_tauri (and tools/waker.py) start this server with LUCY_SUPERVISED=1. In that mode a restart is "exit with code 75":
 # the desktop app sees the exit, starts the server again and reopens its window. Exit code 0 = a real stop,
 # so the desktop app closes too. Without LUCY_SUPERVISED (bat files, --reload) nothing changes.
 SUPERVISED = os.environ.get("LUCY_SUPERVISED") == "1"
@@ -1339,7 +1343,7 @@ def _proactive_pick_session() -> str:
     mini chat, which is deleted when its window closes: V5 B3)."""
     with _db_lock:
         row = _conn.execute("SELECT session_id FROM sessions WHERE session_id NOT LIKE 'cli-%' AND session_id NOT LIKE ? "
-                            "AND session_id NOT LIKE 'eval-%' ORDER BY updated_at DESC LIMIT 1", (TEMP_PREFIX + "%",)).fetchone()
+                            "AND session_id NOT LIKE 'eval-%' ORDER BY updated_at DESC LIMIT 1", ("avatar-%",)).fetchone()
     sid = row["session_id"] if row else "default"
     _ensure_session(sid)
     return sid
@@ -1578,7 +1582,7 @@ def _reflect_fetch(after_id: int, limit: int) -> list:
             "SELECT rowid AS id, session_id, role, content, created_at FROM messages WHERE rowid > ? "
             "AND role IN ('user', 'assistant') AND session_id NOT LIKE 'cli-%' AND session_id NOT LIKE 'proactive%' "
             "AND session_id NOT LIKE ? AND session_id NOT LIKE 'eval-%' ORDER BY rowid DESC LIMIT ?",
-            (after_id, TEMP_PREFIX + "%", limit)).fetchall()
+            (after_id, "avatar-%", limit)).fetchall()
     return [{k: r[k] for k in r.keys()} for r in reversed(rows)]
 
 

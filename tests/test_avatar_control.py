@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def tree(tmp_path, monkeypatch):
+    if not (ROOT / "lucy_avatar" / "bridge.example.toml").is_file():
+        pytest.skip("lucy_avatar/ is not part of this copy")
     d = tmp_path / "lucy_avatar"
     (d / "web" / "vendor").mkdir(parents=True)
     (d / "bridge.example.toml").write_text((ROOT / "lucy_avatar" / "bridge.example.toml").read_text(encoding="utf-8"),

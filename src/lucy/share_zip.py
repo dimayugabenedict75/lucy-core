@@ -14,13 +14,14 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ALLOW_DIRS = ("src", "ui", "tests", "tools", "docs", "desktop", "desktop_shell", "evals", ".core", "assets/logo")
+ALLOW_DIRS = ("src", "ui", "tests", "tools", "docs", "desktop_tauri", "mobile_tauri", "evals", ".core", "assets/logo")
 ALLOW_FILES = ("config.yaml", "requirements.txt", "requirements.lock", "pytest.ini", "ruff.toml", "CLAUDE.md",
                "lucy.ps1", "start_lucy.ps1", "seal.bat", ".gitignore")
 DENY_PARTS = {"runtime", "node_modules", "__pycache__", ".pytest_cache", "target", ".venv", "venv", "models", "dist",
               "build", ".git", "lucy_audio", "tools_user"}
 DENY_NAMES = {".coverage", "google_client_secret.json", "google_token.json", "approval_pin.json", ".env",
-              "auth_sessions.sqlite", "sessions.sqlite", "Cargo.lock"}
+              "auth_sessions.sqlite", "sessions.sqlite", "Cargo.lock",
+              "google-services.json", "fcm_service_account.json"}
 DENY_SUFFIX = (".sqlite", ".sqlite-wal", ".sqlite-shm", ".db", ".gguf", ".pyc", ".log", ".jsonl", ".zip", ".exe", ".dll")
 
 

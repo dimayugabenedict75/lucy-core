@@ -147,7 +147,8 @@
     animation: oilSheen 6s ease-in-out infinite alternate;     /* V7 C5: the colours flow a little quicker */
 }
 @keyframes oilSheen { from { background-position: 0% 50%; } to { background-position: 100% 50%; } }
-:root[data-theme="oilslick"] .chat-stage > :not(.fx-oil) { position: relative; z-index: 1; }
+/* :where() = no weight: this only lifts plain children above the oil and never undoes .hero's own centred placing */
+:where(:root[data-theme="oilslick"] .chat-stage) > :where(:not(.fx-oil)) { position: relative; z-index: 1; }
 
 /* ---------------------------------------------------------------- LUXURY (premium, animated; V7 C5) */
 /* Brilliant-cut diamond: dark polished facets (tools/gen_facets.py), crystal-edged buttons with a slow light sweep,
@@ -343,7 +344,7 @@
     animation: none;
 }
 @keyframes luxBrilliance { to { background-position-x: var(--lux-tile, 600px); } }
-:root[data-theme="luxury"] .chat-stage > :not(.fx-lux):not(.fx-oil) { position: relative; z-index: 1; }
+:where(:root[data-theme="luxury"] .chat-stage) > :where(:not(.fx-lux):not(.fx-oil)) { position: relative; z-index: 1; }
 
 /* ---------------------------------------------------------------- GLASS */
 /* Clear glass: every surface is a frosted, see-through pane over a bright backdrop of colour spheres, with a white

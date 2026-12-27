@@ -665,10 +665,11 @@ def test_the_launch_command_of_the_moe_follows_the_settings_like_the_12b(tmp_pat
     m = LLMManager(runtime=m.runtime)
     big = m.models["big"]
     argv = m._build_argv(big)
-    assert argv[argv.index("--n-cpu-moe") + 1] == str(moe_setup.DEFAULT_N_CPU_MOE) and "--no-mmproj-offload" in argv
+    assert "--n-cpu-moe" not in argv and "--no-mmproj-offload" in argv
     assert argv[argv.index("--mmproj") + 1].endswith("Epsilon-mmproj-Q8_0.gguf") and argv[argv.index("-m") + 1].endswith("Epsilon-IQ3_S.gguf")
     assert argv[argv.index("-b") + 1] == "2048" and argv[argv.index("-ub") + 1] == "512" and argv[argv.index("-t") + 1] == str(moe_setup.DEFAULT_THREADS) and argv[argv.index("-tb") + 1] == str(moe_setup.DEFAULT_THREADS_BATCH)
-    for flag in ("--flash-attn", "--cache-type-k", "--cache-type-v", "-c", "-ngl", "--reasoning", "--parallel"):
+    assert argv[len(argv) - argv[::-1].index("-ngl")] == "99"                       # the entry's -ngl comes last, so it wins
+    for flag in ("--flash-attn", "--cache-type-k", "--cache-type-v", "-c", "--reasoning", "--parallel"):
         assert argv.count(flag) == 1, flag                                     # Settings and the defaults add these once; the entry adds none
     assert argv[argv.index("--reasoning") + 1] == "off" and argv[argv.index("--flash-attn") + 1] == "off" and argv[argv.index("--cache-type-k") + 1] == "f16"
     assert "--reasoning-budget" not in argv                                    # the MoE entry turns Reasoning off without the forced budget (V8)

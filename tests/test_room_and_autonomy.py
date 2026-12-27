@@ -150,10 +150,10 @@ def test_off_and_restore(tmp_path):
     L, log, _, _ = _lights(tmp_path)
     L.off()
     assert ("clear",) in log
-    assert "back" in L.restore() and log[-1] == ("load_profile", LG.BACKUP_PROFILE)
+    assert "back" in L.restore() and log[-2:] == [("load_profile", LG.BACKUP_PROFILE), ("disconnect",)]
     L.settings.save({"user_profile": "Default"})
     L.restore()
-    assert log[-1] == ("load_profile", "Default")
+    assert log[-2] == ("load_profile", "Default")
 
 
 def test_a_dropped_connection_is_rebuilt_once(tmp_path):
@@ -161,7 +161,7 @@ def test_a_dropped_connection_is_rebuilt_once(tmp_path):
     L.status()
     broken["v"] = True                                                   # OpenRGB restarted / socket closed
     L.off()
-    assert len(made) == 2 and ("clear",) in log
+    assert len(made) == 3 and ("clear",) in log      # + one after the backup save (C3)
 
 
 def test_lights_switched_off_in_settings(tmp_path):
@@ -227,7 +227,7 @@ def test_asking_about_lights_or_fans_brings_the_tools():
 def test_openrgb_python_is_pinned():
     lock = (ROOT / "requirements.lock").read_text(encoding="utf-8")
     reqs = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-    assert "openrgb-python==0.2.15" in lock and "openrgb-python" in reqs
+    assert "openrgb-python==0.3.8" in lock and "openrgb-python" in reqs
 
 
 # --------------------------------------------------------------------------------------------- G

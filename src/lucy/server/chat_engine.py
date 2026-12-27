@@ -709,6 +709,8 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
                 _speech.cancel()
             yield f"data: {json.dumps(ev.data)}\n\n"
             return
+        elif ev.kind == "context":
+            yield f"data: {json.dumps({'context': {**ev.data, 'session_id': session_id}})}\n\n"
         elif ev.kind == "metrics":
             _stats = ev.data
 

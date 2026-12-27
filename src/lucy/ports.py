@@ -7,7 +7,8 @@ environment variable, and everything follows: the server, the model and plugin l
     47823  STELLA   Stella embeddings (llama.cpp)  /
     47824  AUDIO    lucy_audio (voice server)      \\  plugins
     47825  AVATAR   lucy_avatar (Live2D, plan V4)  /
-    47826  ASR      speech-to-text llama-server (optional, plan V5 A6; 47827-47829 free)
+    47826  ASR      speech-to-text llama-server (optional, plan V5 A6)
+    47827  WAKE     tools/waker.py, the phone's "turn on Lucy" helper (47828-47829 free)
 
 Before 2026-12-01 they were 8090 / 8080 / 8081 / 8092 / 8091 (OLD below): saved settings that still name an old
 default port are moved to the new one when they are read (llm_manager, embed_manager).

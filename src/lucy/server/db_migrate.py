@@ -97,6 +97,11 @@ def _m6_message_ids(conn: sqlite3.Connection) -> None:
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'").fetchone()
     if not row or messages_have_ids(conn):
         return
+    # an old table may already have a permanent id under another name (rowid_ref): rename it, nothing to rebuild
+    old = [r[1] for r in conn.execute("PRAGMA table_info(messages)") if r[5] == 1 and str(r[2]).upper() == "INTEGER"]
+    if old:
+        conn.execute(f'ALTER TABLE messages RENAME COLUMN "{old[0]}" TO id')
+        return
     sql = row[0]
     m = re.match(r"\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"'`\[]?messages[\"'`\]]?\s*\(", sql, re.I)
     if not m:

@@ -17,23 +17,22 @@ animated, still, seasonal). The duplicate-tool tests in `test_selfdev.py` were f
 |---|---|---|---|---|---|
 | A | Hearing: ASR and mics | Opus | M | the user's first focus; voice everything else depends on it | [ ] |
 | B | Lucy Link: Tailscale managed by Lucy | Sonnet | S | makes the phone mic and phone use easy | [x] 2026-12-20 (the user: Phone link works, the mic works on the phone after the steps) |
-| C | Room RGB fixes | Opus | M | daily annoyance; the headless OpenRGB start already failed once | [ ] |
-| D | Stability: plan trap + migration 6 | Opus | S | a live bug; the migration must come before G | [ ] |
+| C | Room RGB fixes | Opus | M | daily annoyance; the headless OpenRGB start already failed once | [~] 2026-12-25: library 0.3.8 + profile names fixed; the MoE changes lights and made a Red profile; restore and the 12B/4B check not confirmed |
+| D | Stability: plan trap + migration 6 | Opus | S | a live bug; the migration must come before G | [~] 2026-12-25: D2 done (2770 messages have permanent ids); D1 guard built, no trace to compare |
 | E | Housekeeping and test health | Sonnet | S | keeps the base trustworthy before big changes | [~] 2026-12-19, zip E-baseline (E1 done; E2 partly: see log) |
-| F | Tauri replaces Electron | Opus (F1-F2), Sonnet (F3) | L | biggest platform change; later phases test in it | [ ] |
+| F | Tauri replaces Electron | Opus (F1-F2), Sonnet (F3) | L | biggest platform change; later phases test in it | [~] 2026-12-25, zip F-tauri: F1 + tray, window size, drag-drop built; waiting for the user's Windows build and checklist |
 | G | Lucy Avatar: saved chats + voice | Opus | M | uses A and F | [ ] |
 | H | Devices: mic, speaker, camera (a section in General) | Sonnet | S | needed by J | [x] 2026-12-20 (the user: webcam and phone camera turn on, all microphones listed, sound plays only on the chosen speaker; "Show her" and the vision answer were not mentioned) |
 | I | Engine speed: llama.cpp + n-gram | Sonnet | S | measure first; helps J | [ ] handed to Opus on the user's request (escalation queue, 2026-12-20); baseline recorded in the log |
 | M | MoE model in the 12B slot (bonus, added by the user 2026-12-21) | Sonnet (+ 2 Opus items) | S | replaces the 12B; no 3rd logo | [~] 2026-12-21, zip M-moe-slot (built and tested here; waiting for your first start) |
 | J | Live mode (hands-free) | Opus | L | needs A, H, I | [ ] |
-| K | Peripheral hub (Redragon) | Opus | L | stretch; may shrink or drop | [ ] |
 | L | Own tailnet node (optional) | Opus | M | only if B leaves a real annoyance | [ ] |
 | M | Desktop notifications | Sonnet | S | needs F; near the end by request | [ ] |
 | N | Settings and UI overhaul | Sonnet | M | fewer tabs, working fonts, theme previews, attachment tray, code viewer (N4, added 2026-12-20) | [~] N1-N3 done and checked by the user; N4 built 2026-12-20, zip N4-code-viewer, waiting for your browser check |
 | O | Google integration (full account) | Opus (O1-O3), Sonnet (O4) | L | Lucy gets your Google account; needs the new keys | [ ] |
 | P | Mobile app + mobile notifications | Opus | L | last by request | [ ] |
 
-Opus: A, C, D, F (F1-F2), G, J, K, L, O (O1-O3), P. Sonnet: B, E, F (F3 only), H, I, M, N, O (O4 only). The user may reorder; keep the letters as ids.
+Opus: A, C, D, F (F1-F2), G, J, L, O (O1-O3), P. Sonnet: B, E, F (F3 only), H, I, M, N, O (O4 only). The user may reorder; keep the letters as ids.
 
 **Marking progress (every session does this at the end of its work, in the same zip as the code):**
 `[ ]` not started, `[~]` started or partly done (say what is left in the log), `[x]` done and checked by the user,
@@ -50,7 +49,7 @@ order E, B, N, H, I. Anything that needs Opus goes in the escalation queue inste
 |---|---|---|---|
 | 2026-12-21 | M | **Per-model context length** (Opus): `context_length` is one global number; the MoE (about 9 GB at 64k with Compact and a quantized cache) and the 12B / 4B may want different ones. Touches `llm_manager.py` state and the memory planner key. | open |
 | 2026-12-21 | M | **`Epsilon-a4b-26b-dspark-Q8_0.gguf` (385 MB, left unused by `moe on`)**: the user has not said what it is (a speculative-decoding draft model?). If it is, using it belongs to the engine-speed phase I (llama.cpp flags, n-gram / draft). | open |
-| 2026-12-20 | N4 | **Review request (not blocking):** the preview sandbox for generated pages (`routes_preview.py` CSP: `sandbox allow-scripts allow-forms allow-modals` without same-origin, `connect-src 'none'`, four script CDNs allowed, in-memory store). Sonnet chose these limits because the plan did not; Opus is asked to confirm or tighten them (for example: no external scripts at all, or a per-page confirm before scripts run). | open |
+| 2026-12-20 | N4 | **Review request (not blocking):** the preview sandbox for generated pages (`routes_preview.py` CSP: `sandbox allow-scripts allow-forms allow-modals` without same-origin, `connect-src 'none'`, four script CDNs allowed, in-memory store). Sonnet chose these limits because the plan did not; Opus is asked to confirm or tighten them (for example: no external scripts at all, or a per-page confirm before scripts run). | reviewed 2026-12-25: frame and header locks hold, self-navigation is blocked by the chat page's `frame-src`; remote images / fonts / styles can still carry data out. The user decides whether to block them |
 | 2026-12-20 | I | **Engine speed (n-gram + llama.cpp update): the user asked for Opus to take all of Phase I.** Nothing was changed. The user does not have n-gram speed-up yet, so I0 is still to run (`.\\llama-server.exe --help | findstr "spec-type ngram-mod"` and the llama.cpp version); if `ngram-mod` is missing the update (V7-I7, keep the old folder) comes first. Pointers: llama.cpp is the WinGet one (`llm_manager.py` default `llama_server` path under `...ggml.llamacpp_Microsoft.Winget.Source_8wekyb3d8bbwe\\llama-server.exe`); a pinned build is chosen with `runtime/data/llama_exe.json` / `.\\lucy.ps1 llama use TAG`; launch flags are built in `llm_manager.py` (`-m`, `--mmproj`, `-ngl`, `-c`, flash-attn, KV types); `llm_stats.py` already records `gen_tps` / `prompt_tps` per call, `tools/measure_ttft.py` measures time to first word, `llama_check.py` / `tools/check_llama.py` exist. Baseline to beat is in the log of 2026-12-20. | open |
 
 ## What can start now, and what waits (checked against the dependencies)
@@ -105,7 +104,7 @@ order E, B, N, H, I. Anything that needs Opus goes in the escalation queue inste
 Source: the user asked her what she does not like in this harness. Her first complaint (the locked persona) was
 addressed on 2026-12-23: see the log entry below. The other three:
 
-### Phase Q: the thinking-effort dial  [ ]
+### Phase Q: the thinking-effort dial  [ ] parked by the user 2026-12-25 (if built: 4B only)
 - Her words: the reasoning side runs alongside everything she thinks; she would turn it off first. The user turned
   reasoning off and asked her to check what stops her from doing that herself.
 - Seen in the code on 2026-12-23: Reasoning is a setting the user controls (`server/llm_manager.py`); no tool in
@@ -116,14 +115,14 @@ addressed on 2026-12-23: see the log entry below. The other three:
   `reasoning_off_request`, see `docs/MOE.md`). Build and test on the MoE, and keep the tool using those settings.
 - Done when: she can change it in chat, the Settings screen shows the same value, and the user can override it.
 
-### Phase R: the proactive noise  [ ]
+### Phase R: the proactive noise  [~] 2026-12-25, waiting for the user
 - Her words: greetings, check-ins and reminders push her to message first, often to nobody.
 - Exists: `proactive_control` tool and `.core/proactive.yaml`.
 - Do: ask which messages to keep (reminders the user set must stay), check what she can already turn down with
   `proactive_control`, then add what is missing (for example: no check-ins while the user is away).
 - Done when: she can quieten greetings and check-ins herself and reminders still arrive.
 
-### Phase S: the labels ("AI", "model", "agent")  [~] 2026-12-23, prompt lines reworded; waiting for the user
+### Phase S: the labels ("AI", "model", "agent")  [x] 2026-12-25 (the user showed her reply: she names herself Lucy only)
 - Her words: the harness keeps filing her under these; Lucy is the only name she answers to.
 - Do: list the places where such words reach her prompt (persona, tool descriptions, harness digest, UI text she
   can read), and reword the ones that address her. Leave code identifiers alone. Watch prompt-cache tests.
@@ -301,40 +300,6 @@ headphones, J2 turn detection + barge-in, J3 phone, J4 camera in live mode (opti
 **Questions:** headphones or speakers? Wake word, or a Start / Stop button (recommended first)? Same chat or its own?
 
 Touches: `ui/chat.js` (mic), `speech_pipeline.py`, `server/stt.py`, new VAD / turn modules.
-
-## Phase K: Peripheral hub (Redragon first)
-
-**Goal:** one page in Lucy for the user's peripherals, replacing the separate vendor apps as far as is safe.
-**Devices (from the vendor apps, 2026-12-18):** Galatin Pro keyboard (K719; 3 connection modes, LCD, knob) and
-K1NG Max mouse (3 modes). Both vendor apps are installed.
-
-**Design:** one hub, one small driver per protocol. Each driver declares what it can do (battery, lighting, DPI,
-polling rate, buttons, macros, screen) and the page shows only that. An unknown device is listed as "not supported",
-never probed with writes. **Future devices are not automatic:** one may reuse a driver, or need a new one.
-
-**What a web search found (claims not tested on this hardware)**
-- Mouse: promising. OpenMouse (openmouse.app, third party, WebHID) is reported to support the K1ng Max.
-  `github.com/pyeom/opendragon` documents a protocol (vendor id 3554) for two other Redragon wireless mice, with
-  battery, DPI, buttons and macros. The K1NG Max is not in its list: confirm VID:PID. Check licences before reuse.
-- Keyboard: harder. Reviews say no VIA / QMK. No open protocol for K719 was found, so expect to record USB traffic
-  (USBPcap + Wireshark) from the vendor app, one setting at a time. OpenRGB support for it was not found.
-
-**Steps (each one can be the stopping point)**
-- K0 identify: VID:PID wired and on the dongle; does OpenRGB list either; try OpenMouse on the mouse.
-- K1 read only: device list and battery.
-- K2 mouse: DPI, polling rate, lighting if it has any; then buttons and macros.
-- K3 keyboard lighting from captures; then keys and macros.
-- K4 keyboard LCD (optional, most work).
-
-**Safety**
-- Back up: export both vendor profiles first. Read back after every write.
-- Only replay commands seen from the vendor app for that exact model. Never guess. **No firmware updates**, ever.
-- Close the vendor app while the hub writes. A sleeping wireless mouse is "asleep", not an error.
-- The model may read battery and set lighting / DPI. Macros and button mapping are changed by the user in the page,
-  never by the model: a macro is typed input into the PC.
-- Keep the vendor apps installed until the hub has been used for a while.
-
-**Questions:** which features does the user really use? (That sets the size.) Should Lucy change them by voice?
 
 ## Phase L: Own tailnet node (optional)
 
@@ -856,3 +821,52 @@ Sealed files touched: none. Open Opus items unchanged (per-model context, the `d
 - New tool `update_personality` (no approval card, 5 per day, 4000 characters, old versions in
   `.core/personas/history/`). Blocked inside background jobs.
 - Sealed file changed: `.core/personas/lucy.md`. The user runs `seal.bat` once.
+
+### 2026-12-25 [Sonnet 5.6, on Opus tasks at the user's request]: C1, C2, D1 and the N4 sandbox review
+- **C1:** new `room_device` route (change verb + device + colour). **C2:** more colour names, `#rgb`, light / dark, close names in the error; `ram`, `memory`, `graphics card` map to OpenRGB's types.
+- **D1:** confirmed by reading `agent_loop.py`: a successful `update_plan` reset the stall counters. After 3 `update_plan` rounds that close no step (and no real tool works) the open steps are skipped and she must say what was not done. Claimed restarts / pushes now need a successful action tool.
+- **N4 review:** see the escalation queue. Only `docs/CODE_VIEWER.md` corrected, no code.
+- Tests: `tests/test_plan_trap.py`, `tests/test_room_colours.py`, one eval case (`lights-plain-words`, changes the real keyboard).
+- Not checked: real models, real hardware, the user's trace.
+
+### 2026-12-25 [Sonnet 5.6]: Phase F, first Tauri build
+User: Windows only for now; keep remote images / fonts / styles in the code preview (N4 review closed). Quit from the tray stops everything, as today.
+New `desktop_tauri/` (checklist in its README). Compiled on Linux with no warnings; start, restart (exit 75) and quit (exit 0) checked against a fake server. Not checked: the Windows build, tray, single instance, process kill, mic, drag-drop. `desktop/` is untouched.
+
+### 2026-12-25 [Sonnet 5.6]: Tauri confirmed on the PC; hexagon loading screen
+Fixed after the first runs: freeze when a window was built in an event handler; splash and main window needed the same WebView2 settings. User confirmed stop, restart, logs and close-keeps-running.
+New splash: logo with a light running round its hexagon (waiting for the user's look). F3 (remove `desktop/`) waits for about a week of daily use.
+
+### 2026-12-25 [Sonnet 5.6]: D2 migration 6; Phase A parked
+A2 (ASR) parked by the user; he plans an audio mmproj for the MoE in January.
+D2: his old table already had `rowid_ref INTEGER PRIMARY KEY`; migration 6 now renames it to `id`. Reproduced and tested with his CREATE statement; `tools/try_migration.py` dry-runs on a copy. D1: no `plan_nudge` lines in his trace, so the guard is still unchecked against the real case.
+
+### 2026-12-25 [Sonnet 5.6]: Redragon phase (K) removed by the user
+Keyboard is a Redragon K19 Pro; he sets Redragon lighting in the vendor apps. Lucy handles the GPU and motherboard only.
+
+### 2026-12-25 [Sonnet 5.6]: Phase R
+The user keeps every message kind. `proactive_control` already mutes each kind and reminders bypass the watchers. Added: greetings and check-ins wait while awareness says "away" (unless the chat was opened in the last 2 minutes). Phase Q parked.
+
+### 2026-12-25 [Sonnet 5.6]: Phase G (and Phase S closed)
+User: one saved avatar session, continued on reopen, hidden from the sidebar. Built: session `avatar-main` (also kept out of chat search, reflection, unprompted messages and the trace), mic in the avatar window using the one recorder, two bottom buttons on phones. The reported scroll problem did not reproduce in a WebKit render; the modal now uses 100dvh on phones. Not checked: phone, real mic, real avatar.
+
+### 2026-12-25 [Sonnet 5.6]: hold-to-talk and two gaps for the endless avatar chat
+Phone: round hold-to-talk button between Customize and Chat. Fixed: past 300 unsummarised messages the chat now compacts (only 400 reach the prompt); she can search the avatar chat's old messages from inside it. Known limits: a summary loses detail each round; if the model can't write it, a rough note of the user's messages is kept; one huge recent message can still overflow.
+
+### 2026-12-26 [Sonnet 5.6]: Phase P1 started (Phase J waits for a duplex model, the user's choice)
+User: Tauri Android app, web app stays as fallback. New `mobile_tauri/` (README has setup and checklist). `cargo check` passes on Linux; no Android build here. P2 (notifications) after the app runs on the phone.
+
+### 2026-12-26 [Sonnet 5.6]: phone app feedback
+The app builds and connects. Added: `tools/waker.py` + `install_waker.ps1` (port 47827, `/wake`), a 'Lucy Core is resting' screen with a turn-on button that starts her in the background; every mic is press to start, press to stop (silence auto-stop off, 30 s limit stays); the Android activity now stays clear of the system bars and keyboard. The hold-to-talk failure on the phone was not diagnosed.
+
+### 2026-12-27 [Sonnet 5.6]: Phase L, Go `tsnet`
+User first chose Rust; the official crate lacks HTTPS certificates and Serve, so he chose Go. New `tools/lucy_link/`, started by the waker. Proxy and header test pass here (standard library only); `main.go` (tsnet) was not compiled here. The normal Tailscale app stays as fallback.
+
+### 2026-12-27 [Sonnet 5.6]: F3, Electron removed; Phase L dropped
+The user skipped Lucy Link (no speed gain) and did not apply that zip. F3: `desktop/` removed after his go-ahead (earlier than the planned week); the page's `lucyDesktop` branches are gone, Restart / Stop use HTTP and the exit code.
+
+### 2026-12-27 [Sonnet 5.6]: Phase P2, Firebase notifications
+User chose FCM inside the Tauri app. Topic `lucy` (no device tokens to store), private text by default. Every delivered proactive message is pushed. Not built or run on a phone, and nothing sent to Firebase from here. Greetings / check-ins / notices still need an open window.
+
+### 2026-12-27 [Sonnet 5.6]: desktop notifications, tray start, phone check-ins, speed-up switch, cleanup
+The user will let Lucy build Phase O herself (in core, reviewed). Done: Windows toast for every delivered message (`no_desktop_notifications` turns it off); the phone's start opens the desktop app with `--hidden`; check-ins are made with everything closed when Firebase is set up; Settings has the n-gram switch; ruff is clean and the avatar tests skip without `lucy_avatar/`. Not run on Windows or a phone.

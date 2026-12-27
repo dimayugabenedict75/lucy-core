@@ -182,6 +182,14 @@ FAMILIES: List[tuple] = [
     # V6 F: room lights (OpenRGB) and fan profiles (FanControl)
     ("room", re.compile(r"\b(rgb|openrgb|leds?|lights?|lighting|glow|fans?|fan ?(?:speed|curve|profile)|fancontrol|"
                         r"(?:quiet|silent|performance) mode)\b", _F), ("room_lights", "fan_profile")),
+    # V8 C1: "make my keyboard red" has no rgb / light word: a change verb + a device + a colour. All three are
+    # needed, so "my red keyboard stopped typing" stays a keyboard problem.
+    ("room_device", re.compile(
+        r"(?=[\s\S]*\b(?:make|turn|set|change|paint|switch|put|want)\b)"
+        r"(?=[\s\S]*\b(?:keyboard|mouse(?:pad)?|ram|case|pc|computer|setup|room|everything|motherboard|gpu|graphics card|video card|headset)\b)"
+        r"[\s\S]*?\b(?:make|turn|set|change|paint|switch|put|want)\b[^.?!\n]{0,60}?"
+        r"\b(?:red|green|blue|white|purple|violet|pink|magenta|cyan|teal|orange|amber|yellow|gold|lime|navy|"
+        r"turquoise|aqua|mint|lavender|indigo|crimson|coral|colou?rs?)\b", _F), ("room_lights",)),
     ("pc_click", re.compile(r"\b(click (?:the|on) [\w ]+ (?:button|link|menu|tab|icon)|press the [\w ]+ button|click [\"'][^\"']+[\"'])\b", _F),
      ("ui_click", "screenshot")),
     ("desktop", re.compile(r"\b(click|double[- ]?click|mouse|cursor|keyboard|type\s+(?:in|into)|press|hotkey|minimi[sz]e|"

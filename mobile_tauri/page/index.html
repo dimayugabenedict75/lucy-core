@@ -1,0 +1,86 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lucy</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+       padding:24px;box-sizing:border-box;background:#0f0f12;color:#ddd;font:16px system-ui;text-align:center}
+  img{width:160px} input,button{font:inherit;width:100%;max-width:340px;box-sizing:border-box;padding:12px;border-radius:10px}
+  input{background:#181822;color:#eee;border:1px solid #333} button{background:#1d3355;color:#eee;border:0}
+  button.quiet{background:none;color:#8a93a8} button:disabled{opacity:.5} [hidden]{display:none!important}
+  #power{width:132px;height:132px;border-radius:50%;border:2px solid #4cb8ff;font-size:17px}
+</style>
+<img src="logo.png" alt="">
+<div id="msg" role="status"></div>
+<button id="power" hidden>Turn on Lucy</button>
+<input id="url" type="url" inputmode="url" autocapitalize="off" placeholder="https://your-pc.your-tailnet.ts.net" hidden>
+<button id="go" hidden>Connect</button>
+<button id="retry" hidden>Try again</button>
+<button id="open" class="quiet" hidden>Open anyway</button>
+<button id="change" class="quiet" hidden>Change address</button>
+<script>
+const $ = (id) => document.getElementById(id);
+let saved = '';
+try { saved = localStorage.getItem('lucyUrl') || ''; } catch (e) {}
+
+function show(message, ids) {
+  $('msg').textContent = message;
+  for (const id of ['power', 'url', 'go', 'retry', 'open', 'change']) $(id).hidden = !ids.includes(id);
+}
+function askAddress(message) { show(message || "Lucy's address (from Tailscale, starts with https://)", ['url', 'go']); $('url').value = saved; }
+function open() { location.href = saved; }
+
+// The helper on the PC (tools/waker.py). null = it could not be reached.
+async function wake(method) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 6000);
+  try {
+    const r = await fetch(new URL('/wake', saved), {method, signal: stop.signal, cache: 'no-store',
+                                                    headers: method === 'POST' ? {'X-Lucy-Wake': '1'} : {}});
+    return r.ok ? await r.json() : null;
+  } catch (e) { return null; } finally { clearTimeout(timer); }
+}
+
+async function check() {
+  show('Looking for Lucy…', []);
+  const state = await wake('GET');
+  if (state && state.lucy) return open();
+  if (state) return show('Lucy Core is resting right now. Shall I wake her?', ['power', 'change']);
+  show("I can't reach your PC. Check that it is awake and Tailscale is on.", ['retry', 'open', 'change']);
+}
+
+async function turnOn() {
+  $('power').disabled = true;
+  if (!await wake('POST')) { $('power').disabled = false; return show("That didn't reach your PC.", ['power', 'retry', 'change']); }
+  show('Waking Lucy… this can take a minute.', []);
+  for (let i = 0; i < 90; i++) {
+    await new Promise((done) => setTimeout(done, 2000));
+    const state = await wake('GET');
+    if (state && state.lucy) { await new Promise((done) => setTimeout(done, 2000)); return open(); }
+  }
+  $('power').disabled = false;
+  show("She hasn't answered yet. The log on your PC is runtime\\logs\\desktop_server.log.", ['power', 'retry', 'change']);
+}
+
+$('go').onclick = () => {
+  let u = null;
+  try { u = new URL($('url').value.trim()); } catch (e) {}
+  if (!u || u.protocol !== 'https:') return askAddress('That address must start with https:// (the mic needs it).');
+  saved = u.href;
+  try { localStorage.setItem('lucyUrl', saved); } catch (e) {}
+  check();
+};
+$('power').onclick = turnOn;
+$('retry').onclick = check;
+$('open').onclick = open;
+$('change').onclick = () => askAddress();
+// Sent here by the chat after a stop: she may take a few seconds to be gone, so don't walk straight back in.
+async function afterStop() {
+  show('Lucy Core is going to sleep…', []);
+  for (let i = 0; i < 20; i++) {
+    const state = await wake('GET');
+    if (!state) return check();
+    if (!state.lucy) break;
+    await new Promise((done) => setTimeout(done, 1500));
+  }
+  check();
+}
+window.addEventListener('pageshow', (e) => { if (e.persisted && saved) check(); });
+!saved ? askAddress() : location.search.includes('stopped') ? afterStop() : check();
+</script>

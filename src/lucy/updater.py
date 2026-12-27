@@ -36,7 +36,7 @@ from pathlib import Path, PurePosixPath
 from typing import Dict, List, Optional
 
 MANIFEST_NAME = "lucy-update.json"
-ALLOWED_TOP = {"src", "ui", "tests", "tools", "docs", ".core", "evals", "desktop", "assets", "lucy_avatar"}
+ALLOWED_TOP = {"src", "ui", "tests", "tools", "docs", ".core", "evals", "desktop_tauri", "mobile_tauri", "assets", "lucy_avatar"}
 # inside lucy_avatar/: the build output, the fetched Cubism files and the model are the user's, never in a zip
 FORBIDDEN_SUB = ("lucy_avatar/target/", "lucy_avatar/models/", "lucy_avatar/web/vendor/", "lucy_avatar/renderer/node_modules/")
 ALLOWED_ROOT_FILES_SUFFIX = (".ps1", ".bat", ".md", ".txt", ".toml", ".ini", ".lock", ".yaml")

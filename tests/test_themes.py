@@ -471,7 +471,7 @@ def test_christmas_new_year_and_rgb_are_complete_themes(tmp_path):
     html = (ROOT / "ui" / "chat.html").read_text(encoding="utf-8")
     js = (ROOT / "ui" / "chat.js").read_text(encoding="utf-8")
     for t in ("christmas", "newyear", "rgb"):
-        assert f"id: '{t}'" in js and f"SeasonFx.sync(theme);" in js
+        assert f"id: '{t}'" in js and "SeasonFx.sync(theme);" in js
         block = css[css.index(f':root[data-theme="{t}"] {{'):]
         assert "color-scheme: dark;" in block[:block.index("\n}")]
     for host in ("fx-snow", "fx-fire", "fx-village", "fx-garland", "fx-rgb"):

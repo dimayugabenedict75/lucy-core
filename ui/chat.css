@@ -2973,7 +2973,7 @@ tr.skill-off td:first-child { opacity: 0.55; }
     display: block;
 }
 
-/* In-page prompt (lucyPrompt in chat.js): window.prompt() does not exist in the Electron app */
+/* In-page prompt (lucyPrompt in chat.js): window.prompt() does not exist in some app windows */
 .lucy-dialog-backdrop { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center;
     justify-content: center; background: rgba(0, 0, 0, 0.55); }
 .lucy-dialog { width: min(420px, 92vw); padding: 18px; border: 1px solid var(--border); border-radius: 12px;
@@ -4065,10 +4065,12 @@ body.library-open .input-area { display: none !important; }
 .desk-pill.on { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .desk-chip { color: var(--accent2-text); border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; }
 .desk-meter { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); }
-.desk-meter-bar { width: 90px; height: 6px; border-radius: 999px; background: var(--bg-sunken); border: 1px solid var(--border-faint); overflow: hidden; display: inline-block; }
-.desk-meter-bar i { display: block; height: 100%; width: 0; background: var(--ok); transition: width 0.3s; }
-.desk-meter.warn .desk-meter-bar i { background: var(--warn); }
-.desk-meter.full .desk-meter-bar i { background: var(--danger); }
+.desk-meter-ring { width: 20px; height: 20px; transform: rotate(-90deg); }
+.desk-meter-ring circle { fill: none; stroke-width: 3; }
+.desk-meter-ring .track { stroke: var(--border); }
+.desk-meter-ring .fill { stroke: var(--ok); transition: stroke-dasharray 0.3s; }
+.desk-meter.warn .desk-meter-ring .fill { stroke: var(--warn); }
+.desk-meter.full .desk-meter-ring .fill { stroke: var(--danger); }
 .desk-meter.full { color: var(--danger); }
 
 .desk-pop { position: absolute; left: 16px; right: 16px; bottom: calc(100% + 10px); max-height: 280px; overflow-y: auto; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: 0 12px 36px rgb(var(--shadow-rgb) / 0.6), var(--glow); z-index: 45; padding: 6px; }
@@ -4303,4 +4305,28 @@ body.library-open .input-area { display: none !important; }
     .code-viewer-overlay { padding: 0; }
     .code-viewer { width: 100vw; height: calc(100dvh / var(--ui-zoom, 1)); border-radius: 0; border: 0; }
     .code-viewer-head { flex-wrap: wrap; }
+}
+
+.avatar-chat .mic-toast { position: static; transform: none; align-self: center; margin: 0 12px 6px; }
+.avatar-chat-input .mic-btn { flex: none; align-self: center; }
+
+/* V8 G: on a phone, two buttons at the bottom instead of the side rails; each opens its half-height sheet */
+.avatar-fabs { display: none; }
+@media (max-width: 768px) {
+    .avatar-side.collapsed { display: none; }
+    .avatar-fabs { display: flex; position: absolute; left: 14px; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+                   justify-content: space-between; z-index: 4; pointer-events: none; }
+    .avatar-fabs button { pointer-events: auto; min-width: 120px; min-height: 46px; background: var(--bg-raised);
+                          border: 1px solid var(--border); box-shadow: 0 4px 14px rgb(0 0 0 / 0.4); }
+    .avatar-body:has(.avatar-side:not(.collapsed)) .avatar-fabs { display: none; }
+    .avatar-side:not(.collapsed) .side-chev { transform: rotate(-90deg); }          /* points down: "put it away" */
+    .token-modal.avatar-modal { height: calc(100dvh / var(--ui-zoom, 1)); }                 /* the part of the screen the browser bar leaves */
+    .avatar-chat-log { overscroll-behavior: contain; touch-action: pan-y; }
+}
+@media (max-width: 768px) {
+    .avatar-fabs { align-items: center; }
+    .avatar-fabs button.avatar-hold { min-width: 0; width: 68px; height: 68px; border-radius: 50%; flex: none; touch-action: none;
+                                      user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    .avatar-fabs button { min-width: 108px; }
+    .avatar-body > .mic-toast { bottom: 100px; }
 }

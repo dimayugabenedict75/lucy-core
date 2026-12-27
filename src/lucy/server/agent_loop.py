@@ -59,6 +59,7 @@ from lucy.server.repeat_guard import RepeatGuard
 from lucy.server.turn_guards import TurnGuard, TurnLimits
 from lucy.server import llm_stats as _llm_stats
 from lucy.server import speed_probe as _speed
+from lucy.desk.usage import meter as context_meter
 from lucy.server import usage_stats as _usage
 from lucy import secret_scan as _secret_scan
 from lucy.safety import audit as _audit
@@ -112,6 +113,17 @@ _CLAIM_SUBJECT = r"(?:\bI(?:['’]ve|\s+have|\s+just|\s+also|\s+went\s+ahead\s+a
                  r"\b(?:has|have)\s+been\s+|\bsuccessfully\s+|^\W*)"
 
 
+# D1: "I'm restarting the core services now", "the push is complete" with no tool call at all. Which tool would back these
+# is open-ended, so ANY successful action tool in the turn is accepted (few false alarms).
+_ACTION_CLAIM = re.compile(
+    r"\bI(?:['’]m|\s+am|['’]ve|\s+have|\s+just)?\s+(?:now\s+|just\s+|successfully\s+)?"
+    r"(?:restart(?:ing|ed)|reboot(?:ing|ed)|execut(?:ing|ed)|deploy(?:ing|ed)|push(?:ing|ed)|recalibrat(?:ing|ed)|"
+    r"reconfigur(?:ing|ed))\b.{0,60}?\b(?:command|services?|server|system|engine|harness|core|endpoint)\b|"
+    r"\b(?:the\s+)?(?:push|restart|reboot|deployment|recalibration|command)\s+(?:is|was|has\s+been)\s+(?:now\s+)?"
+    r"(?:complete[d]?|done|successful)\b", re.IGNORECASE)
+_NOT_ACTIONS = frozenset({PLAN_TOOL_NAME, TOOL_SEARCH_NAME, FINISH_TOOL_NAME}) | frozenset(REACTION_TOOLS)
+
+
 def unbacked_claim(text: str, ok_tools: set) -> tuple[str, set] | None:
     """If `text` says an action was done that no successful tool call this turn backs up -> (sentence, tools)."""
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
@@ -122,6 +134,8 @@ def unbacked_claim(text: str, ok_tools: set) -> tuple[str, set] | None:
             if re.search(_CLAIM_SUBJECT + r"(?:" + verbs + r")\b", s, re.IGNORECASE) \
                     and re.search(objects, s, re.IGNORECASE) and not (tools & ok_tools):
                 return s, tools
+        if _ACTION_CLAIM.search(s) and not (set(ok_tools) - _NOT_ACTIONS):
+            return s, {"run_shell_command", "service"}
     return None
 
 
@@ -176,13 +190,14 @@ class LoopConfig:
     max_auto_acts: int = 2          # times per turn the harness may run an announced search itself
     plan_tool: bool = True          # offer the update_plan checklist tool
     max_plan_nudges: int = 2        # after this many reminders the next round REQUIRES a tool call
+    max_plan_only: int = 3          # D1: update_plan-only rounds that close no step before the open steps are skipped
     max_stall: int = 30             # consecutive rounds with no progress (only failures / repeats / nudges) -> honest report
     max_repeat_trips: int = 4       # times the stream may be cut for repeating itself before the turn reports and ends
     max_cover_nudges: int = 2       # "you were asked to send/edit a file but no tool did" reminders per turn
     max_calls_per_tool: int = 40    # Y2: same tool at most this often per turn (0 = no limit); see turn_guards.py
     max_calls_per_turn: int = 0     # Y2: all tool calls per turn (0 = no limit; background jobs have their own budgets)
     max_navigations: int = 15       # K2: browser pages opened per turn; the same page twice is refused
-    max_destructive: int = 10       # Y5: deletes/moves per turn before Lucy must stop and ask
+    max_destructive: int = 50       # Y5: deletes/moves per turn before Lucy must stop and ask
     max_idle: int = 8               # consecutive rounds with NO tool call (nudges that were ignored, even when a tool
                                     # call was required) before the turn reports honestly instead of nudging forever
 
@@ -195,12 +210,14 @@ class RoundResult:
     emitted: bool = False
     degenerate: bool = False        # the model started repeating itself and the stream was cut
     raw: str = ""                   # what the model wrote, before repeated sentences were removed (for judging it)
+    usage: dict = field(default_factory=dict)           # the server's real token counts for this call
     held: str = ""                  # visible text withheld while the turn is in "push" mode (shown only if it is the answer)
 
 
 @dataclass
 class TurnState:
     emitted_any: bool = False
+    ctx_used: int = 0               # tokens in the model's context right now (the live meter)
     last_char: str = ""
     rounds: int = 0
     tool_calls_total: int = 0
@@ -227,6 +244,8 @@ class TurnState:
     auto_acts: int = 0              # searches the harness ran on the model's behalf
     auto_calls: list = field(default_factory=list)
     plan: Plan = field(default_factory=Plan)
+    plan_only: int = 0              # D1: update_plan-only rounds in a row that closed no step
+    plan_closed: bool = False       # D1: the trap guard closed the plan
     search_updates: int = 0         # tool_search calls this turn (bookkeeping, capped like plan updates)
     # --- persistence: keep going until done, find a way round blockers ---
     stall: int = 0                  # consecutive rounds with no real progress
@@ -497,6 +516,12 @@ class AgentLoop:
                 if res is None:                          # fatal error already reported
                     finish = "error"
                     break
+                used = res.usage.get("prompt_tokens", 0) + res.usage.get("completion_tokens", 0)
+                if not used:                             # the server sent no counts: estimate
+                    used = (self._tools_tokens + sum(self._msg_tokens(m) for m in messages)
+                            + self.count(res.content or ""))
+                st.ctx_used = used
+                yield self._context_event(st)
             st.glue = False
 
             calls = [] if final_round else self._normalize_calls(res, st)
@@ -560,6 +585,7 @@ class AgentLoop:
                     continue
                 st.progress = False
                 st.idle = 0
+                open_before = len(st.plan.pending())
                 if res.held.strip() and not find_promise(res.held):
                     held_out = self._sep(st, res.held)
                     st.emitted_any, st.last_char = True, held_out[-1:]
@@ -575,6 +601,7 @@ class AgentLoop:
                     finish = "ok"
                     break
                 st.promise_streak = 0                    # it acted: the last promise (if any) was kept
+                self._check_plan_trap(calls, open_before, messages, st)
                 bookkeeping = all(c["name"] in (PLAN_TOOL_NAME, TOOL_SEARCH_NAME) for c in calls)
                 if bookkeeping and st.plan.updates <= 4 and st.search_updates <= 4:
                     st.rounds -= 1                       # bookkeeping isn't work: don't spend a round on it
@@ -624,6 +651,34 @@ class AgentLoop:
                     ms=int((time.monotonic() - t0) * 1000))
         yield Event("metrics", {"rounds": st.rounds, "tool_calls": st.tool_calls_total,
                                 "tool_errors": st.tool_errors, "retries": st.retries})
+
+    def _check_plan_trap(self, calls: list, open_before: int, messages: list[dict], st: TurnState) -> None:
+        """D1: a step nothing can do kept a turn alive for ever: the plan push asked for it, the model answered with
+        update_plan, and a successful update_plan counted as progress. After max_plan_only such rounds (no real
+        tool worked, no step closed) the open steps are skipped and the model is told to answer honestly."""
+        names = {c["name"] for c in calls}
+        if names - _NOT_ACTIONS:
+            if st.progress:
+                st.plan_only = 0
+            return
+        if PLAN_TOOL_NAME not in names or not open_before:        # making the plan is not being stuck
+            return
+        left = st.plan.pending()
+        if len(left) < open_before:
+            st.plan_only = 0
+            return
+        st.plan_only += 1
+        if st.plan_only < self.cfg.max_plan_only:
+            return
+        stuck = "; ".join(s["text"] for s in left)
+        for s in left:
+            s["status"] = "skipped"
+        st.plan_closed, st.force_tool = True, False
+        messages.append({"role": "user", "content": _NOTE + (
+            f"The plan has been updated several times and nothing moved, so these steps are now closed as NOT done: "
+            f"{stuck}. Do not update the plan again. Tell the user plainly what was not done and why (for example: "
+            "no tool can do it). Do not claim it was done and do not ask them to say 'continue'.")})
+        self._trace(event="plan_trap_closed", steps=len(left))
 
     def _reject_finish(self, messages: list[dict], res: RoundResult, fin: list[dict], st: TurnState) -> None:
         """finish_task while plan steps are still open: answer the call (keeps the history valid) and push on."""
@@ -776,6 +831,8 @@ class AgentLoop:
                                 _llm_stats.STATS.record(getattr(brain, "label", "?"), obj["timings"])
                                 if speed:
                                     speed.got_timings(obj["timings"])
+                            if obj.get("usage"):                    # its own chunk, often with no choices
+                                res.usage = obj["usage"]
                             if not choice:
                                 continue
                             delta = choice.get("delta") or {}
@@ -1028,6 +1085,8 @@ class AgentLoop:
                           "not write the file path or a MEDIA: line in your reply.")
         messages.append({"role": "tool", "tool_call_id": c["id"], "content": model_view})
         st.last_result = model_view
+        st.ctx_used += self._msg_tokens(messages[-1])
+        yield self._context_event(st)
         if result.startswith("MEDIA:"):
             yield Event("media", media_path_of(result))
 
@@ -1181,6 +1240,8 @@ class AgentLoop:
             return f"No tool matches '{query}'. Tools you already have: {have}.", True, ""
 
         if name == PLAN_TOOL_NAME:
+            if st.plan_closed:
+                return fail("The plan is closed for this turn. Answer the user now: say what was not done.", "bad_plan")
             err = st.plan.set(args.get("steps"))
             if err:
                 return fail(f"Invalid plan: {err}. Nothing was changed.", "bad_plan")
@@ -1417,6 +1478,9 @@ class AgentLoop:
         return ""
 
     # =========================================================================== context budget
+    def _context_event(self, st: TurnState) -> Event:
+        return Event("context", context_meter(st.ctx_used, self.cfg.ctx_tokens))
+
     def _msg_tokens(self, m: dict) -> int:
         c, n = m.get("content"), 6
         if isinstance(c, list):
