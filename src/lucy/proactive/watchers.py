@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from . import phone_push as _phone_push
 from .config import parse_hhmm, period_of_day
 from .policy import Policy
 from .store import Store
@@ -61,13 +62,23 @@ def _cooling(ctx: Ctx, kind: str, key: str) -> bool:
     return ctx.now < float(ctx.store.kv_get(f"cool:{kind}:{key}", 0) or 0)
 
 
+def _nobody_there(ctx: Ctx) -> bool:
+    """V8 R: a window left open is not a person. True when the PC has had no input for a while (awareness says "away")
+    and the chat was not just opened (a phone opening the page while the PC sits idle still gets greeted). With
+    noticing off or paused there is no way to tell, so nothing changes."""
+    if ctx.awareness is None or ctx.ui_connected_for < 120:
+        return False
+    pic = ctx.awareness.picture(ctx.now)
+    return pic is not None and pic.state == "away"
+
+
 # ------------------------------------------------------------------------------------ greeting
 def greeting(ctx: Ctx) -> Candidate | None:
     g = ctx.cfg["greeting"]
     if not g.get("enabled") or ctx.ui_clients <= 0 or ctx.ui_connected_for < 2:
         return None
     gap = float(g["min_gap_hours"]) * 3600
-    if ctx.now - ctx.last_user_ts < gap or _cooling(ctx, "greeting", ""):
+    if ctx.now - ctx.last_user_ts < gap or _cooling(ctx, "greeting", "") or _nobody_there(ctx):
         return None
     end_of_day = ctx.dt.replace(hour=23, minute=59, second=59).timestamp()
     ahead = [f"{datetime.fromtimestamp(r['due_ts'], ctx.dt.tzinfo).strftime('%H:%M')} {r['text'][:60]}"
@@ -82,7 +93,7 @@ def greeting(ctx: Ctx) -> Candidate | None:
 # ------------------------------------------------------------------------------------ check-in
 def checkin(ctx: Ctx) -> Candidate | None:
     c = ctx.cfg["checkin"]
-    if not c.get("enabled") or ctx.ui_clients <= 0 or not ctx.session:
+    if not c.get("enabled") or (ctx.ui_clients <= 0 and not _phone_push.enabled()) or not ctx.session:
         return None
     idle = ctx.now - ctx.last_user_ts
     if idle < float(c["idle_minutes"]) * 60 or idle > float(c["idle_max_hours"]) * 3600:
@@ -92,7 +103,7 @@ def checkin(ctx: Ctx) -> Candidate | None:
     now_m = ctx.dt.hour * 60 + ctx.dt.minute
     if not (h_lo[0] * 60 + h_lo[1] <= now_m < h_hi[0] * 60 + h_hi[1]):
         return None
-    if _cooling(ctx, "checkin", ""):
+    if _cooling(ctx, "checkin", "") or (_nobody_there(ctx) and not _phone_push.enabled()):
         return None
     msgs = ctx.recent(ctx.session, 8)
     if not msgs:

@@ -98,7 +98,7 @@ def test_verdict_thinks_first_with_reasoning_off_points_at_the_template():
 def test_verdict_slow_reading_explains_the_reading_message():
     r = v("ok", "ok", tps=250.0)
     text = " ".join(r["lines"])
-    assert "250 tokens/s" in text and "32 s" in text and "64 s" in text and "Reading..." in text and "--n-cpu-moe" in text
+    assert "250 tokens/s" in text and "32 s" in text and "64 s" in text and "Reading..." in text
     assert "not the delay" in " ".join(v("ok", "ok", tps=1500.0)["lines"])
     assert "Reading speed" not in " ".join(v("ok", "ok", tps=0.0)["lines"])
 

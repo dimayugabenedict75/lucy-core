@@ -312,7 +312,7 @@
 
         <div class="desk-bar" id="deskBar">
             <span class="desk-chip" id="deskProjectChip" hidden></span>
-            <span class="desk-meter" id="deskMeter" hidden><span class="desk-meter-bar"><i id="deskMeterFill"></i></span><span id="deskMeterText"></span></span>
+            <span class="desk-meter" id="deskMeter" hidden><svg class="desk-meter-ring" viewBox="0 0 20 20" aria-hidden="true"><circle class="track" cx="10" cy="10" r="8"/><circle id="deskMeterFill" class="fill" cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="0 100"/></svg><span id="deskMeterText"></span></span>
         </div>
 
         <form class="input-area" id="chatForm" autocomplete="off" data-submit="prevent">
@@ -574,6 +574,14 @@
                             <option value="on">ON</option>
                         </select>
                         <div class="llm-status">Changing this reloads the active model.</div>
+                    </div>
+                    <div class="setting-group">
+                        <label for="speedupSelect">Speed-up for repeated text</label>
+                        <select id="speedupSelect">
+                            <option value="off" selected>OFF</option>
+                            <option value="on">ON</option>
+                        </select>
+                        <div class="llm-status">Faster when she rewrites or quotes. Changing this reloads the active model.</div>
                     </div>
                     <div class="setting-group">
                         <label for="flashAttnSelect">Reading speed</label>
@@ -974,14 +982,22 @@
                     </div>
                     <div class="side-inner">
                         <div class="avatar-chat-log" id="avatarChatLog" aria-live="polite">
-                            <div class="avatar-chat-hint">Talk to her here. This chat is temporary: it is not saved and is gone when you close this window.</div>
+                            <div class="avatar-chat-hint">Talk to her here. This chat is saved, and only shows in this window.</div>
                         </div>
                         <div class="avatar-chat-input">
                             <textarea id="avatarChatInput" rows="2" placeholder="Say something to Lucy..." aria-label="Message to Lucy"></textarea>
+                            <button type="button" class="mic-btn" id="avatarMic" data-click="avatarMicToggle" title="Voice message (tap to talk)" aria-label="Voice message" aria-pressed="false">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v4"/><path d="M8 22h8"/></svg>
+            </button>
                             <button type="button" id="avatarChatSend" class="token-modal-btn" data-click="avatarChatSend">Send</button>
                         </div>
                     </div>
                 </aside>
+                <div class="avatar-fabs">
+                    <button type="button" class="token-modal-btn" data-click="toggleLookEditor">Customize</button>
+                    <button type="button" class="mic-btn avatar-hold" id="avatarHold" data-click="avatarTalk" aria-label="Talk to Lucy"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v4"/><path d="M8 22h8"/></svg></button>
+                    <button type="button" class="token-modal-btn" data-click="toggleAvatarChat">Chat</button>
+                </div>
                 <div class="avatar-backdrop" id="avatarBackdrop" data-click="closeAvatarDrawers"></div>
             </div>
         </div>

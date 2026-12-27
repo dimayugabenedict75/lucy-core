@@ -128,7 +128,7 @@ def test_vendor_fonts_parser():
 
 
 def test_no_window_prompt_in_the_chat_ui():
-    """window.prompt() does not exist in the Electron desktop app (it throws): the approval PIN silently failed and
+    """window.prompt() does not exist in some app windows (it throws): the approval PIN silently failed and
     the turn hung on "Waiting for your OK" (2026-11-28). Use lucyPrompt() instead."""
     import re
     js = (ROOT / "ui" / "chat.js").read_text(encoding="utf-8")

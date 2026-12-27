@@ -133,7 +133,7 @@ def verdict(variants: dict[str, str], speed_tps: float, reasoning_state: Optiona
     if speed_tps and speed_tps < 600:
         t8, t16 = lucy_prompt_tokens / speed_tps, 2 * lucy_prompt_tokens / speed_tps
         lines.append(f"Reading speed is {speed_tps:.0f} tokens/s: a {lucy_prompt_tokens:,}-token prompt takes about {t8:.0f} s before the first word, {2 * lucy_prompt_tokens:,} tokens about {t16:.0f} s. "
-                     "That, not thinking, is what 'Reading...' in the chat is waiting for. Lower --n-cpu-moe (more experts on the GPU) reads faster; so does a smaller prompt.")
+                     "That, not thinking, is what 'Reading...' in the chat is waiting for. A smaller prompt reads faster.")
     elif speed_tps:
         lines.append(f"Reading speed is {speed_tps:.0f} tokens/s: fast enough that reading Lucy's prompt is not the delay.")
     return {"lines": lines, "recommend": rec}

@@ -1,0 +1,8 @@
+{
+  "productName": "Lucy",
+  "version": "0.1.0",
+  "identifier": "com.lucy.core.mobile",
+  "build": { "frontendDist": "page" },
+  "app": { "windows": [{ "title": "Lucy" }], "security": { "csp": null } },
+  "bundle": { "active": true, "icon": ["icons/icon.png", "icons/icon.ico"] }
+}

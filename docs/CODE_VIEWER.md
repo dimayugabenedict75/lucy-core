@@ -16,7 +16,7 @@ files. So:
 1. The chat posts the page to `POST /api/preview` (needs your sign-in). It is kept **in memory only** (24 pages, one hour, forgotten at restart); nothing goes to disk, the Library or a chat.
 2. The frame shows `GET /preview/<unguessable id>` (also needs your sign-in) inside `<iframe sandbox="allow-scripts allow-forms allow-modals">`:
    no same-origin (the page has an opaque origin: no Lucy cookies, storage or pages), no popups, no top navigation, no downloads.
-3. The response carries the same sandbox in its `Content-Security-Policy`, plus `connect-src 'none'` (no fetch, XHR or sockets: it can not call Lucy or send data out),
+3. The response carries the same sandbox in its `Content-Security-Policy`, plus `connect-src 'none'` (no fetch, XHR or sockets: it can not call Lucy). It CAN still send data out inside the address of a remote image, font or style,
    `frame-src 'none'`, `form-action 'none'`. It may run its own scripts and load https images, fonts, styles and four script CDNs (cdnjs, jsdelivr, unpkg, Tailwind),
    because generated pages do. Two locks (frame + header), so a mistake in one is not enough.
 What a previewed page can **not** do: talk to the internet's APIs (a weather widget will show no data), download files, or open other pages. Use **Download** and open the file yourself for that.

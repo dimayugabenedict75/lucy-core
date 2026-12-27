@@ -1,7 +1,7 @@
 """The MoE model in the 12B slot (plan V8, the user's "bonus phase"): safe, reversible, one command.
 
     .\\lucy.ps1 moe status                       what is in the big slot now, the MoE files found, the flags, the learned GPU memory
-    .\\lucy.ps1 moe on [--n-cpu-moe 4] ...       put the MoE in the 12B slot (id lucy-12b, port 47821): writes runtime\\data\\llm_models.json
+    .\\lucy.ps1 moe on ...                       put the MoE in the 12B slot (id lucy-12b, port 47821): writes runtime\\data\\llm_models.json
     .\\lucy.ps1 moe off                          put the 12B back exactly as it was
     .\\lucy.ps1 moe probe                        ask the running MoE server in a few ways and say which Reasoning-off setup answers (src/lucy/moe_probe.py)
     Restart Lucy Core after `on` / `off` (the model files are read at start).
@@ -13,7 +13,7 @@ Lucy adds the reasoning, flash-attention and cache flags itself from those setti
 
 What this writes (only the big slot's entry; every other key of the file, such as context_length, is left alone):
     label, gguf, mmproj, port 47821, temperature 0.7 (the 12B preset),
-    extra_args  [--n-cpu-moe N] [--no-mmproj-offload] -t 8 -tb 16 -b 2048 -ub 512 [extra_args...]
+    extra_args  -ngl 99 --jinja [--no-mmproj-offload] -t 8 -tb 16 -b 2048 -ub 512 [extra_args...]
     reasoning_off_args / reasoning_off_request   how Reasoning OFF is done for this model (see --off-mode below)
     vram_mib    the first guess of the GPU memory (so the loader does not think a 10 GB file needs 10 GB and load the 4B instead);
                 after the first successful load Lucy replaces the guess with the measured number.
@@ -34,8 +34,8 @@ from typing import Any, Optional, Sequence
 SLOT_ID = "lucy-12b"
 DEFAULT_FOLDER_NAME = "Lucy-MOE"
 DEFAULT_LABEL = "Lucy MoE"
-DEFAULT_N_CPU_MOE = 8               # no-TTS throughput sweep starting point (test 6 -> 4 -> 2 -> 0)
 DEFAULT_VRAM_MIB = 12500            # headroom guess for lower CPU-MoE offload; replaced after first load
+DEFAULT_GPU_LAYERS = 99             # -ngl: every layer on the GPU
 DEFAULT_THREADS = 8                 # physical cores
 DEFAULT_THREADS_BATCH = 16          # SMT threads
 _NOT_THE_MAIN_MODEL = re.compile(r"mmproj|dspark|draft|spark", re.I)
@@ -73,7 +73,6 @@ def build_entry(
     *,
     label: str = DEFAULT_LABEL,
     port: Optional[int] = None,
-    n_cpu_moe: int = DEFAULT_N_CPU_MOE,
     vram_mib: int = DEFAULT_VRAM_MIB,
     temperature: float = 0.7,
     threads: int = DEFAULT_THREADS,
@@ -87,11 +86,7 @@ def build_entry(
     if port is None:
         from lucy import ports
         port = int(ports.LLM_12B)
-    if n_cpu_moe < 0:
-        raise SetupError("--n-cpu-moe can not be negative (0 puts every expert on the GPU).")
-    extra: list[str] = []
-    if n_cpu_moe > 0:
-        extra += ["--n-cpu-moe", str(int(n_cpu_moe))]
+    extra: list[str] = ["-ngl", str(DEFAULT_GPU_LAYERS), "--jinja"]
     if mmproj is not None and keep_mmproj_in_ram:
         extra += ["--no-mmproj-offload"]
     extra += ["-t", str(int(threads)), "-tb", str(int(threads_batch)), "-b", "2048", "-ub", "512"]
@@ -184,16 +179,6 @@ def revert(runtime: Path) -> dict[str, Any]:
     return {"path": str(path), "restored": "your earlier models list" if prev is not None else "the built-in defaults"}
 
 
-def n_cpu_moe_of(entry: dict[str, Any]) -> str:
-    a = [str(x) for x in entry.get("extra_args") or []]
-    for i, x in enumerate(a):
-        if x in ("--cpu-moe", "-cmoe"):
-            return "all"
-        if x in ("--n-cpu-moe", "-ncmoe") and i + 1 < len(a):
-            return a[i + 1]
-    return ""
-
-
 def status(runtime: Path, default_models: list[dict[str, Any]], folder: Optional[Path] = None) -> dict[str, Any]:
     cfg = read_cfg(models_path(runtime))
     models = cfg.get("models") or default_models
@@ -202,7 +187,6 @@ def status(runtime: Path, default_models: list[dict[str, Any]], folder: Optional
         "moe_on": "_before_moe" in cfg,
         "slot": slot,
         "context_length": cfg.get("context_length"),
-        "n_cpu_moe": n_cpu_moe_of(slot) if slot else "",
         "files": None,
         "learned": {},
         "problems": [],
@@ -247,7 +231,6 @@ def main(argv: Optional[list] = None) -> int:
         p.add_argument("--runtime", type=Path, help=argparse.SUPPRESS)
         p.add_argument("--folder", type=Path, help="the folder with the MoE .gguf files (default: models\\LLM\\Lucy-MOE)")
         if name == "on":
-            p.add_argument("--n-cpu-moe", type=int, default=DEFAULT_N_CPU_MOE, help="layers whose experts stay in RAM (lower = faster, more VRAM)")
             p.add_argument("--vram-mib", type=int, default=DEFAULT_VRAM_MIB, help="first guess of the GPU memory it needs (Lucy measures the real number)")
             p.add_argument("--label", default=DEFAULT_LABEL)
             p.add_argument("--threads", type=int, default=DEFAULT_THREADS)
@@ -270,7 +253,7 @@ def main(argv: Optional[list] = None) -> int:
             print(f"Big slot ({SLOT_ID}): {slot.get('label', '?')}  {'<- the MoE (moe on)' if s['moe_on'] else '(the normal 12B setup)'}")
             print(f"  model:  {slot.get('gguf', '?')}")
             print(f"  vision: {slot.get('mmproj') or 'none'}")
-            print(f"  --n-cpu-moe: {s['n_cpu_moe'] or '(not used)'}    vram_mib hint: {slot.get('vram_mib', '(none)')}    context_length override: {s['context_length'] or '(default)'}")
+            print(f"  vram_mib hint: {slot.get('vram_mib', '(none)')}    context_length override: {s['context_length'] or '(default)'}")
             print(f"  Reasoning OFF: flags {slot.get('reasoning_off_args', '(Lucy default: --reasoning off --reasoning-budget 0)')}  request {slot.get('reasoning_off_request', '(none)')}")
             print(f"  Reasoning ON:  flags {slot.get('reasoning_on_args', '(Lucy default: --reasoning on --reasoning-budget -1)')}  request {slot.get('reasoning_on_request', '(none)')}")
             if s["files"]:
@@ -286,7 +269,6 @@ def main(argv: Optional[list] = None) -> int:
                 f["model"],
                 f["mmproj"],
                 label=ns.label,
-                n_cpu_moe=ns.n_cpu_moe,
                 vram_mib=ns.vram_mib,
                 threads=ns.threads,
                 threads_batch=ns.threads_batch,
@@ -300,7 +282,7 @@ def main(argv: Optional[list] = None) -> int:
                 return 0
             r = apply(runtime, entry, defaults)
             print(f"The MoE is now Lucy's big model ({entry['label']}, port {entry['port']}).")
-            print(f"  model {f['model'].name}  |  vision {f['mmproj'].name if f['mmproj'] else 'none'}  |  --n-cpu-moe {ns.n_cpu_moe}  |  first guess {ns.vram_mib} MiB  |  Reasoning OFF: {ns.off_mode}")
+            print(f"  model {f['model'].name}  |  vision {f['mmproj'].name if f['mmproj'] else 'none'}  |  first guess {ns.vram_mib} MiB  |  Reasoning OFF: {ns.off_mode}")
             if f["other"]:
                 print(f"  left alone (not loaded): {', '.join(p.name for p in f['other'])}")
             print(f"  written to {r['path']} (undo: .\\lucy.ps1 moe off)")

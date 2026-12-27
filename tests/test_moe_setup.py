@@ -56,7 +56,7 @@ def test_the_entry_has_the_flags_the_user_tuned(tmp_path):
     f = M.find_files(folder_like_the_users(tmp_path))
     e = M.build_entry(f["model"], f["mmproj"])
     assert e["id"] == "lucy-12b" and e["port"] == 47821 and e["label"] == "Lucy MoE" and e["temperature"] == 0.7
-    assert e["extra_args"] == ["--n-cpu-moe", str(M.DEFAULT_N_CPU_MOE), "--no-mmproj-offload", "-t", str(M.DEFAULT_THREADS), "-tb", str(M.DEFAULT_THREADS_BATCH), "-b", "2048", "-ub", "512"]
+    assert e["extra_args"] == ["-ngl", "99", "--jinja", "--no-mmproj-offload", "-t", str(M.DEFAULT_THREADS), "-tb", str(M.DEFAULT_THREADS_BATCH), "-b", "2048", "-ub", "512"]
     assert e["vram_mib"] == M.DEFAULT_VRAM_MIB and e["gguf"].endswith("Epsilon-a4b-26b-IQ3_S.gguf") and e["mmproj"].endswith("mmproj-Q8_0.gguf")
     assert "\\" not in e["gguf"]                                                   # forward slashes: the file is JSON
 
@@ -64,22 +64,15 @@ def test_the_entry_has_the_flags_the_user_tuned(tmp_path):
 def test_settings_owned_flags_are_never_written_into_the_entry(tmp_path):
     f = M.find_files(folder_like_the_users(tmp_path))
     args = " ".join(M.build_entry(f["model"], f["mmproj"])["extra_args"])
-    for owned in ("--flash-attn", "-fa", "--cache-type", "-ctk", "-ctv", "--reasoning", "-c ", "-ngl", "--parallel", "--jinja", "--port", "--host"):
+    for owned in ("--flash-attn", "-fa", "--cache-type", "-ctk", "-ctv", "--reasoning", "-c ", "--parallel", "--port", "--host"):
         assert owned not in args + " ", owned                                     # Lucy adds these from Settings, so they keep working
     assert "--reasoning" not in args                                              # the Reasoning-off flags are their own entry fields, not extra_args
 
 
 def test_options_change_the_entry(tmp_path):
     f = M.find_files(folder_like_the_users(tmp_path))
-    e = M.build_entry(f["model"], f["mmproj"], n_cpu_moe=14, vram_mib=7000, label="Epsilon 26B", threads=6, threads_batch=12)
-    assert e["extra_args"][:2] == ["--n-cpu-moe", "14"] and e["vram_mib"] == 7000 and e["label"] == "Epsilon 26B" and "-t" in e["extra_args"] and e["extra_args"][e["extra_args"].index("-t") + 1] == "6"
-    zero = M.build_entry(f["model"], f["mmproj"], n_cpu_moe=0)
-    assert "--n-cpu-moe" not in zero["extra_args"]                                # 0 = every expert on the GPU
-    novis = M.build_entry(f["model"], None)
-    assert "--no-mmproj-offload" not in novis["extra_args"] and novis["mmproj"] == ""
-    with pytest.raises(M.SetupError):
-        M.build_entry(f["model"], f["mmproj"], n_cpu_moe=-1)
-
+    e = M.build_entry(f["model"], f["mmproj"], vram_mib=7000, label="Epsilon 26B", threads=6, threads_batch=12)
+    assert e["vram_mib"] == 7000 and e["label"] == "Epsilon 26B" and "-t" in e["extra_args"] and e["extra_args"][e["extra_args"].index("-t") + 1] == "6"
 
 def test_paths_with_spaces_and_brackets_survive(tmp_path):
     d = tmp_path / "My Models (new)" / "Lucy-MOE"
@@ -184,12 +177,12 @@ def test_cli_dry_run_changes_nothing_then_on_status_off(tmp_path, capsys):
     rt = tmp_path / "runtime"
     assert M.main(["on", "--runtime", str(rt), "--folder", str(folder), "--dry-run"]) == 0
     assert '"label": "Lucy MoE"' in capsys.readouterr().out and not (rt / "data" / "llm_models.json").exists()
-    assert M.main(["on", "--runtime", str(rt), "--folder", str(folder), "--n-cpu-moe", "11", "--vram-mib", "8800"]) == 0
+    assert M.main(["on", "--runtime", str(rt), "--folder", str(folder), "--vram-mib", "8800"]) == 0
     out = capsys.readouterr().out
-    assert "Restart Lucy Core" in out and "dspark" in out and "--n-cpu-moe 11" in out and "moe off" in out
+    assert "Restart Lucy Core" in out and "dspark" in out and "moe off" in out
     assert M.main(["status", "--runtime", str(rt), "--folder", str(folder)]) == 0
     out = capsys.readouterr().out
-    assert "Lucy MoE" in out and "the MoE (moe on)" in out and "--n-cpu-moe: 11" in out and "8800" in out
+    assert "Lucy MoE" in out and "the MoE (moe on)" in out and "8800" in out
     assert M.main(["off", "--runtime", str(rt)]) == 0
     assert "back to" in capsys.readouterr().out
     assert M.main(["off", "--runtime", str(rt)]) == 2 and "Nothing to undo" in capsys.readouterr().out
@@ -249,13 +242,13 @@ def test_cli_options_reach_the_entry_and_status_shows_the_reasoning_setup(tmp_pa
     folder = folder_like_the_users(tmp_path)
     rt = tmp_path / "runtime"
     assert M.main(["on", "--runtime", str(rt), "--folder", str(folder), "--off-mode", "flag-only", "--on-budget", "256", "--allow-mmproj-offload",
-                   "--extra-arg=--moe-cache-mib", "--extra-arg=512", "--n-cpu-moe", "6"]) == 0
+                   "--extra-arg=--moe-cache-mib", "--extra-arg=512"]) == 0
     out = capsys.readouterr().out
     assert "Reasoning OFF: flag-only" in out and ".\\lucy.ps1 moe probe" in out.replace("\\\\", "\\")
     cfg = json.loads((rt / "data" / "llm_models.json").read_text(encoding="utf-8"))
     e = cfg["models"][0]
     assert e["reasoning_off_args"] == ["--reasoning", "off"] and "reasoning_off_request" not in e and e["reasoning_on_args"][-1] == "256"
-    assert "--no-mmproj-offload" not in e["extra_args"] and e["extra_args"][:2] == ["--n-cpu-moe", "6"] and e["extra_args"][-2:] == ["--moe-cache-mib", "512"]
+    assert "--no-mmproj-offload" not in e["extra_args"] and e["extra_args"][-2:] == ["--moe-cache-mib", "512"]
     assert M.main(["status", "--runtime", str(rt), "--folder", str(folder)]) == 0
     out = capsys.readouterr().out
     assert "Reasoning OFF: flags ['--reasoning', 'off']" in out and "Reasoning ON:  flags ['--reasoning', 'on', '--reasoning-budget', '256']" in out

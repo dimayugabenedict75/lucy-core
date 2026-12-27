@@ -575,7 +575,7 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             if (faces.some(h => h < 64)) fail('mode tabs: a face does not fill its tab ' + JSON.stringify(faces));
             await mt.page.close();
         }
-        // D1: pinned chat first, Rename (in-page dialog, Electron has no prompt()), Pin; D3 tool rule; D4 audit; import
+        // D1: pinned chat first, Rename (in-page dialog, no prompt()), Pin; D3 tool rule; D4 audit; import
         {
             const d1 = await open('/');
             const titles = await d1.page.$$eval('#chatHistory .history-item', els => els.map(e => [e.querySelector('.history-title').textContent, e.classList.contains('pinned')]));
@@ -882,7 +882,10 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             if (phoneSrc !== '/avatar/?tex=2048') fail('avatar on a phone: iframe src ' + phoneSrc + ' (wanted the 2048 textures)');
             // V5 C: on a phone both panels start closed; an open one slides over her, the backdrop closes it
             if (!(await phone.page.$eval('#avatarChat', e => e.classList.contains('collapsed')))) fail('phone: chat open over her at start');
-            await phone.page.click('#chatToggle');
+            // V8 G: on a phone the side rails are gone; two buttons and the mic sit under her
+            if (await phone.page.isVisible('#chatToggle')) fail('phone: the side rail still shows');
+            if (!(await phone.page.isVisible('#avatarHold'))) fail('phone: no talk button');
+            await phone.page.click('.avatar-fabs [data-click="toggleAvatarChat"]');
             await phone.page.waitForTimeout(350);
             const over = await phone.page.$eval('#avatarChat', e => getComputedStyle(e).position);
             if (over !== 'absolute') fail('phone: the chat panel does not slide over the avatar (' + over + ')');
@@ -921,7 +924,7 @@ try { ({chromium} = require('playwright')); } catch (e) { console.log('SKIP: pla
             .filter(e => [...e.attributes].some(a => /^on/i.test(a.name)))
             .map(e => e.outerHTML.slice(0, 160)));
         inline.forEach(h => fail('chat: element with an inline handler: ' + h));
-        // The desktop app (Electron) has no window.prompt(): the approval PIN must use the in-page dialog.
+        // Some app windows have no window.prompt(): the approval PIN must use the in-page dialog.
         await page.evaluate(() => { window.prompt = () => { throw new Error('prompt() is not supported'); };
             window.__pin = fetchWithPin('/api/safety/approvals/test-pin', {method: 'POST'}).then(r => r.status); });
         try {

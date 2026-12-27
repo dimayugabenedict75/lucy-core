@@ -399,6 +399,7 @@ class LLMManager:
             "active": self.state["active"],
             "temperature": self.temperature,
             "reasoning": self.reasoning,
+            "speedup": bool(self._spec_args()),
             "kv_cache": self.state["kv_cache"],
             "flash_attn": self.state["flash_attn"],                      # the setting
             "flash_attn_now": self._fa_for(self.active),                 # what the active model runs with (V6 B3)
@@ -442,6 +443,14 @@ class LLMManager:
                 new = v if isinstance(v, bool) else str(v).lower() in ("on", "true", "1", "yes")
                 if new != self.state["reasoning"]:
                     self.state["reasoning"] = new
+                    if "switch" not in todo and "restart" not in todo:
+                        todo.append("restart")
+            if "speedup" in body:                                       # V8 I: the same file _spec_args reads
+                v = body["speedup"]
+                on = v if isinstance(v, bool) else str(v).lower() in ("on", "true", "1", "yes")
+                if on != bool(self._spec_args()):
+                    path = self.data_dir / "spec.txt"
+                    path.write_text("ngram-mod", encoding="utf-8") if on else path.unlink(missing_ok=True)
                     if "switch" not in todo and "restart" not in todo:
                         todo.append("restart")
             if "idle_unload_min" in body:
@@ -674,6 +683,15 @@ class LLMManager:
             return [str(x) for x in own]
         return ["--reasoning", "on", "--reasoning-budget", "-1"] if self.reasoning else ["--reasoning", "off", "--reasoning-budget", "0"]
 
+    def _spec_args(self) -> list[str]:
+        """Plan V8 I: while runtime/data/spec.txt says "ngram-mod", models start with that speed-up (speed only, the
+        model is unchanged). No file, or anything else in it: off. Read at every model load."""
+        try:
+            kind = (self.data_dir / "spec.txt").read_text(encoding="utf-8-sig").strip().lower()
+        except (OSError, ValueError):
+            return []
+        return ["--spec-type", kind] if kind == "ngram-mod" else []
+
     def _build_argv(self, m: dict) -> list[str]:
         exe = self.cfg["llama_server"]
         resolved = shutil.which(exe) or (exe if Path(exe).is_file() else None)
@@ -687,6 +705,7 @@ class LLMManager:
                 "--flash-attn", self._fa_for(m), "--cache-type-k", kv, "--cache-type-v", kv,
                 *(["--swa-full"] if m.get("swa_full") else []),
                 *self._reasoning_args(m),
+                *self._spec_args(),
                 *self.cfg["extra_args"], *m.get("extra_args", [])]
         if m.get("mmproj"):
             argv += ["--mmproj", m["mmproj"]]

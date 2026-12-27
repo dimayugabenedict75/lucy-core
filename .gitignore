@@ -30,12 +30,9 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Node (every folder: desktop/, tests/js/, lucy_avatar/renderer/)
+# Node (every folder: tests/js/, lucy_avatar/renderer/)
 node_modules/
 
-# Electron desktop app build output
-desktop/dist/
-desktop/out/
 
 # lucy_audio (C++): build folders, logs, audio
 lucy_audio/build/
@@ -56,3 +53,17 @@ Thumbs.db
 desktop.ini
 *.tmp
 *.bak
+google-services.json
+
+# keys, build output and archives
+client_secret*.json
+fcm_service_account.json
+.env.*
+*.jks
+*.keystore
+*.apk
+*.aab
+target/
+.ruff_cache/
+.coverage.*
+*.zip

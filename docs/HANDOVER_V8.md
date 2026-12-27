@@ -5,8 +5,8 @@ it when something is unclear). The V8 plan does not exist yet: write it with the
 
 ## What Lucy is
 Lucy Core: the user's local AI harness on a Windows PC (Ryzen, RX 9060 XT 16 GB, Vulkan, a 3440x1440 ultrawide used as
-two screens). Python FastAPI server (`src/lucy/server/`, port 47820), web UI (`ui/`), Electron desktop app
-(`desktop/`), a WebView2 shell prototype (`desktop_shell/`, wry + tao), two chat models in llama.cpp (Lucy 12B on
+two screens). Python FastAPI server (`src/lucy/server/`, port 47820), web UI (`ui/`), Tauri desktop app
+(`desktop_tauri/`; Electron was removed on 2026-12-27), two chat models in llama.cpp (Lucy 12B on
 47821, Lucy 4B = Gemma E4B on 47822), embeddings 47823, ASR 47826, the voice server `lucy_audio/` (C++, by the user's
 friend Xenna, 47824), the avatar `lucy_avatar/` (Rust + Live2D, 47825). Phone: the web UI over Tailscale.
 

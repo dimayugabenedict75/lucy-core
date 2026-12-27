@@ -202,13 +202,16 @@ def _append_message(session_id: str, role: str, content: str, attachments: list 
     return rowid
 
 
-# V4: the Lucy Avatar window's mini chat. Its session is temporary: never listed in the sidebar, never titled, deleted
-# when the window closes (chat.js) and at Lucy's start (anything left over from a closed browser).
+# V8 G1: the Lucy Avatar window has ONE saved session (AVATAR_SESSION), private to that window: not in the sidebar,
+# not titled, not searched, not reflected on, no unprompted messages, no trace. Older "avatar-tmp-..." leftovers are
+# still removed at Lucy's start.
+AVATAR_SESSION = "avatar-main"
+HIDDEN_PREFIX = "avatar-"
 TEMP_PREFIX = "avatar-tmp-"
 
 
 def _is_temp_session(session_id) -> bool:
-    return str(session_id or "").startswith(TEMP_PREFIX)
+    return str(session_id or "").startswith(HIDDEN_PREFIX)
 
 
 def _purge_temp_sessions() -> int:
@@ -339,14 +342,14 @@ def _search_messages(query: str, limit: int = 20) -> dict:
                 "snippet(chat_fts, 0, '[[', ']]', ' ... ', 14) AS snippet "
                 "FROM chat_fts JOIN messages m ON m.rowid = chat_fts.rowid "
                 "JOIN sessions s ON s.session_id = m.session_id "
-                "WHERE chat_fts MATCH ? ORDER BY m.rowid DESC LIMIT ?", (match, limit)).fetchall()
+                "WHERE chat_fts MATCH ? AND m.session_id NOT LIKE 'avatar-%' ORDER BY m.rowid DESC LIMIT ?", (match, limit)).fetchall()
         except Exception:                                              # no FTS5 table / odd query: plain scan
             mode = "like"
             like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             rows = _api._conn.execute(
                 "SELECT m.rowid AS mid, m.session_id, m.role, m.created_at, s.title, m.content AS snippet "
                 "FROM messages m JOIN sessions s ON s.session_id = m.session_id "
-                "WHERE m.content LIKE ? ESCAPE '\\' ORDER BY m.rowid DESC LIMIT ?", (like, limit)).fetchall()
+                "WHERE m.content LIKE ? ESCAPE '\\' AND m.session_id NOT LIKE 'avatar-%' ORDER BY m.rowid DESC LIMIT ?", (like, limit)).fetchall()
     out = []
     for r in rows:
         snip = str(r["snippet"] or "")

@@ -31,6 +31,8 @@ log = logging.getLogger("lucy.core.compaction")
 TRIGGER = 0.90           # compact when the request reaches this share of what fits
 TARGET = 0.50            # ... until it is about this share
 KEEP_LAST = 6            # history messages that always stay word for word
+MAX_HISTORY = 300        # also compact past this many messages: only the newest 400 reach the prompt (api.py), so a
+KEEP_AFTER = 150         # chat of short messages on a big context would otherwise lose the oldest ones unsummarised
 SAFETY = 0.75            # token counts are estimates: the SAME share the agent loop's pruner uses (LoopConfig.ctx_safety),
                          # so compaction (at 90% of it) always comes before the pruner starts cutting
 SUMMARY_MAX_CHARS = 6000
@@ -118,17 +120,18 @@ def choose(messages: list, count: Callable[[str], int], budget: int,
     """Indexes of the oldest history messages (marked `_rid`) to fold, or None when no compaction is needed."""
     sizes = [msg_tokens(m, count) for m in messages]
     total = sum(sizes)
-    if total <= trigger * budget:
-        return None
     hist = [i for i, m in enumerate(messages) if m.get("_rid")]
+    over, crowded = total > trigger * budget, len(hist) > MAX_HISTORY
+    if not (over or crowded):
+        return None
     if len(hist) <= keep_last:
         return None                                   # nothing old enough: the loop's pruner shortens oversized ones
-    need = total - target * budget
+    need = total - target * budget if over else 0
     take, saved = [], 0
     for i in hist[:-keep_last]:
         take.append(i)
         saved += sizes[i]
-        if saved >= need:
+        if saved >= need and (not crowded or len(hist) - len(take) <= KEEP_AFTER):
             break
     # never leave the kept history starting with an assistant reply right after the summary (chat templates want
     # user / assistant turns): fold that reply too when it is still old enough

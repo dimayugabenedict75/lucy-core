@@ -15,6 +15,7 @@ Settings: runtime/data/room.json  {"lights": true, "openrgb_exe": "", "host": "1
 """
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import os
@@ -43,7 +44,14 @@ EXE_GUESSES = (r"C:\Program Files\OpenRGB\OpenRGB.exe", r"C:\Program Files (x86)
 NAMED = {"red": "ff0000", "green": "00ff00", "blue": "0000ff", "white": "ffffff", "black": "000000", "off": "000000",
          "purple": "8000ff", "violet": "8a2be2", "pink": "ff4fa3", "magenta": "ff00ff", "cyan": "00ffff",
          "teal": "00a0a0", "orange": "ff7a00", "amber": "ffb000", "yellow": "ffff00", "gold": "ffc400",
-         "warm white": "ffd8a8", "cool white": "dfefff"}
+         "warm white": "ffd8a8", "cool white": "dfefff",
+         # everyday names (V8 C2)
+         "lime": "32ff00", "navy": "000080", "sky blue": "50b4ff", "baby blue": "89cff0", "royal blue": "2850ff",
+         "turquoise": "30d5c8", "aqua": "00ffff", "mint": "3dffa0", "emerald": "00c957", "olive": "808000",
+         "maroon": "800000", "crimson": "dc143c", "scarlet": "ff2400", "coral": "ff7f50", "salmon": "fa8072",
+         "peach": "ffb07c", "hot pink": "ff1493", "rose": "ff007f", "lavender": "b57edc", "indigo": "4b0082",
+         "lilac": "c8a2c8", "plum": "8e4585", "brown": "8b4513", "beige": "f5deb3", "silver": "c0c0c0",
+         "gray": "808080", "grey": "808080", "ice blue": "99ffff", "blood red": "8a0303"}
 
 
 class RoomSettings:
@@ -77,15 +85,31 @@ def _n(name) -> str:
     return clean_line(name, 60)
 
 
+def _to_hex(s: str) -> str:
+    """A name, #rgb, #rrggbb, or "light ..." / "dark ..." of a name -> rrggbb (else the text unchanged)."""
+    if re.fullmatch(r"#[0-9a-f]{3}", s):
+        return "".join(c * 2 for c in s[1:])
+    name = " ".join(re.sub(r"[-_]", " ", s).split())
+    if name in NAMED:
+        return NAMED[name]
+    shade, _, base = name.partition(" ")
+    if shade in ("light", "dark") and base in NAMED:
+        channels = (int(NAMED[base][i:i + 2], 16) for i in (0, 2, 4))
+        return "".join(f"{(c + 255) // 2 if shade == 'light' else c // 2:02x}" for c in channels)
+    return s.lstrip("#")
+
+
 def parse_color(value, max_brightness: int = 100) -> tuple:
     """'#ff8800' / 'ff8800' / 'warm white' / [r, g, b] -> (r, g, b), scaled down to the brightness cap."""
     if isinstance(value, (list, tuple)) and len(value) == 3:
         r, g, b = (max(0, min(255, int(x))) for x in value)
     else:
         s = str(value or "").strip().lower()
-        s = NAMED.get(s, s).lstrip("#")
+        s = _to_hex(s)
         if not re.fullmatch(r"[0-9a-f]{6}", s):
-            raise ValueError(f"not a colour: {value!r} (use #rrggbb or a name like warm white)")
+            close = difflib.get_close_matches(str(value).lower(), list(NAMED), n=4, cutoff=0.4)
+            near = ", ".join(close) if close else "red, blue, green, purple, warm white"
+            raise ValueError(f"not a colour: {value!r} (use #rrggbb, or a name such as: {near})")
         r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
     k = max(5, min(100, int(max_brightness))) / 100
     return round(r * k), round(g * k), round(b * k)
@@ -153,7 +177,7 @@ class Lights:
             from openrgb import OpenRGBClient
         except ImportError as e:
             raise RuntimeError("openrgb-python is not installed: run  .venv\\Scripts\\python -m pip install "
-                               "openrgb-python==0.2.15") from e
+                               "openrgb-python==0.3.8") from e
         return OpenRGBClient(s["host"], s["port"], "Lucy")
 
     def _port_open(self, s: dict) -> bool:
@@ -215,6 +239,7 @@ class Lights:
                 c = self.client()
                 if change:
                     self._before_change(c)
+                    c = self.client()              # a fresh one if the backup save closed it (V8 C3)
                 return fn(c)
             except (OSError, ConnectionError, BrokenPipeError, TimeoutError) as e:
                 self.drop()
@@ -229,6 +254,7 @@ class Lights:
         if not self._backed_up:                                    # the user's lighting, kept for "restore"
             try:
                 c.save_profile(BACKUP_PROFILE)
+                self.drop()                            # V8 C3: a profile call can leave the connection stuck
             except Exception as e:                                 # noqa: BLE001 - an old OpenRGB without profiles
                 log.warning("lights: could not save the backup profile: %s", e)
             self._backed_up = True
@@ -247,7 +273,7 @@ class Lights:
                              "mode": _n(d.modes[d.active_mode].name) if d.modes else "",
                              "zones": [_n(z.name) for z in d.zones], "leds": len(d.leds)})
             try:
-                profiles = [_n(p.name) for p in c.profiles]
+                profiles = list(dict.fromkeys(_plain(_n(p.name)) for p in c.profiles))
             except Exception:                                      # noqa: BLE001
                 profiles = []
             return {"devices": devs, "openrgb_profiles": profiles}
@@ -262,6 +288,7 @@ class Lights:
         if not device:
             return devs
         want = device.lower()
+        want = {"ram": "dram", "memory": "dram", "graphics card": "gpu", "video card": "gpu"}.get(want, want)
         hit = [d for d in devs if want in d.name.lower() or want == str(getattr(d.type, "name", d.type)).lower()]
         if not hit:
             raise ValueError(f"no device like {device!r}; devices: " + ", ".join(d.name for d in devs))
@@ -350,6 +377,7 @@ class Lights:
         if also_openrgb:
             try:
                 self._call(lambda c: c.save_profile(name))
+                self.drop()
             except Exception as e:                                 # noqa: BLE001
                 log.warning("lights: scene kept in Lucy, OpenRGB profile not saved: %s", e)
         self.current_scene, self.scene_by = name, "user"
@@ -380,14 +408,15 @@ class Lights:
             return f"Scene '{key}' on."
 
         def load_profile(c):
-            names = [p.name for p in c.profiles]
-            hit = next((n for n in names if n.lower() == str(name).lower()), None)
+            names = sorted({_plain(p.name) for p in c.profiles})
+            hit = _profile(c, name)
             if not hit:
                 raise ValueError(f"no scene or OpenRGB profile {name!r}; scenes: {', '.join(sc) or '-'}; "
                                  f"profiles: {', '.join(names) or '-'}")
             c.load_profile(hit)
             return hit
         hit = self._call(load_profile, change=True)
+        self.drop()                                    # V8 C3 (openrgb-python issue 98)
         self.current_scene, self.scene_by = hit, "user"
         return f"OpenRGB profile '{hit}' on."
 
@@ -399,7 +428,7 @@ class Lights:
         del sc[key]
         self.scenes_path.write_text(json.dumps(sc, indent=1), encoding="utf-8")
         try:
-            self._call(lambda c: c.delete_profile(key))
+            self._call(lambda c: c.delete_profile(_profile(c, key) or key))
         except Exception:                                          # noqa: BLE001
             pass
         return f"Scene '{key}' deleted."
@@ -409,11 +438,25 @@ class Lights:
         s = self.settings.load()
         target = s.get("user_profile") or BACKUP_PROFILE
         try:
-            self._call(lambda c: c.load_profile(target))
+            self._call(lambda c: c.load_profile(_profile(c, target) or target))
+            self.drop()
         except Exception as e:                                     # noqa: BLE001
             raise RuntimeError(f"could not restore '{target}': {e}") from e
         self.current_scene = ""
         return f"Your lighting is back ('{target}')."
+
+
+def _plain(name: str) -> str:
+    """OpenRGB 1.x lists older profiles with their file ending ("Purple.orp")."""
+    return name[:-4] if name.lower().endswith(".orp") else name
+
+
+def _profile(c, name: str) -> str:
+    """The server's own name for the profile `name` (an exact match first), else ""."""
+    names = [p.name for p in c.profiles]
+    want = str(name).lower()
+    return (next((n for n in names if n.lower() == want), "")
+            or next((n for n in names if _plain(n).lower() == _plain(want)), ""))
 
 
 def _color_cls():

@@ -20,7 +20,7 @@ UI = ROOT / "ui"
 LOGIN_KEY = "browser-test-key-0123456789abcdef"
 SESSIONS = {"sessions": [
     {"id": "aaaaaaaaaaaa", "created": 1, "last_seen": 1764200000, "expires": 2e9, "ip": "127.0.0.1",
-     "user_agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/130 Electron/33", "current": True},
+     "user_agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/130 Edg/130", "current": True},
     {"id": "bbbbbbbbbbbb", "created": 1, "last_seen": 1764100000, "expires": 2e9, "ip": "100.64.0.7",
      "user_agent": "Mozilla/5.0 (Linux; Android 14) Chrome/130 Mobile", "current": False}]}
 
@@ -466,8 +466,7 @@ def test_pages_in_a_real_browser():
     assert {"emotion": "joy", "seconds": 6} in acts, acts                             # the reply's tag, with its audio
     assert acts.index({"emotion": "joy", "seconds": 6}) > acts.index({"emotion": "thinking", "seconds": 20, "intensity": 0.7})
     assert any(b.get("emotion") in ("shy", "surprised") for b in acts), acts           # her own click reaction
-    temp = [p for p, _ in POSTED if p.startswith("DELETE /api/sessions/avatar-tmp-")]
-    assert temp, POSTED                                       # the mini chat's temporary session is deleted on close
+    assert not [p for p, _ in POSTED if p.startswith("DELETE /api/sessions/avatar-")], POSTED   # V8 G1: it is saved
     order = [p for p, _ in POSTED if p.startswith(("/api/avatar/start", "/api/avatar/stop", "/api/voice/"))]
     for want in ("/api/avatar/start", "/api/voice/start", "/api/avatar/stop", "/api/voice/stop"):
         assert want in order, order                                                  # Video turns voice on and off

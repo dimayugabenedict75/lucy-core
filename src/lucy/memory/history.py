@@ -66,7 +66,8 @@ def _row(r) -> dict:
 
 
 def search_history(conn, lock, query: str, *, session_id: str | None = None,
-                   exclude_session: str | None = None, days: int | None = None, limit: int = 5) -> list[dict]:
+                   exclude_session: str | None = None, days: int | None = None, limit: int = 5,
+                   own_hidden: str | None = None) -> list[dict]:
     """Messages matching `query`, best first. Each: session_id, title, role, date, snippet."""
     terms = _terms(query)
     if not terms:
@@ -79,7 +80,8 @@ def search_history(conn, lock, query: str, *, session_id: str | None = None,
         extra += " AND m.session_id != ?"; params_extra.append(exclude_session)
     if days:
         extra += " AND m.created_at >= datetime('now', ?, 'localtime')"; params_extra.append(f"-{int(days)} days")
-    extra += " AND m.role IN ('user', 'assistant')"
+    extra += " AND m.role IN ('user', 'assistant') AND (m.session_id NOT LIKE 'avatar-%' OR m.session_id = ?)"
+    params_extra.append(own_hidden or "")           # the avatar chat is searchable only from itself
 
     rows, partial = [], False
     with lock:

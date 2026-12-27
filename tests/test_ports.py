@@ -54,7 +54,7 @@ def test_no_old_port_left_in_the_code():
     pat = re.compile(r"(?<![\w.])(8080|8081|8090|8091|8092)(?![\w.])")
     bad = []
     for f in list((ROOT / "src").rglob("*.py")) + [ROOT / "ui" / "chat.js", ROOT / "ui" / "chat.html",
-                                                    ROOT / "desktop" / "main.js", ROOT / "start_lucy.ps1"]:
+                                                    ROOT / "desktop_tauri" / "src" / "main.rs", ROOT / "start_lucy.ps1"]:
         rel = f.relative_to(ROOT).as_posix()
         if rel in allowed or "tools_user" in rel or not f.is_file():
             continue

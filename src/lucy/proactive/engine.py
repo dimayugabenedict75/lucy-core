@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import compose as _compose
+from . import desktop_toast as _desktop_toast
+from . import phone_push as _phone_push
 from . import watchers as _watchers
 from .bus import EventBus
 from .config import Config, SETTABLE, tz_label
@@ -112,6 +114,10 @@ class ProactiveEngine:
             return bool(self.host.is_busy())
         except Exception:                              # noqa: BLE001
             return False
+
+    def _reachable(self, kind: str) -> bool:
+        """A screen is open, or (check-ins only) the phone app can be notified with everything closed."""
+        return self.ui_clients() > 0 or (kind == "checkin" and _phone_push.enabled())
 
     def ui_clients(self) -> int:
         return self.bus.count()
@@ -691,7 +697,7 @@ class ProactiveEngine:
                 logger.exception(f"proactive: candidate {c.kind}/{c.key} failed")
 
     async def _handle_candidate(self, c: _watchers.Candidate, now: float) -> None:
-        verdict = self.policy.check(c.kind, ui_connected=self.ui_clients() > 0, busy=self.busy())
+        verdict = self.policy.check(c.kind, ui_connected=self._reachable(c.kind), busy=self.busy())
         if not verdict:
             self._note((c.kind, c.key), verdict.reason)
             return
@@ -720,7 +726,7 @@ class ProactiveEngine:
         if not text:
             return
         # the situation may have changed while the model was thinking
-        verdict = self.policy.check(c.kind, ui_connected=self.ui_clients() > 0, busy=self.busy())
+        verdict = self.policy.check(c.kind, ui_connected=self._reachable(c.kind), busy=self.busy())
         if not verdict:
             self._note((c.kind, c.key), verdict.reason)
             return
@@ -758,6 +764,9 @@ class ProactiveEngine:
                      "media": media, "session_id": sid, "mutable": kind in MUTABLE_KINDS}
             if self.bus.publish(event):
                 self.store.mark_live(eid)
+            if _phone_push.enabled():                    # V8 P2: also to the phone, off the event loop
+                asyncio.get_running_loop().run_in_executor(None, _phone_push.send, event["title"], text)
+            _desktop_toast.show(event["title"], text)
             self.counters["sent"] += 1
             logger.info(f"proactive: sent {kind} #{eid} to session {sid[:8] if sid else '-'}: {text[:80]!r}")
             if getattr(self.host, "greet", None):         # V5 C: her avatar waves / reacts (if it is open)

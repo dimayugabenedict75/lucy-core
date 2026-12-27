@@ -627,4 +627,4 @@ def test_the_avatar_mini_chat_is_never_indexed(tmp_path):
     assert idx.index_pending()["msg"] == 3 and idx.counts() == {"msg": 3}
     assert all(not h["session_id"].startswith("avatar-tmp-") for h in idx.search("gpu problems", limit=5))
     src = (pathlib.Path(__file__).resolve().parents[1] / "src/lucy/server/sessions_db.py").read_text(encoding="utf-8")
-    assert f'TEMP_PREFIX = "{semantic.TEMP_SESSION_PREFIX}"' in src           # the two prefixes stay the same
+    assert f'HIDDEN_PREFIX = "{semantic.TEMP_SESSION_PREFIX}"' in src         # the two prefixes stay the same
