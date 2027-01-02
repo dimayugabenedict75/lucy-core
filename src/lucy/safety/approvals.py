@@ -2,11 +2,22 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from typing import Dict, List, Optional
 
 DECISIONS = ("approve", "deny", "always")
+# V9 O: called as f(event, item, ttl) when a card opens and when it is gone (answered, timed out or stopped).
+LISTENERS: list = []
+
+
+def _tell(event: str, item: dict, ttl: float) -> None:
+    for listener in list(LISTENERS):
+        try:
+            listener(event, item, ttl)
+        except Exception:                                   # noqa: BLE001 - a notification must not break a card
+            logging.getLogger("lucy.safety").exception("approval listener failed")
 
 
 class ApprovalBroker:
@@ -24,12 +35,14 @@ class ApprovalBroker:
         item = self._pending.get(aid)
         if item is None:
             return "deny"
+        _tell("open", item, timeout)
         try:
             return await asyncio.wait_for(asyncio.shield(item["future"]), timeout=timeout)
         except asyncio.TimeoutError:
             return "timeout"
         finally:
             self._pending.pop(aid, None)
+            _tell("close", item, timeout)
 
     def resolve(self, aid: str, decision: str, session: Optional[str] = None) -> bool:
         if decision not in DECISIONS:

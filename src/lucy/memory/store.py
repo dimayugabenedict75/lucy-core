@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 COLUMNS = ("id", "text", "category", "importance", "created", "updated", "last_used", "uses", "source",
-           "flag", "merged_into", "decayed_at")
+           "flag", "merged_into", "decayed_at", "slot")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS memories (
     status      TEXT DEFAULT 'active',
     flag        TEXT,
     merged_into INTEGER,
-    decayed_at  TEXT
+    decayed_at  TEXT,
+    slot        TEXT
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS memories_status ON memories(status);
@@ -95,6 +96,9 @@ class MemoryStore:
         self._snap: Dict[int, tuple] = {}              # id -> last synced values (so sync() writes only what changed)
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            if "slot" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(memories)")}:
+                with self._conn:                          # V9 J: an older database gets the column
+                    self._conn.execute("ALTER TABLE memories ADD COLUMN slot TEXT")
             self.fts = self._init_fts()
 
     def close(self) -> None:
@@ -204,7 +208,7 @@ class MemoryStore:
     def _values(d: dict) -> tuple:
         return (d.get("text"), d.get("category"), d.get("importance"), d.get("created"), d.get("updated"),
                 d.get("last_used"), d.get("uses"), d.get("source"), d.get("flag"), d.get("merged_into"),
-                d.get("decayed_at"))
+                d.get("decayed_at"), d.get("slot"))
 
     def sync(self, docs: List[dict]) -> None:
         """Make the ACTIVE rows equal `docs` (insert new, update changed, delete the ones that are gone).
@@ -217,11 +221,11 @@ class MemoryStore:
                     continue
                 self._conn.execute(
                     "INSERT INTO memories(id, text, category, importance, created, updated, last_used, uses, source, "
-                    "flag, merged_into, decayed_at, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'active') "
+                    "flag, merged_into, decayed_at, slot, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, 'active') "
                     "ON CONFLICT(id) DO UPDATE SET text=excluded.text, category=excluded.category, "
                     "importance=excluded.importance, created=excluded.created, updated=excluded.updated, "
                     "last_used=excluded.last_used, uses=excluded.uses, source=excluded.source, flag=excluded.flag, "
-                    "merged_into=excluded.merged_into, decayed_at=excluded.decayed_at, status='active'",
+                    "merged_into=excluded.merged_into, decayed_at=excluded.decayed_at, slot=excluded.slot, status='active'",
                     (d["id"],) + vals)
                 self._snap[d["id"]] = vals
             gone = [i for i in self._snap if i not in ids]

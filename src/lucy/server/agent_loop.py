@@ -590,6 +590,9 @@ class AgentLoop:
                     held_out = self._sep(st, res.held)
                     st.emitted_any, st.last_char = True, held_out[-1:]
                     yield Event("content", held_out)
+                step = self._step_of(res, calls)
+                if step:
+                    yield Event("step", step)
                 async for ev in self._run_tools(res, calls, messages, st):
                     yield ev
                 if (all(c["name"] in REACTION_TOOLS and c["name"] in self.schemas for c in calls)   # real, offered tools
@@ -651,6 +654,20 @@ class AgentLoop:
                     ms=int((time.monotonic() - t0) * 1000))
         yield Event("metrics", {"rounds": st.rounds, "tool_calls": st.tool_calls_total,
                                 "tool_errors": st.tool_errors, "retries": st.retries})
+
+    def _step_of(self, res, calls: list) -> dict | None:
+        """What this round is about to do, for the page's folded "steps" list. None for calls that usually FOLLOW the
+        answer (a sticker, saving a memory): those are not steps of the task."""
+        if all(c["name"] in REACTION_TOOLS or c["name"] in ("remember", "forget_memory", "update_self") for c in calls):
+            return None
+        tools = []
+        for c in calls:
+            args = parse_args(c.get("arguments") or "")[0] or {}                 # not parsed yet at this point
+            what = next((args[k] for k in ("command", "code", "path", "file_path", "query", "url", "file", "title", "name")
+                         if isinstance(args.get(k), str) and args[k].strip()), "")
+            label = " ".join(x for x in (c["name"], str(args.get("action") or "")) if x)
+            tools.append(f"{label}: {' '.join(what.split())[:120]}" if what else label)
+        return {"tools": tools}
 
     def _check_plan_trap(self, calls: list, open_before: int, messages: list[dict], st: TurnState) -> None:
         """D1: a step nothing can do kept a turn alive for ever: the plan push asked for it, the model answered with

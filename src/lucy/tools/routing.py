@@ -98,7 +98,13 @@ FAMILIES: List[tuple] = [
     ("history", re.compile(r"\b(earlier|last time|we talked|we discussed|yesterday|previous(?:ly)?|before|remember when|"
                            r"conversations?|chat history|you said|i told you)\b", _F), ("search_conversations",)),
     # V6 B2: not a bare "doc(s)": a folder path ".../docs" pulled the Drive tools in (one full re-read per chat)
-    ("drive", re.compile(r"\b(google|drive|gdrive|g-drive|gdocs?)\b", _F), ("list_drive_files", "search_drive_files", "download_drive_file", "create_google_doc", "get_doc_content", "send_file")),
+    ("drive", re.compile(r"\b(google|drive|gdrive|g-drive|gdocs?)\b", _F), ("list_drive_files", "search_drive_files", "download_drive_file", "create_google_doc", "get_doc_content", "google_drive_manage", "google_docs_edit", "send_file")),
+    ("gmail", re.compile(r"\b(gmail|e-?mails?|inbox)\b", _F), ("gmail", "google_contacts")),
+    ("gcal", re.compile(r"\b(calendar|appointments?|meetings?)\b", _F), ("google_calendar",)),
+    ("gtasks", re.compile(r"\b(google tasks?|tasks? list|to-?do(s| list)?)\b", _F), ("google_tasks",)),
+    ("gcontacts", re.compile(r"\b(contacts?|phone number of)\b", _F), ("google_contacts",)),
+    ("gsheets", re.compile(r"\b(google sheets?|spreadsheets?|gsheets?)\b", _F), ("google_sheets", "search_drive_files")),
+    ("gslides", re.compile(r"\b(google slides?|slideshow|presentations?)\b", _F), ("google_slides", "search_drive_files")),
     ("shell", re.compile(r"\b(run|execute|command|terminal|powershell|cmd|bash|shell|install|pip|npm|git|build|compile|"
                          r"pytest|test|script|process|kill|restart|service)\b", _F), ("run_shell_command",)),
     ("code_explore", re.compile(r"\b(code|codebase|source|repo|repository|project|function|class|method|symbol|grep|refactor|where is .{1,40} (?:defined|used)|"

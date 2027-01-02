@@ -2,7 +2,7 @@
 
 How it works
   * ONE-TIME sign-in: run `google_auth.bat` (or `python -m lucy.google_setup`). It opens the browser, you approve, and the
-    result is saved to runtime/google_token.json (contains a refresh token: treat it like a password; runtime/ is git-ignored).
+    result is saved encrypted in lucy.secret_store ("google_token"); an old plain runtime/google_token.json is moved in on first use (and deleted once the encrypted copy reads back).
   * Every tool call then loads that token, renews it silently when it has expired, and builds a fresh API client.
     A tool call NEVER opens a browser: it cannot (it runs in a worker thread with a timeout), so when the sign-in is missing
     or revoked it returns a plain message that tells the user exactly what to run.
@@ -22,6 +22,12 @@ from lucy import paths as _paths
 SCOPES: List[str] = [
     "https://www.googleapis.com/auth/drive",        # list / search / download / create files
     "https://www.googleapis.com/auth/documents",    # read / create Google Docs
+    "https://www.googleapis.com/auth/spreadsheets",   # V8 O
+    "https://www.googleapis.com/auth/presentations",
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/tasks",
+    "https://www.googleapis.com/auth/gmail.modify",   # read, draft, send, trash; no permanent delete
+    "https://www.googleapis.com/auth/contacts",
 ]
 CLIENT_SECRET: Path = _paths.ROOT / "google_client_secret.json"
 TOKEN_PATH: Path = _paths.RUNTIME / "google_token.json"

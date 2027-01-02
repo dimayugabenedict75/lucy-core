@@ -28,6 +28,19 @@ enum Cmd { Restart, Stop }
 /// No window of its own accord: started with --hidden (the phone's "Turn on Lucy"), or restarted while only in the tray.
 static QUIET: AtomicBool = AtomicBool::new(false);
 struct Control(Mutex<Sender<Cmd>>);
+/// The chat a clicked notification asked for (plan V9 P), until a window takes it.
+static CHAT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Windows starts us with "lucy-chat:<id>" when a toast is clicked. Only plain ids go any further.
+fn note_chat(args: impl IntoIterator<Item = String>) {
+    for arg in args {
+        let Some(id) = arg.strip_prefix("lucy-chat:") else { continue };
+        let id = id.trim_end_matches('/');
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            *CHAT.lock().unwrap() = Some(id.to_string());
+        }
+    }
+}
 
 fn port() -> u16 { std::env::var("LUCY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(47820) }
 fn base() -> String { format!("http://127.0.0.1:{}", port()) }
@@ -147,10 +160,14 @@ fn open_window(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        if let Some(id) = CHAT.lock().unwrap().take() {
+            let _ = w.eval(&format!("window.lucyOpenChat && window.lucyOpenChat({id:?});"));
+        }
         return;
     }
     let origin = base();
-    let url: tauri::Url = format!("{origin}/").parse().expect("local url");
+    let query = CHAT.lock().unwrap().take().map(|id| format!("?chat={id}")).unwrap_or_default();
+    let url: tauri::Url = format!("{origin}/{query}").parse().expect("local url");
     let outside = |u: &tauri::Url| {
         if matches!(u.scheme(), "http" | "https" | "mailto") {
             let _ = tauri_plugin_opener::open_url(u.as_str(), None::<&str>);
@@ -287,9 +304,13 @@ fn send(app: &AppHandle, cmd: Cmd) {
 
 fn main() {
     QUIET.store(std::env::args().any(|a| a == "--hidden"), Ordering::SeqCst);
+    note_chat(std::env::args());
     let (tx, rx) = channel();
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| if !args.iter().any(|a| a == "--hidden") { open_later(app) })) // must be first
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            note_chat(args.clone());
+            if !args.iter().any(|a| a == "--hidden") { open_later(app) }
+        })) // must be first
         .plugin(tauri_plugin_window_state::Builder::new().with_denylist(&["splash"]).build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())

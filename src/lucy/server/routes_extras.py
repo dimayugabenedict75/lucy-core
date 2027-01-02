@@ -94,7 +94,30 @@ async def persona_reflect(_ = Depends(_api.verify_api_key)):
     if _api._reflector is None:
         raise HTTPException(status_code=503, detail="reflection is not available")
     res = await _api._reflector.run_once(reason="manual", force=True)
-    res["self_ok"] = [{k: v for k, v in e.items() if k not in ("before_text", "after_text")} for e in res.get("self_ok", [])]
+    return res
+
+
+@router.get("/api/persona/dream")
+async def dream_status(_ = Depends(_api.verify_api_key)):
+    """V9 K: the oldest suggestion waiting for him, and how many there are."""
+    waiting = _api._reflector.pending() if _api._reflector else []
+    return {"pending": len(waiting), "next": waiting[0] if waiting else None}
+
+
+@router.post("/api/persona/dream/{number}")
+async def dream_decide(number: int, request: Request, _ = Depends(_api.verify_api_key)):
+    """{decision: approve | decline}. Only he can answer: she has no tool for this."""
+    body = await request.json()
+    decision = str(body.get("decision", "")) if isinstance(body, dict) else ""
+    if decision not in ("approve", "decline"):
+        raise HTTPException(status_code=400, detail="decision must be approve or decline")
+    if _api._reflector is None:
+        raise HTTPException(status_code=503, detail="not available")
+    res = _api._reflector.decide(number, decision)
+    if res["status"] == "gone":
+        raise HTTPException(status_code=404, detail="already answered")
+    if res["status"] == "error":
+        raise HTTPException(status_code=409, detail=res["why"])
     return res
 
 

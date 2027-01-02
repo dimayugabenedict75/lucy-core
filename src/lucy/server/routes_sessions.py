@@ -15,6 +15,7 @@ import zlib
 from fastapi import APIRouter
 
 from lucy.server import api as _api
+from lucy.server import live_turns as _live
 
 router = APIRouter()
 
@@ -114,6 +115,7 @@ async def get_session(session_id: str, request: Request, _: bool = Depends(_api.
 @router.delete("/api/sessions/{session_id}")
 async def delete_session(session_id: str, _: bool = Depends(_api.verify_api_key)):
     """Deletes a session."""
+    await _live.stop(session_id)                    # V9 N: a reply still running would write the chat back
     if _api._delete_session_db(session_id):
         _api._events.bus.publish("session_deleted", session=session_id)        # V7 C3
         return {"status": "deleted", "session_id": session_id}

@@ -26,7 +26,8 @@ Lucy Core root = the folder containing `src/`, `ui/`, `runtime/`, `assets/`, `.c
 | `runtime/data/knowledge.sqlite` | Long-term memories (SQLite + FTS5; the old `knowledge_store.json` is only a backup) |
 | `runtime/data/learned/` | Daily "what I learned" notes written by the reflection job |
 | `runtime/data/llm_state.json` | Selected model, temperature, reasoning, KV cache |
-| `runtime/logs/` | `lucy_core.log`, `agent_trace.jsonl` (every tool call), `deltastream_chunks.log` (TTS chunks), `llama_*.log` |
+| `runtime/lucy_core.log` | main server log (rotates 2 MB x 3) |
+| `runtime/logs/` | `agent_trace.jsonl` (every tool call), `audit.jsonl`, `deltastream_*.log` (TTS chunks), `llama_*.log` |
 | `runtime/backups/` | Automatic backups of every file the file tools changed inside Lucy Core |
 | `assets/stickers/Dark`, `Light` | Lucy's stickers, named by emotion (`Happy.png`). `User/` is the user's own picker folder |
 
@@ -109,8 +110,7 @@ Tools (shown only when the request is about them): `docx_create` / `docx_edit`, 
 llama-server only re-reads the part of the prompt that changed, counted from the start (`cache_prompt` is on). So the prompt is
 built stable-first: persona, memory rules, this harness digest, tool rules - then the per-message recalled facts and matching
 skills - then the chat history - then the user's message. The tool list is part of the prompt too, so it keeps a fixed order and
-tools used in the last 3 turns stay in it. Knobs: `LUCY_PROMPT_ORDER` = `static_first` (default) | `late` (facts ride on the last
-user message, history stays cached) | `legacy` (old order). Measure with `python tools/measure_ttft.py --label NAME`.
+tools used in the last 3 turns stay in it. Knobs: `LUCY_PROMPT_ORDER` = `late` (default; facts ride on the last user message, history stays cached) | `static_first` | `legacy` (old order). Measure with `python tools/measure_ttft.py --label NAME`.
 
 ## Stickers
 `send_sticker(emotion, theme="Dark", caption?)`. The file name IS the emotion: `assets/stickers/Dark/Happy.png`,
@@ -196,7 +196,7 @@ look contradictory with `[may conflict with #N]` in `recall_memory`: check them 
   the same guards, tidies the memory and writes `runtime/data/learned/YYYY-MM-DD.md`. `LUCY_REFLECT=0` switches the automatic runs off.
 
 ## Self-evolution (P7) - `src/lucy/selfdev/` (a safety file: you cannot edit it)
-- **Your own tools (Lane A)**: `user_tool(action: create|improve|list|disable)`. No approval card. Give `name`, `description` (1-2
+- **Your own tools (Lane A)**: `user_tool(action: create|improve|list|disable)`. `create` asks every time (hard ask); `improve`/`disable` run without a card. Give `name`, `description` (1-2
   sentences), `code` with a top-level `def run(args):` returning a string, `tests` (plain asserts calling `run`), `parameters`
   ({"text": "string: the text"}), `reason`. Only if needed: `needs` = files (write the paths it was given) / programs / internet / system.
   The tests run in a sandbox first; if they fail nothing is saved and you get the error to fix. Then the tool is usable at once (call it by name).
@@ -206,19 +206,19 @@ look contradictory with `[may conflict with #N]` in `recall_memory`: check them 
   Never edit `src/lucy/tools_user/*.py` with the file tools: a changed file is switched off. Write tools for jobs you will repeat
   (calculations, text/CSV/JSON transforms); no existing tool covers them. Tests can never use the internet.
 - **Changes to Lucy Core itself (Lane B)**: `core_change`. (1) `start(title, reason)` makes a COPY in `runtime/workspaces/<id>/`.
-  (2) Edit ONLY files in that copy (same relative paths). (3) `submit(id)` (asks the user once: it runs the tests). The harness runs the full
+  (2) Edit ONLY files in that copy (same relative paths). (3) `submit(id)` (runs the tests; no card in `full_auto`). The harness runs the full
   test suite, starts the copy on another port with a fake model and runs a smoke test. (4) `status(id)`: when it says ready, tell the user to
   open Settings > Evolve, read the diff and Approve. You cannot approve, and changes to safety files are refused. After approval Lucy Core
   must be restarted (tell the user); every applied change can be rolled back (Settings > Evolve or `rollback.bat`).
 - `core_change(action=ideas)`: weekly trace review (failures, forced calls, broken promises, missing tools) with concrete suggestions.
 
 ## Diagnosing problems
-`runtime/logs/agent_trace.jsonl` shows every tool call with timing and result size; `lucy_core.log` has errors.
+`runtime/logs/agent_trace.jsonl` shows every tool call with timing and result size; `runtime/lucy_core.log` has errors.
 
 ## Proactive system (`src/lucy/proactive/`) - Lucy can message first
 - Engine loop (every 10 s) started from api.py on startup. State: `runtime/data/proactive.sqlite` (reminders, events log, kv). Settings: `.core/proactive.yaml` (+ runtime overrides via `proactive_control`).
 - **Reminders / follow-ups** (explicit, always fire on time, even in quiet hours): tools `set_reminder(message, when, repeat?, every_minutes?, replaces_id?)`, `schedule_task(task, when)` (you run it later with READ-ONLY tools: web_search, web_extract, read/list/find files, recall_memory, search_conversations - never shell/edit), `manage_reminders(list|cancel|cancel_all)`. `when` is parsed by the harness ("in 20 minutes", "tomorrow 9am", "friday 5pm", "oct 20 8:30", ISO). A missed one-off is still delivered, labelled "was due ...".
-- **Initiative** (your own idea, gated by policy): greeting when the chat opens after 6 h+; check-in after 3 h idle (daytime only; you may answer SKIP); alerts (model failed to load, disk < 5 GB, log > 50 MB). Held back by: pause, mute, quiet hours (23:00-07:00), rest days (Thursday: no check-ins), no open window, a reply in progress, caps (3/h, 8/day), back-off after ignored messages (4 ignored in a row = silent until the user writes).
+- **Initiative** (your own idea, gated by policy): greeting when the chat opens after 6 h+; check-in after 3 h idle (daytime only; you may answer SKIP); alerts (model failed to load, disk < 5 GB, log > 50 MB). Held back by: pause, mute, quiet hours (23:00-07:00), rest days (Thursday: no check-ins), no open window, a reply in progress, caps (3/h, 12/day), back-off after ignored messages (4 ignored in a row = silent until the user writes).
 - `proactive_control(status|pause|resume|mute|unmute|quiet_hours)` - call it when the user wants less. `pause scope=all` also holds reminders.
 - Messages are stored as ordinary assistant messages in the most recently used chat and pushed to open windows over SSE (`/api/proactive/stream`; client `proactive.js` is injected into the chat page). API: `/api/proactive/{status,reminders,control,test,feedback,pending}`.
 - History sent to the model is normalized (consecutive assistant messages merged) because the templates need strict alternation. The prompt's last user message carries a `Now:` clock note.
@@ -231,7 +231,7 @@ look contradictory with `[may conflict with #N]` in `recall_memory`: check them 
 - `access: read` (default) = only look things up. `access: full` = all tools through the permission gate, but a task YOU create with full tools waits until the user presses OK in Settings > Tasks.
 - A step that needs the user's approval PARKS the task: it stops, the user answers in Settings > Tasks, then the harness runs the approved call itself. Denied = a result you work around. Unanswered for 48 h = denied. You can never approve anything for the user.
 - Inside a task `task`, `core_change`, `user_tool`, `proactive_control` are not available. Write the final report as <= 8 short lines with specifics; for `notify: changes` reply exactly `NOTHING NEW` when nothing changed.
-- Upkeep jobs (reflection, weekly trace review) also run on the queue (`jobs.system_jobs`). Defaults live in the `jobs:` block of `.core/proactive.yaml`; timezone there is `Asia/Manila`.
+- Upkeep jobs (reflection, weekly trace review) also run on the queue (`jobs.system_jobs`). Defaults live in the `jobs:` block of `.core/proactive.yaml`; there is no timezone setting - the PC's own clock is used.
 
 ## Desk features (P9) - `src/lucy/desk/`
 - **Projects**: a chat can belong to a project (folder + instructions + files + notes). You see it as a `PROJECT:` block in your prompt. Inside a project, `remember` saves to the PROJECT notes, not to global memory. Relative paths mean the project folder.

@@ -82,7 +82,7 @@ class SkillsDatabase:
                 continue                                  # V5 B2: switched off in Settings
             triggers = skill.get("trigger", "")
             # Split triggers on comma, pipe, or whitespace
-            tokens = re.split(r'[\s,|]+', triggers.lower())
+            tokens = re.split(r'[^\w-]+', triggers.lower())
             for token in tokens:
                 if len(token) > 3:
                     self._trigger_index.setdefault(token, []).append(name)
@@ -150,7 +150,7 @@ class SkillsDatabase:
     def get_relevant_skills(self, query: str, top_k: int = 5) -> list[dict]:
         """Return skills whose triggers match tokens in the query, sorted by relevance."""
         query_lower = query.lower()
-        query_tokens = [t for t in re.split(r'[\s,|]+', query_lower) if len(t) > 3]
+        query_tokens = [t for t in re.split(r'[^\w-]+', query_lower) if len(t) > 3]
 
         scores: dict[str, int] = {}
         for token in query_tokens:

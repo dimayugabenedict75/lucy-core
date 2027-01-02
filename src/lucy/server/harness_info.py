@@ -13,7 +13,9 @@ from lucy.server.stickers_tool import StickerLibrary
 
 # file -> what it does. Only files that exist are listed.
 KEY_FILES = [
-    ("src/lucy/server/api.py", "HTTP API on port 47820, every tool's implementation, prompt building, session storage"),
+    ("src/lucy/server/api.py", "HTTP API on port 47820, session storage, execute_tool_call"),
+    ("src/lucy/server/chat_engine.py", "Prompt building and tool choice per turn"),
+    ("src/lucy/tools/", "Tool implementations"),
     ("src/lucy/server/agent_loop.py", "the tool-calling loop (retries, tool validation, timeouts, nudges)"),
     ("src/lucy/server/llm_manager.py", "starts/stops the Lucy 12B (47821) and Lucy 4B (47822) llama-servers; temperature, reasoning, KV cache; unloads when idle, loads on your next message"),
     ("src/lucy/server/embed_manager.py + supervisor.py + health.py", "Stella embed server (47823, starts on demand, stops when idle), crash restart, /health-panel; memory screen at /memory-panel"),
@@ -30,7 +32,7 @@ KEY_FILES = [
     (".core/personas/lucy_personality.md", "your PERSONALITY: yours to rewrite with the update_personality tool"),
     (".core/personas/lucy_self.md", "your SELF notes: change them only with the update_self tool (re-read every message)"),
     (".core/harness.md", "longer reference about this harness"),
-    ("runtime/", "sessions.sqlite, data/, logs/ (lucy_core.log, agent_trace.jsonl, llama_*.log), backups/"),
+    ("runtime/", "sessions.sqlite, data/, lucy_core.log (directly in runtime/), logs/ (agent_trace.jsonl, audit.jsonl, llama_*.log), backups/"),
     ("assets/stickers/", "your stickers, one PNG per emotion (Dark/, Light/); User/ is the user's own picker folder"),
 ]
 

@@ -28,3 +28,15 @@ def test_the_speed_up_switch_writes_the_file_and_reloads(tmp_path):
     assert LLMManager.update(me, {"speedup": "on"}) == ["restart"] and me._spec_args()
     assert LLMManager.update(me, {"speedup": "on"}) == []
     assert LLMManager.update(me, {"speedup": "off"}) == ["restart"] and not (tmp_path / "spec.txt").exists()
+
+
+def test_toasts_are_hers_and_open_their_chat(monkeypatch):
+    launched = {}
+    monkeypatch.setattr(desktop_toast, "enabled", lambda: True)
+    monkeypatch.setattr(desktop_toast, "_register", lambda: True)
+    monkeypatch.setattr(desktop_toast.subprocess, "Popen", lambda cmd, env, **k: launched.update(env))
+    desktop_toast.show("Reminder", "tea", "abc-123")
+    assert launched["LUCY_TOAST_APP"] == "LucyCore.Lucy" and launched["LUCY_TOAST_LAUNCH"] == "lucy-chat:abc-123"
+    assert desktop_toast.launch_for('x" --evil') == "" and desktop_toast.launch_for(None) == ""
+    names = desktop_toast.registry_entries()
+    assert "Lucy" in names.values() and not any("PowerShell" in v for v in names.values())

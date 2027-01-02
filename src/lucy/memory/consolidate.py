@@ -136,6 +136,8 @@ def consolidate(conductor, now: Optional[float] = None, dry_run: bool = False) -
                 cand = max(s, overlap(a["text"], b["text"]))
                 if cand < FLAG_SCORE and sn < n_flag:
                     continue
+                if a.get("slot") and b.get("slot") and a["slot"] != b["slot"]:
+                    continue                          # V9 J: his wife's name and his daughter's are two facts
                 if conflicting(a["text"], b["text"]):
                     if a.get("category") == b.get("category") or cand >= MERGE_SCORE or sn >= n_flag:
                         flagged_pairs.append((a["id"], b["id"]))

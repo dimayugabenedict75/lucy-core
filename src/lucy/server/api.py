@@ -1151,6 +1151,13 @@ def _shutdown_lucy_core_sequence(exit_code: int = 0):
 
     time.sleep(0.75)  # let the HTTP response flush to the browser first
 
+    try:                                   # V9 N: running replies save what they have
+        from lucy.server import live_turns
+        if live_turns.stop_all():
+            time.sleep(0.5)
+    except Exception as e:                 # noqa: BLE001
+        logger.error(f"Failed to stop running replies during shutdown: {e}")
+
     try:
         from lucy.server import voice_control
         if voice_control.stop_all():
@@ -1494,7 +1501,7 @@ def _jobs_register_upkeep(reflect_sched) -> bool:
         res = await reflect_sched.tick() if reflect_sched else None
         if not res:
             return ""
-        return f"Reflection ({res.get('status')}): {len(res.get('self_ok') or [])} change(s) to SELF"
+        return f"Dream ({res.get('status')}): {len(res.get('proposed') or [])} suggestion(s) for you"
 
     async def mining():
         if _safety.get().paused or not _selfdev.get_miner().due():
@@ -1502,7 +1509,7 @@ def _jobs_register_upkeep(reflect_sched) -> bool:
         await asyncio.to_thread(_selfdev.get_miner().run, "weekly")
         return "Weekly trace review done"
 
-    eng.jobs.register_builtin("reflect", reflect, label="Reflection (SELF + memory upkeep)", needs_llm=True, every_minutes=5)
+    eng.jobs.register_builtin("reflect", reflect, label="Dream (suggests what to learn)", needs_llm=True, every_minutes=5)
     eng.jobs.register_builtin("trace_mining", mining, label="Weekly trace review", every_minutes=60)
     eng.jobs.ensure_system_jobs()
     return True
@@ -1597,15 +1604,21 @@ async def _persona_start():
     global _reflector, _reflect_sched
     try:
         from lucy.persona import reflect as _reflect_mod
+        # V9 K: in runtime/ (never uploaded): suggestions quote his chats
+        dream, old = _paths.RUNTIME / "data" / "dream.json", _paths.RUNTIME / "data" / "reflection_state.json"
+        if old.exists() and not dream.exists():
+            old.replace(dream)
         _reflector = _reflect_mod.Reflector(
             store=_persona_mod.get_store(), memory=_memory_manager, fetch_messages=_reflect_fetch,
             llm_complete=_proactive_llm_complete, llm_ready=_proactive_llm_ready,
-            state_path=_paths.RUNTIME / "data" / "reflection_state.json", notes_dir=_paths.RUNTIME / "data" / "learned",
+            state_path=dream, notes_dir=_paths.RUNTIME / "data" / "learned",
             trace_path=_AGENT_TRACE_PATH)
         _reflect_sched = _reflect_mod.ReflectionScheduler(
             _reflector, paused=lambda: _safety.get().paused, busy=_proactive_is_busy, idle_for=_reflect_idle_for,
             enabled=os.environ.get("LUCY_REFLECT", "1") != "0",
             pc_busy=lambda: _pc_state.block_reason({}))           # E4 (own-loop mode; the queue checks it per job)
+        _reflector.skills = _skills_manager                  # V9 H: where an approved skill is saved
+        llm.hold_minutes = _reflect_sched.hold_minutes
         global _JOBS_UPKEEP
         _JOBS_UPKEEP = _jobs_register_upkeep(_reflect_sched)
         if not _JOBS_UPKEEP:

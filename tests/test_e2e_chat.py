@@ -66,11 +66,20 @@ def test_tool_call_result_goes_back_to_the_model(fake_model):
 
 
 def test_memory_prompt_is_offered_as_an_event(fake_model):
-    fake_model.script = [ANS("Nice to meet you, Alice!"), ANS("spare")]
-    ev = _chat("my name is Alice", "e2e-memory")
+    fake_model.script = [ANS("Noted."), ANS("spare")]
+    ev = _chat("I prefer tea over coffee", "e2e-memory")
     prompts = [e["memory_prompt"] for e in ev if isinstance(e, dict) and "memory_prompt" in e]
-    assert prompts and "Alice" in prompts[0]["fact"] and prompts[0]["session"] == "e2e-memory"
+    assert prompts and "tea" in prompts[0]["fact"] and prompts[0]["session"] == "e2e-memory"
     assert "<button" not in _text(ev)                                  # no HTML in the reply text (slice A)
+
+
+def test_a_fact_kept_by_rule_is_not_asked_about(fake_model):
+    fake_model.script = [ANS("Nice to meet you, Alice!"), ANS("spare")]
+    ev = _chat("my name is Alice", "e2e-memory-fact")                   # V9 J: already saved
+    assert not any(isinstance(e, dict) and "memory_prompt" in e for e in ev)
+    kept = [d for d in api._memory_manager.list_all() if d.get("slot") == "name"]
+    assert [d["text"] for d in kept] == ["The user's name is Alice."]
+    api._memory_manager.forget(kept[0]["id"])
 
 
 def test_chat_needs_the_key(fake_model):

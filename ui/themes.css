@@ -347,9 +347,8 @@
 :where(:root[data-theme="luxury"] .chat-stage) > :where(:not(.fx-lux):not(.fx-oil)) { position: relative; z-index: 1; }
 
 /* ---------------------------------------------------------------- GLASS */
-/* Clear glass: every surface is a frosted, see-through pane over a bright backdrop of colour spheres, with a white
-   edge that catches the light and dark ink on top. The blur only has something to bend because the backdrop has
-   edges (the spheres), so keep those. */
+/* Clear glass: every surface is a frosted, see-through pane over a plain bright backdrop, with a white
+   edge that catches the light and dark ink on top. */
 :root[data-theme="glass"] {
     color-scheme: light;
     --bg-deep: #d9e6fb;
@@ -358,11 +357,7 @@
     --bg-raised: #f3f7ff;
     --bg-raised-rgb: 243 247 255;
     --bg-input: rgba(255, 255, 255, 0.46);
-    --bg-page: radial-gradient(circle 420px at 38% 16%, rgba(255, 255, 255, 0.85) 0%, rgba(255, 255, 255, 0) 70%),
-               radial-gradient(circle 190px at 87% 15%, #ffd9a6 0%, #ff8fb1 46%, #ff6f9e 92%, rgba(255, 111, 158, 0) 100%),
-               radial-gradient(circle 270px at 9% 91%, #9ab9ff 0%, #5b7dff 50%, #7b5cff 92%, rgba(123, 92, 255, 0) 100%),
-               radial-gradient(circle 160px at 80% 86%, #c4f8ec 0%, #5fe0c4 62%, rgba(95, 224, 196, 0) 100%),
-               linear-gradient(135deg, #d4e4ff 0%, #e8defd 52%, #ffe3ee 100%);
+    --bg-page: #d9e6fb;
     --border-faint: rgba(255, 255, 255, 0.55);
     --border: rgba(255, 255, 255, 0.75);
     --border-strong: rgba(255, 255, 255, 0.95);
@@ -598,7 +593,7 @@
 .tt-luxury .tt-preview::before { background: linear-gradient(160deg, rgba(255, 255, 255, 0.25), rgba(255, 255, 255, 0.04));
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.5); }
 .tt-luxury .tt-preview::after { background: linear-gradient(135deg, #eef3ff, #8a99c2 45%, #ffffff 60%, #9fb0d8); }
-.tt-glass .tt-preview { background: radial-gradient(60px 40px at 20% 30%, #6e50e6, transparent), radial-gradient(70px 50px at 85% 70%, #c846aa, transparent), #0b1022; }
+.tt-glass .tt-preview { background: #d9e6fb; }
 .tt-glass .tt-preview::before { background: rgba(255, 255, 255, 0.14); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25); }
 .tt-glass .tt-preview::after { background: linear-gradient(135deg, #5a6fd8, #a455c8); }
 .tt-paper .tt-preview { background: #f5efe4; box-shadow: inset 0 0 0 1px rgba(120, 86, 50, 0.25); }

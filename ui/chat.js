@@ -538,6 +538,7 @@ async function loadSessions() {
 // from it (see ensureSession), so refreshing the page or clicking "Create New Session" leaves no empty sessions.
 function newSession() {
     closeLibrary();
+    detachStream();
     switchSeq++;                       // cancel a session load that may still be in flight
     currentSessionId = null;
     chatContainer.innerHTML = '';
@@ -701,7 +702,9 @@ function placeCompactDividers(list) {
 function renderStoredMessage(msg) {
     const isUser = msg.role === 'user';
     const content = msg.content || '';
-    const files = (msg.attachments || []).map(attachmentToFile).filter(Boolean);
+    const stepAtt = (msg.attachments || []).find(a => a && a.kind === 'steps');
+    const steps = (stepAtt && stepAtt.items) || [];
+    const files = (msg.attachments || []).filter(a => a && a.kind !== 'steps').map(attachmentToFile).filter(Boolean);
     // history written by older versions kept delivered files as "MEDIA:path" lines in the text
     const legacy = (content.match(/MEDIA:[^\s]+/g) || []).filter(m => !/\.pcm$/i.test(m));
     legacy.forEach(m => {
@@ -712,6 +715,7 @@ function renderStoredMessage(msg) {
                     url: `/api/file/${encodeURIComponent(relativePath)}`});
     });
     const _bub = addMessage(content.replace(/\nMEDIA:[^\s]+/g, '').trim(), isUser, files, msg.timestamp);
+    if (steps.length) toolGroupSteps(getFileGroup(_bub), steps);
     if (window.deskTagRow) deskTagRow(_bub, msg);
 }
 
@@ -719,6 +723,7 @@ let switchSeq = 0;
 async function switchSession(id, force) {
     closeLibrary();
     if (id === currentSessionId && !force) return;
+    detachStream();
     const mySeq = ++switchSeq;
     currentSessionId = id;
     try {
@@ -738,6 +743,7 @@ async function switchSession(id, force) {
     if (mySeq !== switchSeq) return;                  // you clicked something else meanwhile
 
     const session = sessions[id];
+    detachStream();                                   // a live reply may have attached while this was loading
     chatContainer.innerHTML = '';
     if (session && session.messages) session.messages.forEach(renderStoredMessage);
     placeCompactDividers((sessions[id] && sessions[id].compactions) || []);
@@ -747,6 +753,7 @@ async function switchSession(id, force) {
     renderHistory();
     if (window.deskOnSwitch) deskOnSwitch();
     if (mobileQuery.matches) closeMobileSidebar();
+    followTurn(id);
 }
 
 // ---- D1: rename, pin, import ----------------------------------------------------------------------------
@@ -1382,8 +1389,54 @@ function onSendClick() {
     }
 }
 
+// V9 N: a reply lives on the server, so closing a window no longer stops it: Stop has to say so.
+let stopPending = null;      // while the server saves the stopped reply
+let streamRow = null;        // the row of the reply being shown
 function stopGeneration() {
-    if (currentAbort) currentAbort.abort();
+    if (!currentAbort) return;
+    const sid = streamingSid, row = streamRow;
+    currentAbort.abort();
+    if (!sid) return;
+    stopPending = fetch('/api/chat/stop', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+                                           body: JSON.stringify({session_id: sid})})
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => { if (d && d.last_id && row) row.dataset.mid = d.last_id; })
+        .catch(() => { /* offline: she carries on, and the page picks her up again */ })
+        .finally(() => { stopPending = null; });
+}
+
+// Stop showing a reply without stopping her (the chat on screen is changing).
+function detachStream() {
+    // with the voice on, the stream is what carries it: leave it playing
+    if (!currentAbort || (!currentAbort.lucyFollow && voiceToggle && voiceToggle.checked)) return;
+    currentAbort.lucyDetach = true;
+    currentAbort.abort();
+    currentAbort = null;
+    cancelStreamRender();
+    setSending(false);
+}
+
+// A reply already running in the chat on screen (sent from another device, or before this page was opened).
+let followPending = false;
+async function followTurn(sid) {
+    if (!sid || followPending || isStreaming || sid !== currentSessionId) return;
+    followPending = true;
+    try {
+        if (stopPending) await stopPending;
+        const ctl = new AbortController();
+        ctl.lucyFollow = true;
+        const response = await fetch(`/api/live/${encodeURIComponent(sid)}`, {headers: authHeaders(), signal: ctl.signal});
+        if (!response.ok || sid !== currentSessionId || isStreaming) { ctl.abort(); return; }
+        const live = (response.headers.get('content-type') || '').includes('text/event-stream');
+        chatContainer.querySelectorAll('.message-row.live-lost').forEach(r => r.remove());
+        await syncOpenSession(sid);                                // her message goes above her reply
+        if (!live || sid !== currentSessionId || isStreaming) return;
+        sendMessage({follow: true, sid, response, ctl, message: '', files: []});
+    } catch (e) {
+        /* the next event or return to the page tries again */
+    } finally {
+        followPending = false;
+    }
 }
 
 // ---- Queued messages ----
@@ -1466,6 +1519,7 @@ function drawStreamRender() {
     streamRender.timer = null;
     if (!streamRender.bubble) return;
     streamRender.bubble.innerHTML = renderMarkdown(streamRender.text);
+    LucyDrawing.upgrade(streamRender.bubble, true);
     streamRender.last = performance.now();
     streamRender.count++;
 }
@@ -1503,11 +1557,12 @@ function setSending(sending) {
 }
 
 async function sendMessage(queued) {
+    const follow = !!(queued && queued.follow);                  // V9 N: only watching a reply that is running
     if (!queued && window.deskPreSend && deskPreSend()) return;     // P9: /commands are handled here
     const fromQueue = !!queued;
     const message = fromQueue ? queued.message : messageInput.value.trim();
     const sendFiles = fromQueue ? queued.files : selectedFiles;
-    if (!message && sendFiles.length === 0) return;
+    if (!follow && !message && sendFiles.length === 0) return;
 
     if (isStreaming && !fromQueue) {
         // A reply is still running: park this message instead of dropping it.
@@ -1521,17 +1576,17 @@ async function sendMessage(queued) {
     }
 
     // The start page is a draft: the session is only created now, by the first message you send.
-    const sendSid = await ensureSession();
+    const sendSid = follow ? queued.sid : await ensureSession();
     streamingSid = sendSid;
-    if (window.deskOnSession) await deskOnSession(sendSid);
-    const deskOpts = window.deskTakeOpts ? deskTakeOpts() : {};
+    if (!follow && window.deskOnSession) await deskOnSession(sendSid);
+    const deskOpts = !follow && window.deskTakeOpts ? deskTakeOpts() : {};
 
     currentActivity = null;
     window._toolShownAt = 0;
     if (window._pendingThink) { clearTimeout(window._pendingThink); window._pendingThink = null; }
 
     const imageFiles = sendFiles.filter(f => f.type.startsWith('image/'));
-    await Promise.all(imageFiles.map(f => readFileAsDataURL(f)));
+    if (imageFiles.length) await Promise.all(imageFiles.map(f => readFileAsDataURL(f)));
 
     const outgoingFiles = sendFiles.map(f => ({
         name: f.name,
@@ -1543,7 +1598,7 @@ async function sendMessage(queued) {
     })).filter(f => f);
 
     const now = localNow();
-    addMessage(message || '(file)', true, outgoingFiles, now);
+    if (!follow) addMessage(message || '(file)', true, outgoingFiles, now);
     const filesToSend = [...sendFiles];
     sendFiles.forEach(f => delete f._dataUrl);
     if (!fromQueue) {
@@ -1553,7 +1608,8 @@ async function sendMessage(queued) {
         messageInput.value = '';
         autosizeInput();
     }
-    currentAbort = new AbortController();
+    const ctl = follow ? queued.ctl : new AbortController();
+    currentAbort = ctl;
     setSending(true);
 
     const thinkingIndicator = document.createElement('div');
@@ -1565,6 +1621,8 @@ async function sendMessage(queued) {
 
     let streamingBubble = addMessage('', false, [], now);
     const streamingRow = streamingBubble.closest('.message-row');
+    streamRow = streamingRow;
+    let gotStream = false, turnDone = false;
     if (streamingRow) {
         // V6: under her reply (text, approval cards, files all live inside the row), like Claude: while she is not
         // done, the dot is the last thing of the reply.
@@ -1575,6 +1633,7 @@ async function sendMessage(queued) {
     }
 
     let fullResponse = '';
+    const stepItems = [];                               // the tools she used, for the folded list
     let pendingMedia = [];
     let firstContentReceived = false;
     // Watchdog: the indicator is hidden while text streams. If the stream then goes quiet (the model is
@@ -1596,7 +1655,7 @@ async function sendMessage(queued) {
             }
         }, STALL_MS);
     };
-    const voiceMode = voiceToggle && voiceToggle.checked;
+    const voiceMode = !follow && voiceToggle && voiceToggle.checked;
 
     try {
         const formData = new FormData();
@@ -1610,18 +1669,20 @@ if (deskOpts.mode) formData.append('mode', deskOpts.mode);
 if (deskOpts.reuse && deskOpts.reuse.length) formData.append('reuse_shas', JSON.stringify(deskOpts.reuse));
 filesToSend.forEach(f => formData.append('files', f));
 
-        const response = await fetch(`/api/chat`, {
+        const response = follow ? queued.response : await fetch(`/api/chat`, {
             method: 'POST',
             body: formData,
-            signal: currentAbort.signal
+            signal: ctl.signal
         });
 
         if (!response.ok) {
+            if (response.status === 409) setTimeout(() => followTurn(sendSid), 500);      // she is busy here: watch
             const errText = await response.text();
             throw new Error(`Server error: ${response.status} - ${errText}`);
         }
 
         const reader = response.body.getReader();
+        gotStream = true;
         const decoder = new TextDecoder();
         // SSE events can straddle network chunk boundaries, so keep a
         // persistent buffer and only process COMPLETE events (ended by
@@ -1659,11 +1720,18 @@ filesToSend.forEach(f => formData.append('files', f));
                             } else {
                                 scrollToBottom();
                             }
+                        } else if (data.step) {
+                            // what she says stays in the reply; only what she runs goes into the folded list
+                            const item = {tools: data.step.tools || []};
+                            stepItems.push(item);
+                            toolGroupSteps(getFileGroup(streamingBubble), [item]);
+                            scrollToBottom();
                         } else if (data.context) {
                             if (data.context.session_id === currentSessionId) deskShowMeter(data.context);
                         } else if (data.turn) {
-                            deskTurn(streamingBubble, data.turn);
+                            if (!follow) deskTurn(streamingBubble, data.turn);
                         } else if (data.turn_done) {
+                            turnDone = true;
                             deskTurnDone(streamingBubble, data.turn_done);
                         } else if (data.attachment) {
                             const _af = attachmentToFile(data.attachment);
@@ -1685,7 +1753,10 @@ filesToSend.forEach(f => formData.append('files', f));
                             const _row = streamingBubble.closest('.message-row');
                             let _u = _row ? _row.previousElementSibling : null;
                             while (_u && !(_u.classList.contains('message-row') && _u.classList.contains('user-message'))) _u = _u.previousElementSibling;
-                            chatContainer.insertBefore(renderCompactDivider(data.compacted), _u || _row);
+                            const _div = renderCompactDivider(data.compacted);
+                            const _said = [...chatContainer.querySelectorAll('.compact-label')].map(e => e.textContent);
+                            if (!follow || !_said.includes(_div.querySelector('.compact-label').textContent))
+                                chatContainer.insertBefore(_div, _u || _row);
                         } else if (data.memory_prompt) {
                             // "Save to memory?" Yes/No, outside the bubble so re-renders keep it.
                             getFileGroup(streamingBubble).appendChild(renderMemoryPrompt(data.memory_prompt));
@@ -1828,31 +1899,47 @@ filesToSend.forEach(f => formData.append('files', f));
         // streamed chunk would re-colour the growing block hundreds of times).
         enhanceCodeBlocks(streamingBubble);
 
+        if (follow) {
+            // stopped from somewhere, or failed: what was saved is drawn instead (in the finally below)
+            if (!turnDone && streamingRow) streamingRow.remove();
+            return;
+        }
         if (window.deskAfterTurn) deskAfterTurn(streamingBubble, deskOpts, fullResponse);
         const sess = sessions[sendSid] || (sessions[sendSid] = {title: 'New Session', message_count: 0, messages: [], updated_at: now});
         sess.messages = sess.messages || [];
         sess.messages.push({role: 'user', content: message, timestamp: now});
         const assistantResponse = fullResponse + (pendingMedia.length > 0 ? '\n' + pendingMedia.join('\n') : '');
-        sess.messages.push({role: 'assistant', content: assistantResponse, timestamp: now});
+        sess.messages.push({role: 'assistant', content: assistantResponse, timestamp: now,
+                            attachments: stepItems.length ? [{kind: 'steps', items: stepItems}] : []});
         sess.updated_at = now;
         renderHistory();
 
     } catch (error) {
+        if (ctl.lucyDetach) return;
         if (error && error.name === 'AbortError') {
             // Stopped by the user: keep whatever was already streamed and mark it.
             const note = '\n\n*(stopped)*';
             cancelStreamRender();
             streamingBubble.innerHTML = renderMarkdown((fullResponse || '') + note);
             enhanceCodeBlocks(streamingBubble);
+        } else if (gotStream) {
+            // V9 N: the connection dropped (phone asleep, network changed). She is still working: pick her up again.
+            console.warn('Lost the connection:', error);
+            cancelStreamRender();
+            streamingBubble.textContent = 'Connection lost. She carries on; reconnecting...';
+            if (streamingRow) streamingRow.classList.add('live-lost');
+            setTimeout(() => followTurn(sendSid), 2000);
         } else {
             console.error('Error:', error);
             streamingBubble.textContent = `Error: ${error.message || 'Could not connect to Lucy Core.'}`;
         }
     } finally {
         clearTimeout(stallTimer);
+        if (ctl.lucyDetach) return;                 // detachStream already tidied up; another reply may be showing
         currentAbort = null;
         setSending(false);
-        messageInput.focus();
+        if (follow) setTimeout(() => syncOpenSession(sendSid), 0);
+        else messageInput.focus();
         // The session is listed by the server once it has a message; titles are generated a moment later.
         loadSessions();
         [3000, 9000].forEach(ms => setTimeout(() => {
@@ -4871,8 +4958,178 @@ const CodeView = (() => {
     return {detect, fileName, download, fillPreview, open, close: closeViewer, isOpen: () => !!current};
 })();
 
+// V9 I: live drawing. She writes SVG in a ```canvas block and each complete shape is drawn as it arrives.
+// Nothing of her text is ever parsed as HTML: the tags are read here and only the listed elements and attributes
+// are built. The widget is kept on the bubble, so the re-renders while she writes move it instead of rebuilding it.
+const LucyDrawing = (function () {
+    const NS = 'http://www.w3.org/2000/svg';
+    const SHAPES = new Set(['g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan',
+                            'defs', 'linearGradient', 'radialGradient', 'stop']);
+    const ATTRS = new Set(['d', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height',
+        'points', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'opacity',
+        'fill-opacity', 'stroke-opacity', 'fill-rule', 'transform', 'offset', 'stop-color', 'stop-opacity', 'id',
+        'gradientUnits', 'gradientTransform', 'font-size', 'font-family', 'font-weight', 'text-anchor', 'dx', 'dy']);
+    const MAX_SHAPES = 800;
+    const TOKEN = /<!--[\s\S]*?-->|<!--|<(\/?)([A-Za-z][\w-]*)((?:\s+[\w:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/g;
+    let serial = 0;
+
+    const plain = s => s.replace(/&(lt|gt|quot|apos|#39|amp);/g,
+        (m, e) => ({lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'", amp: '&'})[e]);
+
+    function safeValue(name, value, prefix) {
+        // backslashes could spell url( in CSS escapes; url() may only point inside this drawing
+        if (value.includes('\\') || value.length > (name === 'd' || name === 'points' ? 20000 : 200)) return null;
+        if (name === 'id') return /^[\w-]{1,40}$/.test(value) ? prefix + value : null;
+        if (/url\s*\(/i.test(value)) {
+            const m = value.match(/^url\(#([\w-]{1,40})\)$/);
+            return m ? `url(#${prefix}${m[1]})` : null;
+        }
+        return value;
+    }
+
+    function create(live) {
+        const node = document.createElement('div');
+        node.className = 'lucy-drawing';
+        const head = document.createElement('div');
+        head.className = 'lucy-drawing-head';
+        const info = document.createElement('span');
+        info.className = 'lucy-drawing-info';
+        const svg = document.createElementNS(NS, 'svg');
+        const state = {node, svg, info, head, live, shapes: 0, at: 0, seen: '', stack: [], started: 0,
+                       prefix: `ld${++serial}-`};
+        const button = (label, act) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.textContent = label;
+            b.onclick = act;
+            head.appendChild(b);
+            return b;
+        };
+        head.appendChild(info);
+        const fold = button('Hide', () => {
+            fold.textContent = node.classList.toggle('folded') ? 'Show' : 'Hide';
+        });
+        button('Replay', () => {
+            const all = [...svg.querySelectorAll('*')].filter(el => !el.closest('defs'));
+            all.forEach((el, i) => appear(el, i * Math.min(80, 4000 / all.length)));
+        });
+        button('SVG', () => save(new Blob([source(state)], {type: 'image/svg+xml'}), 'drawing.svg'));
+        button('PNG', () => png(state));
+        svg.setAttribute('viewBox', '0 0 400 300');
+        svg.setAttribute('role', 'img');
+        svg.setAttribute('aria-label', 'Her drawing');
+        node.append(head, svg);
+        return state;
+    }
+
+    function appear(el, delay) {
+        if (!el.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        el.animate([{opacity: 0, offset: 0}], {duration: 350, delay, fill: 'backwards'});
+    }
+
+    function update(state, text) {
+        if (!text.startsWith(state.seen)) {           // not a continuation: start again
+            while (state.svg.firstChild) state.svg.firstChild.remove();
+            Object.assign(state, {shapes: 0, at: 0, stack: []});
+        }
+        state.seen = text;
+        const added = [];
+        TOKEN.lastIndex = state.at;
+        let m;
+        while ((m = TOKEN.exec(text))) {
+            if (m[0] === '<!--') break;               // a comment still being written
+            const [, closing, name, rawAttrs, selfClosing] = m;
+            state.at = TOKEN.lastIndex;
+            if (!name) continue;
+            const top = state.stack.length ? state.stack[state.stack.length - 1] : null;
+            if (closing) {
+                if (top && top.name === name) {
+                    if (top.el && (name === 'text' || name === 'tspan') && !top.el.firstElementChild)
+                        top.el.textContent = plain(text.slice(top.from, m.index)).trim().slice(0, 200);
+                    state.stack.pop();
+                }
+                continue;
+            }
+            const attrs = {};
+            for (const a of rawAttrs.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g))
+                attrs[a[1]] = plain(a[2] ?? a[3]);
+            let el = null;
+            if (name === 'svg') {
+                if (/^\s*-?[\d.]+(\s+|\s*,\s*)-?[\d.]+(\s+|\s*,\s*)[\d.]+(\s+|\s*,\s*)[\d.]+\s*$/.test(attrs.viewBox || ''))
+                    state.svg.setAttribute('viewBox', attrs.viewBox);
+                el = state.svg;
+            } else if (SHAPES.has(name) && state.shapes < MAX_SHAPES && (!top || top.el)) {
+                el = document.createElementNS(NS, name);
+                for (const key of Object.keys(attrs)) {
+                    if (!ATTRS.has(key)) continue;
+                    const value = safeValue(key, attrs[key], state.prefix);
+                    if (value !== null) el.setAttribute(key, value);
+                }
+                (top ? top.el : state.svg).appendChild(el);
+                state.shapes++;
+                if (!['g', 'defs', 'linearGradient', 'radialGradient', 'stop', 'tspan'].includes(name)) added.push(el);
+            }
+            // a tag that is not allowed keeps its place in the stack with no element: its children are dropped too
+            if (!selfClosing) state.stack.push({name, el, from: state.at});
+        }
+        added.forEach((el, i) => appear(el, i * Math.min(60, 3000 / added.length)));
+        if (added.length && !state.started) state.started = performance.now();
+        const count = state.svg.querySelectorAll('path,rect,circle,ellipse,line,polyline,polygon,text').length;
+        // how long she took, when you watched it being drawn: also how the two models compare
+        if (added.length && state.live) state.took = (performance.now() - state.started) / 1000;
+        state.info.textContent = `${count} shape${count === 1 ? '' : 's'}` +
+            (state.took >= 1 ? ` in ${Math.round(state.took)} s` : '');
+    }
+
+    function source(state) {
+        const copy = state.svg.cloneNode(true);
+        const box = copy.getAttribute('viewBox').split(/[\s,]+/).map(Number);
+        copy.setAttribute('xmlns', NS);
+        copy.setAttribute('width', box[2]);
+        copy.setAttribute('height', box[3]);
+        return new XMLSerializer().serializeToString(copy);
+    }
+
+    function save(blob, name) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+
+    function png(state) {
+        const img = new Image();
+        img.onload = () => {
+            const scale = Math.min(4096 / Math.max(img.width, img.height), Math.max(1, 1600 / img.width));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob(blob => blob && save(blob, 'drawing.png'), 'image/png');
+        };
+        img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(source(state));
+    }
+
+    function upgrade(root, live) {
+        const blocks = root.querySelectorAll('pre > code.language-canvas');
+        if (!blocks.length) return;
+        const kept = root._lucyDrawings || (root._lucyDrawings = []);
+        blocks.forEach((code, i) => {
+            const state = kept[i] || (kept[i] = create(!!live));
+            update(state, code.textContent);
+            code.parentElement.replaceWith(state.node);
+        });
+    }
+    return {upgrade};
+})();
+
 function enhanceCodeBlocks(root) {
     if (!root || !root.querySelectorAll) return;
+    LucyDrawing.upgrade(root);                    // V9 I: ```canvas blocks are pictures, not code
     root.querySelectorAll('pre > code').forEach(codeEl => {
         const pre = codeEl.parentElement;
         if (pre.closest('.code-block')) return;
@@ -5136,7 +5393,18 @@ const greetingTime = document.getElementById('greetingTime');
 if (greetingTime) {
     greetingTime.textContent = formatTime(localNow()) || '';
 }
-loadSessions();
+// V9 P: a clicked Windows notification opens its chat (the desktop app calls this, or passes ?chat= to a new window)
+window.lucyOpenChat = async (id) => {
+    await loadSessions();
+    if (sessions[id]) switchSession(id);
+};
+const wantedChat = new URLSearchParams(location.search).get('chat');
+if (wantedChat) {
+    history.replaceState(null, '', location.pathname);
+    window.lucyOpenChat(wantedChat);
+} else {
+    loadSessions();
+}
 loadVoiceStatus();
 pollStatus();                                         // the header status line (server + chat model)
 bindAutosave();
@@ -5253,7 +5521,7 @@ function avatarMark(name) { if (!(name in _avatarMarks)) _avatarMarks[name] = Da
 async function openAvatar() {
     if (_avatarOpen) return;
     _avatarOpen = true;
-    avatarChatLoad();
+    avatarChatLoad().then(followAvatar);
     _avatarMarks = {};
     avatarMark('click');
     // V6 D1: her default look, fetched while the avatar starts, is handed to the renderer before her first frame
@@ -5470,56 +5738,86 @@ async function avatarChatSend(spoken) {
         _avatarChatAbort = new AbortController();
         const resp = await fetch('/api/chat', {method: 'POST', headers: authHeaders(), body: fd, signal: _avatarChatAbort.signal});
         if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
-        const reader = resp.body.getReader();
-        const dec = new TextDecoder();
-        let buf = '';
-        for (;;) {
-            const {value, done} = await reader.read();
-            if (done) break;
-            buf += dec.decode(value, {stream: true});
-            let cut;
-            while ((cut = buf.indexOf('\n\n')) >= 0) {
-                const block = buf.slice(0, cut);
-                buf = buf.slice(cut + 2);
-                for (const line of block.split('\n')) {
-                    if (!line.startsWith('data: ')) continue;
-                    const payload = line.slice(6);
-                    if (payload === '[DONE]' || payload.startsWith('[METRICS]')) continue;
-                    let data;
-                    try { data = JSON.parse(payload); } catch (e) { continue; }
-                    if (typeof data.content === 'string') {
-                        pcmNoteText();                           // V6 C3: she is still writing
-                        shown += data.content;
-                        avatarBubbleText(bubble, shown);       // V5 C: markdown, no written-out sticker tags
-                    } else if (data.avatar_act) {
-                        queueAvatarAct(data.avatar_act);
-                    } else if (data.pcm) {
-                        playPcmBase64(data.pcm, 24000, data.piece || 0);   // V5 A2 / B0
-                    } else if (data.media) {
-                        avatarPlayMedia(data.media);
-                    } else if (data.approval_request) {
-                        document.getElementById('avatarChatLog').appendChild(renderApprovalCard(data.approval_request, _avatarChatSid));
-                    } else if (data.approval_resolved) {
-                        markApprovalResolved(data.approval_resolved.id, data.approval_resolved.decision);
-                    } else if (data.error) {
-                        bubble.classList.add('error');
-                        bubble.textContent = 'Error: ' + data.error;
-                    }
-                    const log = document.getElementById('avatarChatLog');
-                    log.scrollTop = log.scrollHeight;
-                }
-            }
-        }
+        shown = await avatarReadReply(resp, bubble);
         if (!shown.trim() && !bubble.classList.contains('error')) bubble.textContent = '(no reply)';
     } catch (e) {
         if (e.name !== 'AbortError') { bubble.classList.add('error'); bubble.textContent = 'Error: ' + e.message; }
     } finally {
-        _avatarChatBusy = false;
-        _avatarChatAbort = null;
-        const btn = document.getElementById('avatarChatSend');
-        if (btn) btn.disabled = false;
-        avatarOnSending(false);
+        avatarChatIdle();
     }
+}
+
+function avatarChatIdle() {
+    _avatarChatBusy = false;
+    _avatarChatAbort = null;
+    const btn = document.getElementById('avatarChatSend');
+    if (btn) btn.disabled = false;
+    avatarOnSending(false);
+}
+
+// V9 N: her reply in the avatar chat, asked from another device or before this window was opened
+async function followAvatar() {
+    if (!avatarIsOpen() || _avatarChatBusy) return;
+    const ctl = new AbortController();
+    try {
+        const resp = await fetch(`/api/live/${_avatarChatSid}`, {headers: authHeaders(), signal: ctl.signal});
+        if (!(resp.headers.get('content-type') || '').includes('text/event-stream') || _avatarChatBusy) { ctl.abort(); return; }
+        await avatarChatLoad();                                   // the message she is answering
+        if (_avatarChatBusy || !avatarIsOpen()) { ctl.abort(); return; }
+        _avatarChatBusy = true;
+        _avatarChatAbort = ctl;
+        document.getElementById('avatarChatSend').disabled = true;
+        avatarOnSending(true);
+        await avatarReadReply(resp, avatarChatLine('lucy', '...'));
+        avatarChatIdle();
+    } catch (e) {
+        if (_avatarChatAbort === ctl) avatarChatIdle();
+    }
+}
+
+async function avatarReadReply(resp, bubble) {
+    let shown = '';
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, {stream: true});
+        let cut;
+        while ((cut = buf.indexOf('\n\n')) >= 0) {
+            const block = buf.slice(0, cut);
+            buf = buf.slice(cut + 2);
+            for (const line of block.split('\n')) {
+                if (!line.startsWith('data: ')) continue;
+                const payload = line.slice(6);
+                if (payload === '[DONE]' || payload.startsWith('[METRICS]')) continue;
+                let data;
+                try { data = JSON.parse(payload); } catch (e) { continue; }
+                if (typeof data.content === 'string') {
+                    pcmNoteText();                           // V6 C3: she is still writing
+                    shown += data.content;
+                    avatarBubbleText(bubble, shown);       // V5 C: markdown, no written-out sticker tags
+                } else if (data.avatar_act) {
+                    queueAvatarAct(data.avatar_act);
+                } else if (data.pcm) {
+                    playPcmBase64(data.pcm, 24000, data.piece || 0);   // V5 A2 / B0
+                } else if (data.media) {
+                    avatarPlayMedia(data.media);
+                } else if (data.approval_request) {
+                    document.getElementById('avatarChatLog').appendChild(renderApprovalCard(data.approval_request, _avatarChatSid));
+                } else if (data.approval_resolved) {
+                    markApprovalResolved(data.approval_resolved.id, data.approval_resolved.decision);
+                } else if (data.error) {
+                    bubble.classList.add('error');
+                    bubble.textContent = 'Error: ' + data.error;
+                }
+                const log = document.getElementById('avatarChatLog');
+                log.scrollTop = log.scrollHeight;
+            }
+        }
+    }
+    return shown;
 }
 
 (function initAvatarChat() {
@@ -7187,7 +7485,9 @@ function toolGroupSummary(g) {
     const ran = g.querySelectorAll('.approval-card.yes').length;
     const no = cards.length - ran;
     const files = g.querySelectorAll('.tool-group-file').length;
+    const steps = g.querySelectorAll('.tool-step').length;       // one per tool call
     const parts = [];
+    if (steps) parts.push(`${steps} step${steps === 1 ? '' : 's'}`);
     if (ran) parts.push(`Ran ${ran} command${ran === 1 ? '' : 's'}`);
     if (no) parts.push(`${no} not run`);
     if (files) parts.push(`${parts.length ? 'shared' : 'Shared'} ${files} file${files === 1 ? '' : 's'}`);
@@ -7202,6 +7502,18 @@ function toolGroupAdd(card) {
     }
     const g = toolGroupFor(container, card);
     g.querySelector('.tool-group-body').appendChild(card);
+    toolGroupSummary(g);
+}
+// The steps of one reply: one numbered line per tool call. textContent only: the arguments are data.
+function toolGroupSteps(container, items) {
+    const g = toolGroupFor(container, container.querySelector(':scope > details.tool-group') ? null : container.firstChild);
+    const body = g.querySelector('.tool-group-body');
+    for (const item of items) for (const tool of item.tools || []) {
+        const line = document.createElement('div');
+        line.className = 'tool-step';
+        line.textContent = `${body.querySelectorAll('.tool-step').length + 1}. ${tool}`;
+        body.appendChild(line);
+    }
     toolGroupSummary(g);
 }
 function toolGroupNoteFile(container, name) {
@@ -7451,19 +7763,79 @@ async function loadPersona() {
         const e = st.edits_today || {};
         bits.push(`Edits today: chat ${e.agent || 0}/${(st.daily_limits || {}).agent}, reflection ${e.reflection || 0}/${(st.daily_limits || {}).reflection}.`);
         if (r.last_run) bits.push(`Last reflection: ${new Date(r.last_run * 1000).toLocaleString()} (${r.last_reason}, ${r.last_status}).`);
-        else bits.push(r.enabled ? 'No reflection yet: it runs when you have been away a while, and nightly.' : 'Automatic reflection is off (LUCY_REFLECT=0).');
+        else bits.push(r.enabled ? 'No reflection yet: it runs once a day, when you have been away 20 minutes and a model is loaded.' : 'Automatic reflection is off (LUCY_REFLECT=0).');
         if (st.flagged_memories) bits.push(`${st.flagged_memories} memories may contradict another one (see the daily note).`);
-        (st.problems || []).forEach(p => bits.push('SELF file: ' + p));
+        (st.problems || []).forEach(p => bits.push('Note: ' + p));
         status.textContent = bits.join('\n');
         const self = (st.sections || []).filter(s => s.items.length)
             .map(s => s.title + ':\n' + s.items.map(i => '  - ' + i).join('\n')).join('\n');
         document.getElementById('personaSelf').textContent = self || 'SELF is empty so far.';
+        loadDream();
         loadPersonaChanges();
         loadPersonaNote();
     } catch (e) {
         console.error('Failed to load persona:', e);
     }
 }
+
+// V9 K: what she suggests learning. Nothing changes until you answer; one at a time.
+async function loadDream(problem) {
+    let data = {};
+    try {
+        const r = await fetch(`/api/persona/dream`);
+        if (r.ok) data = await r.json();
+    } catch (e) { return; }
+    const item = data.next, n = data.pending || 0;
+    let pill = document.getElementById('dreamPill');
+    if (!pill) {
+        pill = document.createElement('button');
+        pill.id = 'dreamPill';
+        pill.type = 'button';
+        pill.className = 'dream-pill';
+        pill.onclick = () => { openSettings(); switchSettingsTab('persona'); };
+        document.body.appendChild(pill);
+    }
+    pill.hidden = !n;
+    pill.textContent = `${n} suggestion${n === 1 ? '' : 's'} from her`;
+    const card = document.getElementById('dreamCard');
+    if (!card) return;
+    card.hidden = false;
+    card.textContent = '';
+    const line = (cls, text) => {
+        const el = document.createElement('div');
+        el.className = cls;
+        el.textContent = text;
+        card.appendChild(el);
+        return el;
+    };
+    if (!item) {
+        line('dream-why', 'No suggestions waiting. Once a day, after 20 quiet minutes, she looks for things to learn.');
+        return;
+    }
+    line('dream-count', `She suggests (1 of ${n})`);
+    line('dream-title', item.title);
+    if (item.data && item.data.details) line('dream-details', item.data.details);
+    line('dream-why', 'Why: ' + item.why);
+    if (problem) line('dream-problem', problem);
+    const buttons = line('settings-toolbar', '');
+    for (const [label, decision] of [['Approve', 'approve'], ['Decline', 'decline']]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'settings-action-btn';
+        b.textContent = label;
+        b.onclick = async () => {
+            buttons.querySelectorAll('button').forEach(x => { x.disabled = true; });
+            const r = await fetch(`/api/persona/dream/${item.id}`, {
+                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({decision})});
+            const d = r.ok ? {} : await r.json().catch(() => ({}));
+            if (r.status === 409) loadDream(d.detail || 'Could not do that.');
+            else loadPersona();
+        };
+        buttons.appendChild(b);
+    }
+}
+loadDream();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') loadDream(); });
 
 async function loadPersonaChanges() {
     const body = document.getElementById('personaChangesBody');
@@ -8200,7 +8572,9 @@ function deskShowMeter(u) {
     box.hidden = false;
     box.className = 'desk-meter ' + u.level;
     document.getElementById('deskMeterFill').setAttribute('stroke-dasharray', u.pct + ' 100');
-    document.getElementById('deskMeterText').textContent = `${h(u.tokens)} / ${h(u.limit)}`;
+    if (u.tps) box.dataset.tps = Number(u.tps).toFixed(1);       // llama.cpp's own writing speed, latest reply
+    const speed = box.dataset.tps ? ` \u00b7 ${box.dataset.tps} tok/s` : '';
+    document.getElementById('deskMeterText').textContent = `${h(u.tokens)} / ${h(u.limit)}${speed}`;
     box.title = `About ${u.pct}% of the model's memory for this chat is used. Start a new chat or branch when it is nearly full.`;
 }
 function deskSetPlan(on) {
@@ -8537,7 +8911,7 @@ setTimeout(loadAwareness, 1500);
 setInterval(loadAwareness, 30000);
 
 // ---- V7 C3: realtime sync between screens (desktop app, PC browser, phone). Only ids travel; the page fetches what
-// changed. The user's choice: other screens show the FINISHED reply (no live text while she writes). Drafts and the
+// changed. V9 N: a reply that is running is shown live on every screen (followTurn). Drafts and the
 // attached files are never synced. One EventSource per tab; the browser reconnects by itself (Last-Event-ID).
 const liveSync = {es: null, timer: null, listTimer: null, state: ''};
 
@@ -8557,6 +8931,7 @@ function syncSessionList() {
 }
 
 async function syncOpenSession(sid) {
+    if (stopPending) await stopPending;                   // so the stopped reply is not drawn a second time
     if (sid !== currentSessionId || (isStreaming && streamingSid === sid)) return;   // our own turn: already shown
     try {
         const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}`, {headers: authHeaders(), cache: 'no-cache'});
@@ -8576,7 +8951,16 @@ async function syncOpenSession(sid) {
 function onSyncEvent(ev) {
     let d;
     try { d = JSON.parse(ev.data); } catch (e) { return; }
-    if (d.type === 'resync') { syncSessionList(); if (currentSessionId) syncOpenSession(currentSessionId); return; }
+    if (d.type === 'resync') {
+        syncSessionList();
+        if (currentSessionId) { syncOpenSession(currentSessionId); followTurn(currentSessionId); }
+        return;
+    }
+    if (d.type === 'suggestion') { loadDream(); return; }        // V9 H: a skill draft is ready
+    if (d.type === 'turn_started') {
+        if (d.session === _avatarChatSid) followAvatar(); else followTurn(d.session);
+        return;
+    }
     if (['session_created', 'session_changed', 'session_deleted', 'turn_finished'].includes(d.type)) syncSessionList();
     if (d.type === 'session_deleted' && d.session === currentSessionId && !(isStreaming && streamingSid === d.session)) {
         chatContainer.textContent = '';
@@ -8606,7 +8990,7 @@ document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
     if (!liveSync.es || liveSync.es.readyState === 2) startLiveSync();
     syncSessionList();
-    if (currentSessionId) syncOpenSession(currentSessionId);
+    if (currentSessionId) { syncOpenSession(currentSessionId); followTurn(currentSessionId); }
 });
 window.addEventListener('online', () => { startLiveSync(); syncSessionList(); });
 window.addEventListener('offline', () => setLiveState('offline'));

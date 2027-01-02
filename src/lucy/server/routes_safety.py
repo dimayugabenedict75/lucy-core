@@ -15,10 +15,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from lucy import safety as _safety
 from lucy.server import api as _api      # import lucy.server.api first (it includes this router), never this module alone
 from lucy.server import netguard as _netguard
+from lucy.server import phone_cards as _phone_cards
 from lucy.server import tool_rules as _tool_rules
 import json as _json
 
 router = APIRouter()
+_phone_cards.install()
 
 
 @router.get("/api/safety/status")
@@ -42,6 +44,33 @@ async def safety_approve(approval_id: str, request: Request, _ = Depends(_api.ve
         raise HTTPException(status_code=400, detail=str(e))
     if not ok:
         raise HTTPException(status_code=404, detail="no such pending approval (already answered, timed out or stopped)")
+    return {"ok": True}
+
+
+@router.get("/api/safety/phone/{approval_id}")
+async def phone_card(approval_id: str, request: Request, _ = Depends(_api.verify_api_key)):
+    """V9 O: what the phone's notification shows. Needs the sign-in and the card's token."""
+    payload = _phone_cards.payload_for(approval_id, request.headers.get("x-card-token"))
+    if payload is None:
+        raise HTTPException(status_code=404, detail="no such card (answered, expired or stopped)")
+    text, complete = _phone_cards.card_text(payload)
+    return {"text": text, "complete": complete, "pin_required": _netguard.pin_is_set(),
+            "seconds": int(_safety.get().cfg.approval_timeout_s)}
+
+
+@router.post("/api/safety/phone/{approval_id}")
+async def phone_answer(approval_id: str, request: Request, _ = Depends(_api.verify_api_key)):
+    """V9 O: {decision: approve | deny} from the notification. Never "always"."""
+    decision = str((await request.json()).get("decision", ""))
+    if decision not in ("approve", "deny"):
+        raise HTTPException(status_code=400, detail="decision must be approve or deny")
+    if decision == "approve":
+        await _api._require_pin(request)
+    payload = _phone_cards.payload_for(approval_id, request.headers.get("x-card-token"))
+    if payload is not None and decision == "approve" and not _phone_cards.card_text(payload)[1]:
+        raise HTTPException(status_code=409, detail="too long to approve from a notification; open Lucy")
+    if payload is None or not _safety.get().broker.resolve(approval_id, decision):
+        raise HTTPException(status_code=404, detail="no such card (answered, expired or stopped)")
     return {"ok": True}
 
 

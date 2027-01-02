@@ -120,8 +120,10 @@ class Supervisor:
             return
         limit = minutes * 60.0
         now = self.clock()
+        hold = getattr(llm, "hold_minutes", None)            # V9 K: not before she has had today's quiet look
+        llm_limit = max(limit, hold() * 60.0) if hold else limit
         if not proactive and llm.phase == "idle" and not llm.sleeping and llm.active["id"] in llm._owned \
-                and now - llm.last_used >= limit and getattr(llm, "inflight", 0) == 0:
+                and now - llm.last_used >= llm_limit and getattr(llm, "inflight", 0) == 0:
             if await llm.sleep_now(f"idle for {int(minutes)} min"):
                 self.last_action = f"unloaded {llm.active['label']} after {int(minutes)} min idle"
                 log.info(self.last_action)

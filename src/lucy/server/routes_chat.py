@@ -13,8 +13,13 @@ from typing import List, Dict, Optional, Any, Iterator, Iterable
 import asyncio
 import json
 import os
+import time
 
+from lucy import eval_memory as _eval_mem
+from lucy.memory import facts as _facts
+from lucy.skills import author as _skill_author
 from lucy.server import api as _api
+from lucy.server import live_turns as _live
 from lucy.server import speed_probe as _speed
 
 router = APIRouter()
@@ -52,6 +57,7 @@ async def chat_endpoint(
     Accepts multipart/form-data for file uploads, or JSON for plain text.
     """
     _t_arrived = _speed.clock()                   # V6 B0: "Reading..." starts here (Lucy's prep + llama's reading)
+    _arrived = time.monotonic()
     # Try JSON first (backward compat with plain text requests)
     file_paths: list[str] = []
     if not files and not message:
@@ -165,6 +171,9 @@ async def chat_endpoint(
     _speed.turn_started(session_id, _t_arrived)
     # If the user just stopped a reply in this session, let it finish saving first
     await _api._wait_for_previous_reply(session_id)
+    # V9 N: a turn outlives its window, so another screen may still be in the middle of one here
+    if stream and _live.get(session_id):
+        raise HTTPException(status_code=409, detail="She is still working in this chat. Wait for her, or press Stop.")
 
     # Build messages (includes system persona, memory, skills, history, and new user message)
     # Image paths are embedded directly in the user message as multimodal content
@@ -204,9 +213,18 @@ async def chat_endpoint(
             if _a:
                 user_atts.append(_a)
     _user_rowid = _api._append_message(session_id, "user", message or "", user_atts)
+    # V9 J: facts he states about himself are kept by rule, from his words only (a temporary chat keeps nothing)
+    stated = []
+    if not session_id.startswith(_api.TEMP_PREFIX) and not _eval_mem.is_eval_session(session_id):
+        try:
+            for fact in _facts.extract(message or ""):
+                if not _api._SECRET_RE.search(fact["text"]):
+                    _api._memory_manager.conductor.set_fact(fact["slot"], fact["text"], fact["importance"], session_id)
+                    stated.append(fact)
+        except Exception as e:                           # noqa: BLE001 - memory must never stop a reply
+            _api.logger.warning(f"Could not keep a fact: {e}")
     if not _api._is_temp_session(session_id):            # V7 C3: other screens show the message / "she is replying"
         _api._events.bus.publish("message_added", session=session_id, message=_user_rowid, role="user")
-        _api._events.bus.publish("turn_started", session=session_id)
     _cp_id = None
     try:                                                 # P9: a rewind point for this turn (files + chat)
         _cp_id = await asyncio.to_thread(_api._desk_ctx.checkpoints.begin, session_id, _user_rowid)
@@ -214,7 +232,7 @@ async def chat_endpoint(
         _api.logger.warning(f"Checkpoint skipped: {_e}")
     _api._proactive.touch(session_id)
     # Check for memory-worthy fact in the user message
-    memory_fact = _api.detect_memory_candidate(message)
+    memory_fact = None if stated else _api.detect_memory_candidate(message)    # already kept: do not ask
     _api._agent_saved_turn.discard(session_id)
     reply_done = asyncio.Event()
     _api._session_inflight[session_id] = reply_done
@@ -227,10 +245,17 @@ async def chat_endpoint(
     async def event_stream():
         full_response = ""
         media_atts: list[dict] = []          # files Lucy delivered this turn (kept with her reply)
+        steps: list[dict] = []               # the tools she used (folded in the page)
+
+        def with_steps() -> list:
+            return media_atts + ([{"kind": "steps", "items": steps}] if steps else [])
         # Parse voice_mode from form field (string "true" or "false")
         voice_mode_bool = voice_mode and voice_mode.lower() == "true"
         try:
             yield f"data: {json.dumps({'turn': {'user_id': _user_rowid, 'checkpoint': _cp_id}})}\n\n"
+            if _live.stop_asked_since(session_id, _arrived):      # Stop came while she was still getting ready
+                raise asyncio.CancelledError()
+            _skill_author.begin(session_id)
             _gen = (_api._stream_research(message or "", session_id) if _mode == "research"
                     else _api._stream_response(messages, voice_mode=voice_mode_bool, session_id=session_id, plan_mode=(_mode == "plan"),
                                                voice_browser=(str(voice_playback or "").lower() == "browser"),
@@ -245,6 +270,8 @@ async def chat_endpoint(
                         parsed = json.loads(chunk_data)
                         if "content" in parsed:
                             full_response += parsed["content"]
+                        elif parsed.get("step"):
+                            steps.append({"tools": parsed["step"].get("tools", [])})
                         elif parsed.get("attachment"):         # P9: a file already in the Library (the research report)
                             media_atts.append(parsed["attachment"])
                         elif parsed.get("media"):
@@ -258,9 +285,11 @@ async def chat_endpoint(
 
             # Store assistant response in session history (including any media markers)
             if full_response.strip() or media_atts:
-                _aid = _api._append_message(session_id, "assistant", full_response, media_atts)
+                _aid = _api._append_message(session_id, "assistant", full_response, with_steps())
                 _api._events.bus.publish("message_added", session=session_id, message=_aid, role="assistant")
                 yield f"data: {json.dumps({'turn_done': {'assistant_id': _aid}})}\n\n"
+                if not _api._is_temp_session(session_id) and not _eval_mem.is_eval_session(session_id):
+                    _suggest_skill(session_id, message or "")
                 try:
                     await asyncio.to_thread(_api._library.enforce_cap)      # P9: keep the cache under its cap
                 except Exception:                                      # noqa: BLE001
@@ -282,7 +311,7 @@ async def chat_endpoint(
             try:
                 partial = full_response.strip()
                 note = "[Response interrupted by the user.]"
-                _api._append_message(session_id, "assistant", f"{partial}\n\n{note}" if partial else note, media_atts)
+                _api._append_message(session_id, "assistant", f"{partial}\n\n{note}" if partial else note, with_steps())
             except Exception as e:
                 _api.logger.error(f"Failed to save interrupted reply: {e}")
             raise
@@ -297,9 +326,21 @@ async def chat_endpoint(
             if _api._session_inflight.get(session_id) is reply_done:
                 _api._session_inflight.pop(session_id, None)
 
-    if stream:
+    if stream and session_id.startswith(_api.TEMP_PREFIX):     # temporary means temporary: it ends with its window
         return StreamingResponse(event_stream(), media_type="text/event-stream")
+    if stream:
+        # V9 N: the reply runs as its own task; this connection only watches it
+        def _ended():
+            reply_done.set()
+            if _api._session_inflight.get(session_id) is reply_done:
+                _api._session_inflight.pop(session_id, None)
+
+        turn = _live.start(session_id, event_stream(), on_end=_ended)
+        _api._events.bus.publish("turn_started", session=session_id)
+        return StreamingResponse(turn.follow(owner=True), media_type="text/event-stream")
     # Non-streaming: collect the full response
+    if not _api._is_temp_session(session_id):
+        _api._events.bus.publish("turn_started", session=session_id)
     full_response = ""
     media_paths: list[str] = []
     async for event in event_stream():
@@ -316,6 +357,58 @@ async def chat_endpoint(
     if media_paths:
         result["media"] = media_paths[0] if len(media_paths) == 1 else media_paths
     return result
+
+
+_drafting: set = set()                       # keeps the background drafts referenced until they finish
+
+
+def _suggest_skill(session_id: str, message: str) -> None:
+    """V9 H: after a task with several steps, draft a skill in the background; it waits for his approval."""
+    try:
+        # only skills she learned count: the built-in ones match common words and are not hers to rewrite
+        used = [s for s in _api._skills_manager.get_relevant_skills(message) if s.get("source") == "learned"]
+        job = _skill_author.finished(session_id, message, used)
+        if job is None or _api._reflector is None:
+            return
+
+        async def run():
+            taken = {s["name"] for s in _api._skills_manager.list_skills()}
+            if await _skill_author.draft(job, _api._reflector, _api._proactive_llm_complete, _api._proactive_llm_ready,
+                                         taken, _api._SECRET_RE):
+                _api._events.bus.publish("suggestion")
+
+        task = asyncio.get_running_loop().create_task(run())
+        _drafting.add(task)
+        task.add_done_callback(_drafting.discard)
+    except Exception as e:                           # noqa: BLE001
+        _api.logger.warning(f"Skill suggestion failed: {e}")
+
+
+@router.get("/api/live/{session_id}")
+async def live_turn(session_id: str, _: bool = Depends(_api.verify_api_key)):
+    """V9 N: watch the reply running in this chat, from its start. 204 when nothing is running."""
+    turn = _live.get(session_id)
+    if turn is None:
+        return Response(status_code=204)
+    return StreamingResponse(turn.follow(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@router.post("/api/chat/stop")
+async def chat_stop(request: Request, _: bool = Depends(_api.verify_api_key)):
+    """V9 N: the Stop button, from any device. Returns once the partial reply is saved."""
+    try:
+        session_id = str((await request.json()).get("session_id") or "")
+    except (ValueError, AttributeError):
+        session_id = ""
+    if not session_id:
+        raise HTTPException(status_code=422, detail="session_id is needed")
+    stopped = await _live.stop(session_id)
+    last_id = None
+    if stopped:                                     # the saved partial reply, so the page does not draw it twice
+        with _api._db_lock:
+            last_id = _api._conn.execute("SELECT MAX(rowid) FROM messages WHERE session_id = ?",
+                                         (session_id,)).fetchone()[0]
+    return {"stopped": stopped, "last_id": last_id}
 
 
 @router.post("/api/tts/hush")

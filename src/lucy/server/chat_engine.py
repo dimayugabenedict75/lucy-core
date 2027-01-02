@@ -16,6 +16,8 @@ import json
 import os
 import re
 
+from lucy.server import drawing as _drawing
+from lucy.skills import author as _skill_author
 from lucy.server import api as _api
 from lucy.server.speech_pipeline import SpeechPipeline as _SpeechPipeline
 from lucy.server.speech_pipeline import media_line as _media_line, with_idle_ticks as _with_idle_ticks
@@ -89,6 +91,17 @@ def _build_messages(session_id: str, user_message: str, image_paths: List[str] =
             skills = {"role": "system", "content": f"[ACTIVE SKILLS]: {skill_instructions}"}
     except Exception as e:
         _api.logger.warning(f"Failed to retrieve skills: {e}")
+
+    # V9 I: how to draw, only when a drawing is asked for or the last reply was one
+    try:
+        with _api._db_lock:
+            row = _api._conn.execute("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' "
+                                     "ORDER BY rowid DESC LIMIT 1", (session_id,)).fetchone()
+        how = _drawing.hint(user_message, row[0] if row else "")
+        if how:
+            skills = {"role": "system", "content": (skills["content"] + "\n\n" + how) if skills else how}
+    except Exception as e:
+        _api.logger.warning(f"Failed to add the drawing instructions: {e}")
 
     # --- Tool usage guidance (Fix 2 reinforcement) ---
     # Reinforce that edit/update/patch all map to edit_local_file,
@@ -586,6 +599,7 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
 
     def _trace_with_thoughts(ev):                  # V7 D: tool failures / denials become side-thoughts
         _api._agent_trace(ev)
+        _skill_author.record(session_id, ev)          # V9 H: the calls, for a skill draft
         try:
             _api._thoughts.get().on_trace(ev)
             if ev.get("event") == "why":            # V7 F1: kept per chat, read back when he asks "why?"
@@ -700,6 +714,8 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
                 for line in _speech_lines():
                     yield line
             yield f"data: {json.dumps({'activity': ev.data})}\n\n"
+        elif ev.kind == "step":
+            yield f"data: {json.dumps({'step': ev.data})}\n\n"
         elif ev.kind == "media":
             yield f"data: {json.dumps({'media': ev.data})}\n\n"
         elif ev.kind in ("approval_request", "approval_resolved"):
@@ -710,7 +726,9 @@ async def _stream_response(messages: List[Dict[str, Any]], temperature: float | 
             yield f"data: {json.dumps(ev.data)}\n\n"
             return
         elif ev.kind == "context":
-            yield f"data: {json.dumps({'context': {**ev.data, 'session_id': session_id}})}\n\n"
+            from lucy.server import llm_stats as _llm_stats
+            tps = (_llm_stats.STATS.summary().get("last") or {}).get("gen_tps")
+            yield f"data: {json.dumps({'context': {**ev.data, 'session_id': session_id, 'tps': tps}})}\n\n"
         elif ev.kind == "metrics":
             _stats = ev.data
 

@@ -123,6 +123,8 @@ def build_router(get_desk):
             info = {"tokens": 0, "limit": 100000}
         m = usage.meter(info.get("tokens", 0), info.get("limit", 100000))
         m.update({k: v for k, v in info.items() if k not in m})
+        from lucy.server import llm_stats
+        m["tps"] = (llm_stats.STATS.summary().get("last") or {}).get("gen_tps")
         return m
 
     # ------------------------------------------------------------------ edit / regenerate / branch

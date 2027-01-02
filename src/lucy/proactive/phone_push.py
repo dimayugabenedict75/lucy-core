@@ -27,8 +27,22 @@ def message(title: str, text: str) -> dict:
                         "android": {"priority": "high", "ttl": "86400s"}}}
 
 
+def data_message(data: dict, ttl: int) -> dict:
+    """For the app itself to act on (V9 O): no notification text."""
+    return {"message": {"topic": TOPIC, "data": {k: str(v) for k, v in data.items()},
+                        "android": {"priority": "high", "ttl": f"{max(1, ttl)}s"}}}
+
+
+def send_data(data: dict, ttl: int) -> str:
+    return _post(data_message(data, ttl))
+
+
 def send(title: str, text: str) -> str:
     """Send one notification. Returns "" or what went wrong (never raises: a push must not break a reminder)."""
+    return _post(message(title, text))
+
+
+def _post(body: dict) -> str:
     if not enabled():
         return "no key file"
     try:
@@ -39,7 +53,7 @@ def send(title: str, text: str) -> str:
         creds = service_account.Credentials.from_service_account_info(info, scopes=[SCOPE])
         with AuthorizedSession(creds) as session:
             r = session.post(f"https://fcm.googleapis.com/v1/projects/{info['project_id']}/messages:send",
-                             json=message(title, text), timeout=15)
+                             json=body, timeout=15)
         if r.status_code == 200:
             return ""
         problem = f"Firebase answered {r.status_code}: {r.text[:200]}"

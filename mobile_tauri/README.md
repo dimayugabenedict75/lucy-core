@@ -53,3 +53,11 @@ Only the kind of message ("Reminder") is sent, because Google can read what pass
 `Set-Content runtime\data\push_show_text on`. Xiaomi and similar phones: allow Autostart for Lucy, or
 notifications may stop when the app is swiped away. Reminders, follow-ups and alerts are sent even with Lucy's chat
 closed everywhere; greetings, check-ins and notices are only made while a Lucy window is open somewhere.
+
+
+## Approve or Decline from the notification (plan V9 O)
+Needs notifications (above). After pulling this change: run `add_permissions.ps1` again, build and install the APK,
+open the app, sign in, then leave it once (the app saves Lucy's address as you leave). Restart Lucy.
+
+Only a card number and a one-time token go through Google. The phone fetches the text from your PC, so Tailscale must
+be on. A step too long to read in a notification, or an approval PIN, means you approve in the app.

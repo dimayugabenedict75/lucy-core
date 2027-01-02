@@ -766,7 +766,7 @@ class ProactiveEngine:
                 self.store.mark_live(eid)
             if _phone_push.enabled():                    # V8 P2: also to the phone, off the event loop
                 asyncio.get_running_loop().run_in_executor(None, _phone_push.send, event["title"], text)
-            _desktop_toast.show(event["title"], text)
+            _desktop_toast.show(event["title"], text, sid)
             self.counters["sent"] += 1
             logger.info(f"proactive: sent {kind} #{eid} to session {sid[:8] if sid else '-'}: {text[:80]!r}")
             if getattr(self.host, "greet", None):         # V5 C: her avatar waves / reacts (if it is open)

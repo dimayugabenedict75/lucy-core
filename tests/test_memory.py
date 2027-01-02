@@ -391,7 +391,7 @@ def test_explain_shows_mode_scores_and_what_goes_in_the_prompt(tmp_path):
     c.add_to_knowledge("always answer briefly", category="instruction")
     c.backfill_vectors()
     r = c.explain("what tea does dima like")
-    assert r["mode"] == "neural" and r["floor"] == c.MIN_COSINE
+    assert r["mode"] == "neural" and r["floor"] == c.PROMPT_COSINE
     tea = next(x for x in r["rows"] if x["id"] == a)
     assert tea["in_prompt"] and tea["above_floor"] and tea["score"] > 0.9
     pin = next(x for x in r["rows"] if x["text"].startswith("always"))

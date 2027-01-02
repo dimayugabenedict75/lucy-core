@@ -870,3 +870,6 @@ User chose FCM inside the Tauri app. Topic `lucy` (no device tokens to store), p
 
 ### 2026-12-27 [Sonnet 5.6]: desktop notifications, tray start, phone check-ins, speed-up switch, cleanup
 The user will let Lucy build Phase O herself (in core, reviewed). Done: Windows toast for every delivered message (`no_desktop_notifications` turns it off); the phone's start opens the desktop app with `--hidden`; check-ins are made with everything closed when Firebase is set up; Settings has the n-gram switch; ruff is clean and the avatar tests skip without `lucy_avatar/`. Not run on Windows or a phone.
+
+### 2026-12-28 [Sonnet 5.6]: Phase O, Google Workspace tools
+The user asked me to build them after Lucy struggled. Eight action tools in `tools/google_apps.py`; see `docs/GOOGLE.md`. She could not have added an always-ask delete herself (the rule is in a safety file). Request shapes are checked against Google's bundled API descriptions; nothing was run against his account.

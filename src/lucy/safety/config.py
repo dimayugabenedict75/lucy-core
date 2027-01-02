@@ -40,7 +40,7 @@ DRIVE_PROFILES = ("off", "ask", "storage", "full")
 # entry), except the hard-wired protections in policy.py / constitution.py, which no config can remove.
 DEFAULTS: Dict[str, Any] = {
     "mode": DEFAULT_MODE,
-    "approval_timeout_s": 300,
+    "approval_timeout_s": 600,
     "folders": {
         "read": ["{SAFE_ROOT}", "{LUCY_ROOT}"],
         "write": ["{LUCY_ROOT}", "{HOME}/Documents"],
@@ -71,7 +71,7 @@ DEFAULTS: Dict[str, Any] = {
 @dataclass
 class Config:
     mode: str = DEFAULT_MODE
-    approval_timeout_s: float = 300.0
+    approval_timeout_s: float = 600.0
     read_folders: List[str] = field(default_factory=list)
     write_folders: List[str] = field(default_factory=list)
     ask_paths: List[str] = field(default_factory=list)
@@ -206,9 +206,9 @@ def load(path: Path | None, *, root: Path, safe_root: Path, runtime: Path, home:
     unt = d.get("untrusted") or {}
     bk = d.get("backups") or {}
     try:
-        timeout = max(10.0, float(d.get("approval_timeout_s") or 300))
+        timeout = max(10.0, float(d.get("approval_timeout_s") or 600))
     except (TypeError, ValueError):
-        timeout = 300.0
+        timeout = 600.0
     write_folders, readonly, denied = paths(folders.get("write")), paths(d.get("readonly_paths")), paths(d.get("denied_paths"))
     for w in write_folders:                      # e.g. a junction that resolves to a parent of a write folder
         for kind, lst in (("readonly_paths", readonly), ("denied_paths", denied)):

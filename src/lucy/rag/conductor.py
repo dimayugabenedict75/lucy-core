@@ -52,6 +52,12 @@ class Conductor:
     NEURAL_MERGE = 0.95           # consolidation: cosine at/above this = same fact worded differently (guess: calibrate)
     NEURAL_FLAG = 0.78            # consolidation: same topic, so a conflicting pair is worth flagging (guess: calibrate)
     SEARCH_TIMEOUT = 3.0          # seconds a memory lookup may wait for the embed server before using TF-IDF
+    # V9 J, recall for the prompt: she must not wait for memory. Over the limit: keyword search instead.
+    RECALL_TIMEOUT = 0.9
+    RECALL_HITS = 4               # besides the pinned ones
+    # Stella cosine a memory needs to be added to a prompt by itself. Measured 2027-01-02 on 40 of his messages: at
+    # MIN_COSINE nearly every message got 4 unrelated memories. recall_memory (she asks) stays at MIN_COSINE.
+    PROMPT_COSINE = 0.71
 
     _AUTO = object()
 
@@ -92,7 +98,7 @@ class Conductor:
         return max([d["id"] for d in self.knowledge_store] + [self.store.max_id(), 0]) + 1
 
     # -- writing -------------------------------------------------------------------
-    REVIEW_SOURCES = ("agent", "reflection")         # memories Lucy wrote herself go to the review queue (C1)
+    REVIEW_SOURCES = ("agent", "reflection", "fact")  # memories he did not write himself go to the review queue (C1)
     REVIEW_SIMILAR = 0.3                             # review queue: show "merge into #N" at/above this similarity
 
     def add_to_knowledge(self, text: str, category: str = "fact", importance: int = 3,
@@ -170,6 +176,30 @@ class Conductor:
                 self._backfill_async()
             return {"status": "saved", "id": doc["id"], "text": text}
 
+    def set_fact(self, slot: str, text: str, importance: int = 3, session_id: str | None = None) -> dict:
+        """V9 J: one memory per slot, the newest value wins. No model and no network call."""
+        with self._lock:
+            same = [d for d in self.knowledge_store if d.get("slot") == slot]
+            doc = same[0] if same else next((d for d in self.knowledge_store
+                                             if d["text"].strip().lower() == text.lower()), None)
+            if doc is not None and doc["text"] == text and doc.get("slot") == slot:
+                return {"status": "duplicate", "id": doc["id"], "text": text}
+            status = "updated" if doc is not None else "saved"
+            if doc is None:
+                doc = {"id": self._next_id(), "category": "fact", "created": _now(), "last_used": None, "uses": 0,
+                       "merged_into": None, "decayed_at": None, "importance": importance}
+                self.knowledge_store.append(doc)
+            doc.update(text=text, slot=slot, source="fact", flag=None, updated=_now(),
+                       importance=max(doc["importance"], importance))
+            self._save()
+        try:
+            self.store.review_add(doc["id"], session_id, _now())
+        except Exception:                                    # noqa: BLE001
+            pass
+        if self.neural is not None:
+            self._backfill_async()
+        return {"status": status, "id": doc["id"], "text": text}
+
     def edit(self, memory_id, text=None, category=None, importance=None) -> dict:
         """Memory screen: change text / category / importance of one memory. Returns {"status": "updated"|"error", ...}."""
         with self._lock:
@@ -217,11 +247,11 @@ class Conductor:
         with self._lock:
             return [dict(d) for d in self.knowledge_store]
 
-    def _query_vec(self, query: str):
+    def _query_vec(self, query: str, timeout: float | None = None):
         """Stella vector of the query, or None. Does the network call, so never call it while holding self._lock."""
         if self.neural is None or not str(query).strip():
             return None
-        return self.neural.embed_texts([query], QUERY, timeout=self.SEARCH_TIMEOUT)
+        return self.neural.embed_texts([query], QUERY, timeout=timeout or self.SEARCH_TIMEOUT)
 
     def search(self, query: str, limit: int = 5, _qv="auto") -> list[dict]:
         """Memories ranked by relevance to `query` (each with a 'score'); irrelevant ones are dropped.
@@ -276,7 +306,7 @@ class Conductor:
         m = np.stack([vecs[d["id"]] for d in docs])
         return m @ m.T
 
-    def explain(self, query: str, top_k: int = 5) -> dict:
+    def explain(self, query: str, top_k: int = RECALL_HITS) -> dict:
         """Why would these memories be recalled for `query`? Same ranking as the prompt uses; changes nothing."""
         qv = self._query_vec(query)                                 # network call outside the lock
         with self._lock:
@@ -284,8 +314,11 @@ class Conductor:
             pin_ids = {d["id"] for d in pins}
             injected = [d["id"] for d in pins]
             found = self.search(query, limit=top_k + len(pin_ids), _qv=qv) if str(query).strip() else []
-            injected += [d["id"] for d in found if d["id"] not in pin_ids][:top_k]
+            gate = self._prompt_gate(query, qv) if str(query).strip() else 0.0
+            injected += [d["id"] for d in found if d["id"] not in pin_ids and d["score"] >= gate][:top_k]
             ranked, floor = self._rank(query, qv) if self.knowledge_store and str(query).strip() else ([], self.MIN_RELEVANCE)
+            neural = qv is not None and floor == self.MIN_COSINE
+            floor = gate or floor
             rows = [{"id": self.knowledge_store[i]["id"], "text": self.knowledge_store[i]["text"],
                      "category": self.knowledge_store[i]["category"], "importance": self.knowledge_store[i]["importance"],
                      "score": round(float(s), 3), "above_floor": bool(s >= floor),
@@ -296,7 +329,7 @@ class Conductor:
                 if d["id"] not in seen:
                     rows.append({"id": d["id"], "text": d["text"], "category": d["category"], "importance": d["importance"],
                                  "score": None, "above_floor": False, "pinned": True, "in_prompt": True})
-            mode = "neural" if (qv is not None and floor == self.MIN_COSINE) else "tfidf"
+            mode = "neural" if neural else "tfidf"
             return {"mode": mode, "floor": floor, "rows": rows,
                     "note": ("Meaning-based search (Stella)." if mode == "neural" else
                              "Keyword search (TF-IDF): Stella is off, still loading, or some memories have no vector yet.")}
@@ -363,13 +396,21 @@ class Conductor:
                 if d["id"] in ids:
                     d["last_used"], d["uses"] = now, d.get("uses", 0) + 1
 
-    def retrieve_context(self, query: str, top_k: int = 5) -> str:
+    def _prompt_gate(self, query: str, qv) -> float:
+        """PROMPT_COSINE when Stella ranked this query; keyword scores are on another scale and pass as before."""
+        if qv is None or not self.knowledge_store or self._rank(query, qv)[1] != self.MIN_COSINE:
+            return 0.0
+        return self.PROMPT_COSINE
+
+    def retrieve_context(self, query: str, top_k: int = RECALL_HITS) -> str:
         """Text for the prompt: pinned memories + the best matches for `query`. "" if nothing."""
-        qv = self._query_vec(query)                                 # network call outside the lock
+        qv = self._query_vec(query, self.RECALL_TIMEOUT)            # network call outside the lock
         with self._lock:
             pins = self.pinned()
             pin_ids = {d["id"] for d in pins}
-            relevant = [d for d in self.search(query, limit=top_k + len(pin_ids), _qv=qv) if d["id"] not in pin_ids][:top_k]
+            found = self.search(query, limit=top_k + len(pin_ids), _qv=qv)
+            gate = self._prompt_gate(query, qv)
+            relevant = [d for d in found if d["id"] not in pin_ids and d["score"] >= gate][:top_k]
             chosen = pins + relevant
             if not chosen:
                 return ""

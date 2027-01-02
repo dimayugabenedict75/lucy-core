@@ -9,7 +9,7 @@ avatar window follow it.
 | **Circuit** (animated) | the look Lucy had before: deep navy, cyan neon circuitry with travelling pulses |
 | **Oilslick** (animated, V7) | oil on black water, after the concept art: near-black navy with long, soft satin folds; colour only as a faint haze on the fold crests; the folds bend and glide like slow running oil; around the logo frame, layers of oil-spill rings (nested uneven bands of thin-film colour, brighter on one side so they read as crescents) move outward; the coloured buttons are held back (teal, blue, violet); a muted name |
 | **Luxury** (animated, V7) | a cut diamond: a symmetrical cut (12 spokes, interlocking rings of dark facets with silver edges) whose centre sits under the logo, so the logo is the centrepiece; light that moves over it like a stone turned in the hand (each facet flashes white with a blue and an orange fringe as the light passes, now and then a broad glare); crystal buttons whose facets each show a different colour as the light slides by; a silver name |
-| **Glass** (V7 rework) | clear glass: every pane (sidebar, header, composer, bubbles, chips, dialogs) is frosted and see-through over a bright backdrop of colour spheres, with a white light edge and dark ink; a light theme |
+| **Glass** (V7 rework) | clear glass: every pane (sidebar, header, composer, bubbles, chips, dialogs) is frosted and see-through over a plain bright backdrop, with a white light edge and dark ink; a light theme |
 | **Soft light** | warm paper, ink-brown text, a terracotta accent, serif headings |
 | **Clean minimal dark** | calm graphite, one soft blue accent, no art, no glow |
 | **Christmas** (seasonal, animated) | night blue and gold: snow falling in two sizes with a few big crystals, pine garlands with holly and lights in the top corners, a strip of decorated trees, snowmen and gifts above the message box, snow-capped buttons, a red candy-cane New Session button and message box, an ice-crystal logo frame with a Santa hat on the top corner, gold name |
@@ -61,8 +61,7 @@ avatar window follow it.
   and `--user-bubble-text`, set in every theme (Circuit and Clean minimal keep a blue; Luxury is silver graphite, Oilslick
   muted teal-violet, Soft light terracotta, Glass frosted white with a blue tint). A new theme must set all four.
 - **Glass** is built from the same tokens as the others, plus one rule that gives every pane `backdrop-filter: blur(22px)`
-  and a bright top edge. The blur only shows because the backdrop (`--bg-page`: a pale gradient and four colour spheres) has
-  edges; keep them if you change the colours. Each pane's blur costs a little graphics power; if a phone is slow, lower the
+  and a bright top edge. The blur only shows because the pane edges bend against the backdrop; keep the panes translucent if you change the colours. Each pane's blur costs a little graphics power; if a phone is slow, lower the
   blur radius in the Glass block.
 - **Logo frame** (V7): the logo has a thin metal hexagon painted into it (gold on the light half, steel on the dark half), and
   the dark Lucy's horns reach out over it, by design. Each theme dresses it differently; the horns are always cut out of the

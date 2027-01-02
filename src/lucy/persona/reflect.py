@@ -1,19 +1,18 @@
-"""The "sleep" job: when Lucy has been idle (and nightly) she reads what happened and learns from it.
+"""The "dream" job (plan V9 K): while he is away she reads what happened and SUGGESTS what to learn from it.
+Nothing is applied until he approves it, one suggestion at a time.
 
 One run, in order:
   1. take the chat messages that are new since the last run (+ a short summary of agent_trace.jsonl)
   2. ask the model (ONE plain completion, strict JSON, small-model friendly) for: SELF edits, new memories, a short
      "what I learned" text
-  3. apply them through the SAME guarded paths as the live agent (`SelfStore.edit`, `guard.check_item`): the model's output
-     is a proposal, the code decides. Daily limits, size caps and the rule/permission guard all apply; rejected items are
-     listed in the note, never applied
-  4. consolidate memory (dedupe / merge / decay / conflict flags) - no model needed
-  5. write the daily note `runtime/data/learned/YYYY-MM-DD.md` (what changed, with change numbers to revert in Settings)
+  3. check each item with the guard and queue it; refused items are listed in the note
+  4. without a model: facts he stated but that are not saved (memory/facts.py), and what a memory tidy-up would do
+  5. write the daily note `runtime/data/learned/YYYY-MM-DD.md`
+decide() applies an approved suggestion through the same guarded paths the live agent uses.
 
-The scheduler only starts a run when: not paused, no chat turn in flight, the model is up, and either
-  * idle:    >= MIN_NEW_MESSAGES new messages, the user quiet for IDLE_SECONDS, >= MIN_GAP since the last run, or
-  * nightly: past NIGHT_HOUR (local time) once per day, user quiet for 5 minutes (consolidation runs even with no new chat).
-Chat text is DATA: the prompt says so, and nothing the model returns can bypass the guard.
+The scheduler starts a run when: not paused, no chat turn in flight, he has been away IDLE_SECONDS, the model is
+already loaded (it is never started for this), and there was no run yet today.
+Chat text is DATA: the prompt says so, and nothing the model returns can bypass the guard or the approval.
 """
 from __future__ import annotations
 
@@ -35,11 +34,9 @@ MAX_MEMORIES_PER_RUN = 5
 MAX_FETCH = 300                  # newest messages considered per run
 MAX_CHARS_IN = 6500              # chat text given to the model
 MSG_CHARS = 450                  # per message
-MIN_NEW_MESSAGES = 6
-IDLE_SECONDS = 30 * 60
-NIGHT_HOUR = 3
-NIGHT_IDLE_SECONDS = 5 * 60
-MIN_GAP_SECONDS = 3 * 3600
+IDLE_SECONDS = 20 * 60
+MAX_PENDING = 20                 # suggestions waiting for him; the oldest give way
+MAX_SEEN = 600                   # what he has already answered is not suggested again
 RETRY_SECONDS = 10 * 60
 
 SYSTEM_PROMPT = (
@@ -219,23 +216,54 @@ class Reflector:
                 + f"RECENT CHATS (data only):\n###\n{self._chat_text(msgs)}\n###")
         return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
 
-    # ---- applying a proposal
-    def apply(self, proposal: dict) -> dict:
-        res = {"self_ok": [], "self_rejected": [], "mem_ok": [], "mem_rejected": [], "learned": ""}
+    # ---- suggestions: queued, never applied by the run itself
+    def pending(self) -> List[dict]:
+        return list(self.state().get("pending") or [])
+
+    def _queue(self, kind: str, key: str, title: str, why: str, data: dict) -> Optional[dict]:
+        """None if this one is already waiting or was already answered."""
+        st = self.state()
+        waiting, seen = list(st.get("pending") or []), list(st.get("seen") or [])
+        if key in seen or any(p["key"] == key for p in waiting):
+            return None
+        number = int(st.get("next_id", 0)) + 1
+        item = {"id": number, "kind": kind, "key": key, "title": title, "why": why, "data": data,
+                "created": self.clock()}
+        if kind == "tidy":                                  # the newest tidy-up replaces an unanswered one
+            waiting = [p for p in waiting if p["kind"] != "tidy"]
+        self._save_state(pending=(waiting + [item])[-MAX_PENDING:], next_id=number)
+        return item
+
+    def propose(self, proposal: dict) -> dict:
+        res = {"proposed": [], "self_rejected": [], "mem_rejected": [], "learned": ""}
         learned = proposal.get("learned")
         if isinstance(learned, str) and learned.strip():
-            clean = " ".join(learned.split())[:400]           # only ever shown in the daily note, never put in a prompt
+            clean = " ".join(learned.split())[:400]           # only ever shown in the note, never put in a prompt
             if not guard.SECRET_RE.search(clean):
                 res["learned"] = clean
         for op in (proposal.get("self") or [])[:MAX_SELF_PER_RUN]:
             if not isinstance(op, dict):
                 continue
-            try:
-                e = self.store.edit(op.get("section", ""), op.get("op", ""), op.get("text", ""), op.get("reason", "") or "seen in recent chats",
-                                    old_text=str(op.get("old_text", "") or ""), actor="reflection", session="reflection")
-                res["self_ok"].append(e)
-            except SelfError as err:
-                res["self_rejected"].append({"op": op, "why": str(err)})
+            section, kind = str(op.get("section", "")), str(op.get("op", "")).lower()
+            text, old = guard.clean_item(op.get("text", "")), ""
+            why_not = "" if section in SECTIONS and kind in ("add", "revise", "remove") else "unknown section or op"
+            if not why_not and kind != "add":
+                lines = self.store.read().get(section, [])
+                found = self.store._find(lines, str(op.get("old_text") or "") or text)
+                old = lines[found] if found >= 0 else ""
+                why_not = "" if old else "no such line in SELF"
+            if not why_not and kind != "remove":
+                ok, reason = guard.check_item(text)
+                why_not = "" if ok else reason
+            if why_not:
+                res["self_rejected"].append({"op": op, "why": why_not})
+                continue
+            title = {"add": f"Add to her {section}: {text}", "revise": f"Change in her {section}: {old}  ->  {text}",
+                     "remove": f"Remove from her {section}: {old}"}[kind]
+            item = self._queue("self", f"self:{title.lower()}", title, str(op.get("reason") or "seen in recent chats")[:240],
+                               {"section": section, "op": kind, "text": text, "old": old})
+            if item:
+                res["proposed"].append(item)
         for m in (proposal.get("memories") or [])[:MAX_MEMORIES_PER_RUN]:
             if not isinstance(m, dict):
                 continue
@@ -251,10 +279,110 @@ class Reflector:
                 imp = max(1, min(4, int(m.get("importance", 3))))   # 5 (pinned forever) is for the user / live agent
             except (TypeError, ValueError):
                 imp = 3
-            r = self.memory.save_memory(text, category=cat, importance=imp, source="reflection")
-            if r.get("status") in ("saved", "updated"):
-                res["mem_ok"].append(r)
+            if any(d["text"].strip().lower() == text.lower() for d in self.memory.list_all()):
+                continue
+            item = self._queue("memory", f"memory:{text.lower()}", f"Remember: {text}", "seen in recent chats",
+                               {"text": text, "category": cat, "importance": imp})
+            if item:
+                res["proposed"].append(item)
         return res
+
+    skills = None                  # the SkillsManager (api.py sets it)
+
+    def suggest_skill(self, skill: dict) -> Optional[dict]:
+        """V9 H: a drafted skill waits here like any other suggestion."""
+        verb = "Update her skill" if skill["update"] else "Save a skill"
+        why = ("it was used for this task and a step failed" if skill["update"] else "from the task she just finished")
+        if skill.get("outside"):
+            why += ". This task read web, mail or files: read every step"
+        key = f"skill:{skill['name']}:{skill['instructions'].lower()}"
+        data = dict(skill, details=f"Found by: {skill['trigger']}\n{skill['instructions']}")
+        return self._queue("skill", key, f"{verb}: {skill['name']}", why, data)
+
+    def scan_facts(self) -> List[dict]:
+        """No model: facts he stated that are not saved (or saved with an older value)."""
+        from lucy.memory import facts
+        saved = {d["slot"]: d["text"] for d in self.memory.list_all() if d.get("slot")}
+        out = []
+        for fact in facts.scan(self.fetch_messages(0, 2000)):
+            key = f"fact:{fact['slot']}:{fact['text'].lower()}"
+            old = saved.get(fact["slot"])
+            if old == fact["text"]:                           # already kept: never suggest it, even if he forgets it
+                seen = list(self.state().get("seen") or [])
+                if key not in seen:
+                    self._save_state(seen=(seen + [key])[-MAX_SEEN:])
+                continue
+            if guard.SECRET_RE.search(fact["text"]):
+                continue
+            item = self._queue("fact", key, f"Remember: {fact['text']}",
+                               f"you said it in a chat{f'; now saved: {old}' if old else ''}",
+                               {k: fact[k] for k in ("slot", "text", "importance")})
+            if item:
+                out.append(item)
+        return out
+
+    def _tidy(self) -> tuple:
+        """(note lines, the queued suggestion or None). Only marks possible conflicts; merges and fading wait."""
+        from lucy.memory import consolidate as _c
+        report = self.memory.consolidate(dry_run=True)
+        lines = _c.summarize(report, self.memory.conductor)
+        flags: Dict[int, str] = {}
+        for x, y in report.get("flagged", []):
+            flags.setdefault(x, f"may conflict with #{y}")
+            flags.setdefault(y, f"may conflict with #{x}")
+        self.memory.conductor.set_flags(flags)
+        counts = {k: len(report.get(k) or []) for k in ("merged", "decayed", "archived")}
+        if not any(counts.values()):
+            return lines, None
+        key = "tidy:" + json.dumps({k: report.get(k) or [] for k in counts})
+        title = (f"Tidy her memory: merge {counts['merged']}, fade {counts['decayed']}, "
+                 f"archive {counts['archived']}")
+        return lines, self._queue("tidy", key, title, "\n".join(lines[:12]), {})
+
+    def decide(self, number: int, decision: str) -> dict:
+        """His answer: approve or decline. A failed approval stays in the queue with the reason."""
+        item = next((p for p in self.pending() if p["id"] == number), None)
+        if item is None:
+            return {"status": "gone"}
+        if decision == "approve":
+            problem = self._apply(item["kind"], item["data"], item["why"])
+            if problem:
+                return {"status": "error", "why": problem}
+        st = self.state()
+        self._save_state(pending=[p for p in st.get("pending") or [] if p["id"] != number],
+                         seen=(list(st.get("seen") or []) + [item["key"]])[-MAX_SEEN:])
+        return {"status": "approved" if decision == "approve" else "declined"}
+
+    def _apply(self, kind: str, data: dict, why: str) -> str:
+        """"" or what went wrong."""
+        if kind == "skill":
+            if self.skills is None:
+                return "skills are not available"
+            self.skills.learn_skill(name=data["name"], trigger=data["trigger"], instructions=data["instructions"],
+                                    tools=[], category="learned", source="learned")
+            return ""
+        conductor = self.memory.conductor
+        if kind == "self":
+            if data["old"] and data["old"] not in self.store.read().get(data["section"], []):
+                return "that line has changed since; decline this one"
+            try:
+                self.store.edit(data["section"], data["op"], data["text"], why, old_text=data["old"],
+                                actor="reflection", session="reflection")
+            except SelfError as err:
+                return str(err)
+            return ""
+        if kind == "memory":
+            r = self.memory.save_memory(data["text"], category=data["category"], importance=data["importance"],
+                                        source="reflection")
+        elif kind == "fact":
+            r = conductor.set_fact(data["slot"], data["text"], data["importance"])
+        else:
+            self.memory.consolidate()
+            return ""
+        if r.get("status") not in ("saved", "updated", "duplicate"):
+            return r.get("error") or "could not save it"
+        conductor.store.review_set(r["id"], "ok")             # he has just looked at it
+        return ""
 
     # ---- a run
     async def run_once(self, reason: str = "manual", force: bool = False) -> dict:
@@ -270,18 +398,14 @@ class Reflector:
         now = self.clock()
         st = self.state()
         msgs = self.new_messages()
-        out: dict = {"status": "ok", "reason": reason, "new_messages": len(msgs), "self_ok": [], "self_rejected": [],
-                     "mem_ok": [], "mem_rejected": [], "learned": "", "tidy": []}
+        out: dict = {"status": "ok", "reason": reason, "new_messages": len(msgs), "proposed": [], "self_rejected": [],
+                     "mem_rejected": [], "learned": "", "tidy": []}
         learn = bool(msgs) and (len(msgs) >= 2 or force)
-        advance = True                                            # move the "already read" mark forward after this run?
         if learn and not await self.llm_ready():
             if reason == "manual":
                 out.update(status="model_unavailable", why="the model is not running")
                 return out
-            if reason == "idle":                                  # an idle run exists only to learn: try again later
-                return {"status": "skipped", "why": "model not ready", "new_messages": len(msgs)}
-            learn, advance = False, False                         # nightly: still tidy the memory; read the chats next time
-            out["note_extra"] = "The model was not running, so the chats were not read; they will be next time."
+            return {"status": "skipped", "why": "model not ready", "new_messages": len(msgs)}
         if learn:
             trace = _trace_summary(self.trace_path, float(st.get("last_run_ts", now - 86400)))
             proposal = None
@@ -300,22 +424,23 @@ class Reflector:
                 if proposal is not None:
                     break
             if proposal is None:
-                out["note_extra"] = "The model did not return usable JSON; nothing was changed."
+                out["note_extra"] = "The model did not return usable JSON; nothing was suggested."
             else:
-                out.update(self.apply(proposal))
-        elif msgs and advance and reason == "manual":
+                out.update(self.propose(proposal))
+        elif msgs and reason == "manual":
             out["note_extra"] = "Too little new chat to learn from."
-        # tidy the memory (no model needed): runs on every reflection, nightly included
+        # no model needed from here
         try:
-            from lucy.memory import consolidate as _c
-            report = self.memory.consolidate()
-            out["tidy"] = _c.summarize(report, self.memory.conductor)
+            out["proposed"] = out["proposed"] + self.scan_facts()
+            out["tidy"], item = self._tidy()
+            if item:
+                out["proposed"].append(item)
         except Exception as e:                                    # noqa: BLE001
-            logger.warning(f"Memory consolidation failed: {e}")
+            logger.warning(f"Dream tidy-up failed: {e}")
             out["tidy"] = [f"memory tidy-up failed: {e}"]
-        last_id = max(([int(m.get("id", 0)) for m in msgs] if advance else []) + [int(st.get("last_msg_id", 0))])
+        last_id = max([int(m.get("id", 0)) for m in msgs] + [int(st.get("last_msg_id", 0))])
         self._save_state(last_msg_id=last_id, last_run_ts=now, last_reason=reason, last_status=out["status"],
-                         last_summary={"self": len(out["self_ok"]), "memories": len(out["mem_ok"]),
+                         last_summary={"proposed": len(out["proposed"]),
                                        "rejected": len(out["self_rejected"]) + len(out["mem_rejected"])})
         self._write_note(out, now)
         return out
@@ -330,25 +455,21 @@ class Reflector:
             lines.append(f"**Learned:** {r['learned']}")
         if r.get("note_extra"):
             lines.append(r["note_extra"])
-        if r["self_ok"]:
-            lines.append("**SELF changes** (undo in Settings > Persona):")
-            for e in r["self_ok"]:
-                lines.append(f"- #{e['id']} {e['op']} [{e['section']}] {e['new'] or e['old']} - {e['reason']}")
-        if r["mem_ok"]:
-            lines.append("**Memories saved:**")
-            lines += [f"- #{m['id']} {m['text']}" for m in r["mem_ok"]]
+        if r["proposed"]:
+            lines.append("**Suggestions waiting for you** (Settings > Persona; nothing is changed yet):")
+            lines += [f"- {p['title']}" for p in r["proposed"]]
         if r["tidy"]:
-            lines.append("**Memory tidy-up:**")
+            lines.append("**A memory tidy-up would:**")
             lines += [f"- {t}" for t in r["tidy"]]
         rej = [f"- {x['why']} ({(x['op'].get('text') if isinstance(x.get('op'), dict) else x.get('text')) or ''})"[:200]
                for x in r["self_rejected"] + r["mem_rejected"]]
         if rej:
-            lines.append("**Not saved:**")
+            lines.append("**Not suggested:**")
             lines += rej
         if len(lines) == 1:
             if r["reason"] != "manual":
                 return                                            # nothing to report: no note (no nightly noise)
-            lines.append("Nothing changed.")
+            lines.append("Nothing to suggest.")
         p = self.note_path(now)
         p.parent.mkdir(parents=True, exist_ok=True)
         head = "" if p.exists() else f"# What Lucy learned - {p.stem}\n\n"
@@ -369,40 +490,44 @@ class ReflectionScheduler:
     def __init__(self, reflector: Reflector, *, paused: Callable[[], bool], busy: Callable[[], bool],
                  idle_for: Callable[[], Optional[float]], clock: Callable[[], float] = time.time,
                  enabled: bool = True, poll_seconds: float = 60.0, idle_seconds: float = IDLE_SECONDS,
-                 night_hour: int = NIGHT_HOUR, min_new: int = MIN_NEW_MESSAGES, min_gap: float = MIN_GAP_SECONDS,
                  pc_busy: Optional[Callable[[], str]] = None):
         self.r, self.paused, self.busy, self.idle_for, self.clock = reflector, paused, busy, idle_for, clock
         self.pc_busy = pc_busy or (lambda: "")          # E4: battery / full-screen game -> wait (own-loop mode only)
         self.enabled, self.poll = enabled, poll_seconds
-        self.idle_seconds, self.night_hour, self.min_new, self.min_gap = idle_seconds, night_hour, min_new, min_gap
+        self.idle_seconds = idle_seconds
         self._task: Optional[asyncio.Task] = None
 
+    def _today(self) -> str:
+        return time.strftime("%Y-%m-%d", time.localtime(self.clock()))
+
+    def hold_minutes(self) -> int:
+        """How long the model should stay loaded: past IDLE_SECONDS while today's run is still to come, else 0."""
+        if not self.enabled or self.paused() or self.r.state().get("last_dream_day") == self._today():
+            return 0
+        return int(self.idle_seconds // 60) + 10              # the job queue looks every 5 minutes
+
     def due(self) -> Optional[str]:
-        """'nightly' | 'idle' | None. Pure decision (no model, no I/O except the state file and the message count)."""
+        """'idle' | None. Pure decision (no model; only the state file is read)."""
         if not self.enabled or self.paused() or self.busy() or self.r.running or self.pc_busy():
             return None
-        now = self.clock()
         quiet = self.idle_for()
-        quiet = 10 ** 9 if quiet is None else quiet
-        st = self.r.state()
-        if now - float(st.get("last_attempt_ts", 0) or 0) < RETRY_SECONDS:        # failed/skipped runs back off
+        if quiet is not None and quiet < self.idle_seconds:
             return None
-        today = time.strftime("%Y-%m-%d", time.localtime(now))
-        if time.localtime(now).tm_hour >= self.night_hour and st.get("last_nightly_day") != today and quiet >= NIGHT_IDLE_SECONDS:
-            return "nightly"
-        if quiet >= self.idle_seconds and now - float(st.get("last_run_ts", 0) or 0) >= self.min_gap:
-            if len(self.r.new_messages()) >= self.min_new:
-                return "idle"
-        return None
+        st = self.r.state()
+        if st.get("last_dream_day") == self._today():
+            return None
+        if self.clock() - float(st.get("last_attempt_ts", 0) or 0) < RETRY_SECONDS:   # failed runs back off
+            return None
+        return "idle"
 
     async def tick(self) -> Optional[dict]:
         why = self.due()
-        if why is None:
+        if why is None or not await self.r.llm_ready():       # never load a model for this
             return None
         self.r._save_state(last_attempt_ts=self.clock())
         res = await self.r.run_once(reason=why)
-        if why == "nightly" and res.get("status") in ("ok", "skipped"):
-            self.r._save_state(last_nightly_day=time.strftime("%Y-%m-%d", time.localtime(self.clock())))
+        if res.get("status") == "ok":
+            self.r._save_state(last_dream_day=self._today())
         return res
 
     async def run_forever(self) -> None:

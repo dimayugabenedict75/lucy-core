@@ -4330,3 +4330,23 @@ body.library-open .input-area { display: none !important; }
     .avatar-fabs button { min-width: 108px; }
     .avatar-body > .mic-toast { bottom: 100px; }
 }
+
+/* the steps inside a reply's folded group */
+.tool-step { padding: 3px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); font-size: 0.85em; }
+
+/* V9 I: her live drawings */
+.lucy-drawing { margin: 8px 0; max-width: 560px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg-sunken); }
+.lucy-drawing-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 8px; font-size: 12px; }
+.lucy-drawing-info { margin-right: auto; opacity: 0.7; }
+.lucy-drawing-head button { font: inherit; padding: 2px 9px; border-radius: 6px; border: 1px solid var(--border); background: none; color: inherit; cursor: pointer; }
+.lucy-drawing svg { display: block; width: 100%; height: auto; max-height: 70vh; }
+.lucy-drawing.folded svg { display: none; }
+
+/* V9 K: suggestions waiting for him */
+.dream-card { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-sunken); }
+.dream-count, .dream-why { font-size: 12px; opacity: 0.7; }
+.dream-details { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 6px; }
+.dream-title { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dream-problem { margin-top: 4px; font-size: 12px; }
+.dream-pill { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 62px); left: 50%; transform: translateX(-50%); z-index: 40; font: inherit; font-size: 12px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-sunken); color: inherit; cursor: pointer; }
+.dream-pill[hidden] { display: none; }

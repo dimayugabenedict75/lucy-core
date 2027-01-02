@@ -37,13 +37,24 @@ ACTION_TIERS = {
     "window": {"list": "read"},                               # focus/min/max = system (control)
     "desktop": {"clipboard_get": "read"},                     # the rest control the PC
     "file_ops": {"poll": "read"},
+    "google_sheets": {"tabs": "read", "read": "read"},
+    "google_slides": {"read": "read"},
+    "google_calendar": {"list": "read"},
+    "google_tasks": {"list": "read"},
+    "gmail": {"search": "read", "read": "read"},
+    "google_contacts": {"search": "read"},
     "user_tool": {"list": "read"},                            # P7: create/improve/disable = write (sandboxed tests)
     "core_change": {"status": "read", "ideas": "read", "start": "write", "discard": "write"},   # submit = exec
 }
 # Ask every time, in every mode (no "Always allow"): changes a small model should never make alone.
 HARD_ACTIONS = {("registry", "write"), ("service", "stop"), ("service", "restart"), ("winget", "uninstall"),
                 ("scheduled_task", "disable"), ("process", "kill"),
-                ("user_tool", "create")}       # V7 B3 (the user's rule): she or the user proposes, the USER approves
+                ("user_tool", "create"),
+                # V8 O (the user's rule): anything on his Google account that deletes, overwrites, sends or shares
+                ("google_drive_manage", "trash"), ("google_drive_manage", "update"), ("google_drive_manage", "share"),
+                ("google_sheets", "clear"), ("google_slides", "delete_slide"), ("google_calendar", "delete"),
+                ("google_calendar", "invite"), ("google_tasks", "delete"), ("gmail", "send"), ("gmail", "trash"),
+                ("google_contacts", "delete")}       # V7 B3 (the user's rule): she or the user proposes, the USER approves
 
 # Tools whose `dry_run: true` only describes what would happen (each handler honours it; checked by tests).
 DRY_RUN_TOOLS = {"service", "process", "winget", "scheduled_task", "registry", "file_ops", "window", "desktop",

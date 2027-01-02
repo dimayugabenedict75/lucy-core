@@ -356,7 +356,8 @@ def test_the_user_bubble_follows_the_theme_and_glass_is_clear_glass():
     assert alpha <= 0.4, alpha                                              # the panes let the backdrop through
     for pane in (".sidebar", ".header", ".input-area", ".assistant-bubble", ".quick-chip", ".settings-modal"):
         assert f':root[data-theme="glass"] {pane}' in glass, pane
-    assert glass.count("radial-gradient(circle") >= 4                       # the spheres the blur bends
+    assert "radial-gradient(circle" not in glass                            # no spheres: a plain bright backdrop
+    assert "--bg-page: #d9e6fb" in glass
 
 
 def _logo_frame_tool():
